@@ -1,0 +1,375 @@
+{
+  "entities": {
+    "Store": {
+      "title": "Store",
+      "description": "Branch grocery store configuration owned by the business owner with assigned branch manager and salesmen",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "ownerEmail": { "type": "string", "maxLength": 160 },
+        "branchNumber": { "type": "number" },
+        "name": { "type": "string", "maxLength": 120 },
+        "nameEn": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "address": { "type": "string", "maxLength": 240 },
+        "ownerPin": { "type": "string", "maxLength": 12 },
+        "bkashNumber": { "type": "string", "maxLength": 30 },
+        "nagadNumber": { "type": "string", "maxLength": 30 },
+        "publicPortalEnabled": { "type": "boolean" },
+        "seeded": { "type": "boolean" },
+        "managerEmails": { "type": "array" },
+        "salesmanEmails": { "type": "array" },
+        "authorizedEmails": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "ownerEmail",
+        "branchNumber",
+        "name",
+        "phone",
+        "address",
+        "ownerPin",
+        "publicPortalEnabled",
+        "managerEmails",
+        "salesmanEmails",
+        "authorizedEmails",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Assigned branch manager or salesman account",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "storeId": { "type": "string", "maxLength": 160 },
+        "name": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "email": { "type": "string", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["manager", "salesman"] },
+        "active": { "type": "boolean" },
+        "authorizedEmails": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "storeId", "name", "phone", "email", "role", "active", "authorizedEmails", "createdAt", "updatedAt"]
+    },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "Public non-PII store profile for customer QR portal",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "nameEn": { "type": "string", "maxLength": 120 },
+        "area": { "type": "string", "maxLength": 180 },
+        "bkashNumber": { "type": "string", "maxLength": 30 },
+        "nagadNumber": { "type": "string", "maxLength": 30 },
+        "publicPortalEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "name", "publicPortalEnabled", "createdAt", "updatedAt"]
+    },
+    "OwnerFinance": {
+      "title": "OwnerFinance",
+      "description": "Private owner-only capital summary per branch",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "initialCapital": { "type": "number" },
+        "addedCapital": { "type": "number" },
+        "withdrawnCapital": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "initialCapital", "addedCapital", "withdrawnCapital", "createdAt", "updatedAt"]
+    },
+    "CapitalLog": {
+      "title": "CapitalLog",
+      "description": "Owner capital investment or withdrawal entry",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 20 },
+        "type": { "type": "string", "enum": ["add", "withdraw"] },
+        "amount": { "type": "number" },
+        "note": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "date", "type", "amount", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Branch grocery inventory item",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 160 },
+        "category": { "type": "string", "maxLength": 40 },
+        "unit": { "type": "string", "maxLength": 30 },
+        "purchasePrice": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "stock": { "type": "number" },
+        "minStock": { "type": "number" },
+        "authorizedEmails": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "name", "category", "unit", "purchasePrice", "sellingPrice", "stock", "minStock", "authorizedEmails", "createdAt", "updatedAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Branch customer record (cash or permanent credit khata)",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 140 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "address": { "type": "string", "maxLength": 240 },
+        "customerType": { "type": "string", "enum": ["cash", "credit"] },
+        "isTemporary": { "type": "boolean" },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "totalPurchased": { "type": "number" },
+        "totalPaid": { "type": "number" },
+        "due": { "type": "number" },
+        "authorizedEmails": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "name", "phone", "customerType", "isTemporary", "totalPurchased", "totalPaid", "due", "authorizedEmails", "createdAt", "updatedAt"]
+    },
+    "CustomerPayment": {
+      "title": "CustomerPayment",
+      "description": "Payment received from a customer (Pelam)",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 140 },
+        "date": { "type": "string", "maxLength": 20 },
+        "amount": { "type": "number" },
+        "paymentType": { "type": "string", "enum": ["lump", "partial"] },
+        "method": { "type": "string", "maxLength": 40 },
+        "note": { "type": "string", "maxLength": 240 },
+        "authorizedEmails": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "customerId", "customerName", "date", "amount", "paymentType", "method", "authorizedEmails", "createdAt", "updatedAt"]
+    },
+    "PublicCustomer": {
+      "title": "PublicCustomer",
+      "description": "Non-PII public customer summary for multi-device customer portal",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 140 },
+        "maskedPhone": { "type": "string", "maxLength": 30 },
+        "customerType": { "type": "string", "enum": ["cash", "credit"] },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "totalPurchased": { "type": "number" },
+        "totalPaid": { "type": "number" },
+        "due": { "type": "number" },
+        "portalPublic": { "type": "boolean" },
+        "authorizedEmails": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "name", "maskedPhone", "customerType", "totalPurchased", "totalPaid", "due", "portalPublic", "authorizedEmails", "createdAt", "updatedAt"]
+    },
+    "Sale": {
+      "title": "Sale",
+      "description": "Branch date-wise sale invoice/voucher tagged with salesman",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "invoiceNo": { "type": "string", "maxLength": 40 },
+        "date": { "type": "string", "maxLength": 20 },
+        "voucherType": { "type": "string", "enum": ["cash", "credit"] },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 140 },
+        "customerPhone": { "type": "string", "maxLength": 30 },
+        "paymentMethod": { "type": "string", "enum": ["cash", "mobile", "due"] },
+        "mobileInfo": { "type": "string", "maxLength": 120 },
+        "salesmanName": { "type": "string", "maxLength": 120 },
+        "salesmanEmail": { "type": "string", "maxLength": 160 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "itemDiscountTotal": { "type": "number" },
+        "extraDiscount": { "type": "number" },
+        "discount": { "type": "number" },
+        "total": { "type": "number" },
+        "paid": { "type": "number" },
+        "due": { "type": "number" },
+        "authorizedEmails": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "invoiceNo", "date", "voucherType", "customerId", "customerName", "paymentMethod", "items", "subtotal", "discount", "total", "paid", "due", "authorizedEmails", "createdAt", "updatedAt"]
+    },
+    "PublicVoucher": {
+      "title": "PublicVoucher",
+      "description": "Non-PII public voucher for customer view",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "invoiceNo": { "type": "string", "maxLength": 40 },
+        "date": { "type": "string", "maxLength": 20 },
+        "voucherType": { "type": "string", "enum": ["cash", "credit"] },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 140 },
+        "paymentMethod": { "type": "string", "enum": ["cash", "mobile", "due"] },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discount": { "type": "number" },
+        "total": { "type": "number" },
+        "paid": { "type": "number" },
+        "due": { "type": "number" },
+        "portalPublic": { "type": "boolean" },
+        "authorizedEmails": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "invoiceNo", "date", "voucherType", "customerId", "customerName", "paymentMethod", "items", "subtotal", "discount", "total", "paid", "due", "portalPublic", "authorizedEmails", "createdAt", "updatedAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Branch grocery supplier account (Owner & Branch Manager only)",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 140 },
+        "company": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "totalAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "dueAmount": { "type": "number" },
+        "managerEmails": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "name", "company", "phone", "totalAmount", "paidAmount", "dueAmount", "managerEmails", "createdAt", "updatedAt"]
+    },
+    "Purchase": {
+      "title": "Purchase",
+      "description": "Branch stock purchase record (Owner & Branch Manager only)",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 20 },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "supplierName": { "type": "string", "maxLength": 140 },
+        "company": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "items": { "type": "string", "maxLength": 600 },
+        "totalAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "dueAmount": { "type": "number" },
+        "managerEmails": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "date", "supplierId", "supplierName", "company", "phone", "items", "totalAmount", "paidAmount", "dueAmount", "managerEmails", "createdAt", "updatedAt"]
+    },
+    "CashboxEntry": {
+      "title": "CashboxEntry",
+      "description": "Branch daily cash box in/out entry",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 20 },
+        "type": { "type": "string", "enum": ["in", "out"] },
+        "category": { "type": "string", "maxLength": 60 },
+        "amount": { "type": "number" },
+        "note": { "type": "string", "maxLength": 240 },
+        "authorizedEmails": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "date", "type", "category", "amount", "authorizedEmails", "createdAt", "updatedAt"]
+    },
+    "BusinessNote": {
+      "title": "BusinessNote",
+      "description": "Branch business note / bazar list",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 140 },
+        "content": { "type": "string", "maxLength": 1000 },
+        "date": { "type": "string", "maxLength": 20 },
+        "done": { "type": "boolean" },
+        "authorizedEmails": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "title", "content", "date", "done", "authorizedEmails", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/stores/{storeId}": {
+      "schema": { "$ref": "#/entities/Store" },
+      "description": "Branch store configuration and RBAC roster emails"
+    },
+    "/stores/{storeId}/staff/{staffId}": {
+      "schema": { "$ref": "#/entities/StaffMember" },
+      "description": "Assigned branch managers and salesmen"
+    },
+    "/stores/{storeId}/publicProfile/{docId}": {
+      "schema": { "$ref": "#/entities/PublicProfile" },
+      "description": "Public non-PII store profile for QR customer portal"
+    },
+    "/stores/{storeId}/ownerFinance/{docId}": {
+      "schema": { "$ref": "#/entities/OwnerFinance" },
+      "description": "Private owner-only capital summary"
+    },
+    "/stores/{storeId}/capitalLogs/{logId}": {
+      "schema": { "$ref": "#/entities/CapitalLog" },
+      "description": "Private owner-only capital additions and withdrawals"
+    },
+    "/stores/{storeId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Branch inventory items"
+    },
+    "/stores/{storeId}/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Branch customer records"
+    },
+    "/stores/{storeId}/customerPayments/{paymentId}": {
+      "schema": { "$ref": "#/entities/CustomerPayment" },
+      "description": "Branch customer due collection records"
+    },
+    "/stores/{storeId}/publicCustomers/{customerId}": {
+      "schema": { "$ref": "#/entities/PublicCustomer" },
+      "description": "Non-PII public customer balances for multi-device customer view"
+    },
+    "/stores/{storeId}/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/Sale" },
+      "description": "Branch date-wise sale vouchers"
+    },
+    "/stores/{storeId}/publicVouchers/{saleId}": {
+      "schema": { "$ref": "#/entities/PublicVoucher" },
+      "description": "Non-PII public date-wise vouchers for customer view"
+    },
+    "/stores/{storeId}/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/Supplier" },
+      "description": "Branch supplier accounts (Owner & Manager only)"
+    },
+    "/stores/{storeId}/purchases/{purchaseId}": {
+      "schema": { "$ref": "#/entities/Purchase" },
+      "description": "Branch stock purchase records (Owner & Manager only)"
+    },
+    "/stores/{storeId}/cashbox/{entryId}": {
+      "schema": { "$ref": "#/entities/CashboxEntry" },
+      "description": "Branch cash box logs"
+    },
+    "/stores/{storeId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/BusinessNote" },
+      "description": "Branch business notes and checklists"
+    }
+  }
+}

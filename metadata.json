@@ -1,0 +1,6 @@
+{
+  "name": "আমার মুদি স্টোর — Local Grocery Store Management",
+  "description": "Mobile-first Bangladeshi grocery store management system with bilingual Bangla/English UI, inventory, POS billing, printable/image cash memo vouchers, supplier ledger, customer due khata, and sales reports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
