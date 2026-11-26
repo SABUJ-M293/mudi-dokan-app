@@ -1,12 +1,30 @@
 import { initializeApp } from 'firebase/app';
+import { getAnalytics, isSupported } from 'firebase/analytics';
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
-import firebaseConfig from '../firebase-applet-config.json';
+
+const firebaseConfig = {
+  apiKey: 'AIzaSyAv4Mnu_1tJHqda9i7ExFkl5Z7davajzmY',
+  authDomain: 'mostofa-mudi-dokan-app.firebaseapp.com',
+  projectId: 'mostofa-mudi-dokan-app',
+  storageBucket: 'mostofa-mudi-dokan-app.firebasestorage.app',
+  messagingSenderId: '676647298104',
+  appId: '1:676647298104:web:9e4de08820b42ab5d472cd',
+  measurementId: 'G-1RNJP2Y4ZT',
+};
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = getFirestore(app);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+
+if (typeof window !== 'undefined') {
+  isSupported()
+    .then((supported) => {
+      if (supported) getAnalytics(app);
+    })
+    .catch(() => {});
+}
 
 export { signInWithPopup, signOut };
 

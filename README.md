@@ -6,36 +6,35 @@ App Developed by **SABUJ MAHMUD**
 
 ---
 
-## ১. `youthful-snow-0bpf3.web.app` বদলে `mostofa-mudi-store.web.app` করার উপায়
-
-ডোমেইন URL-এ ইংরেজি অক্ষর ও হাইফেন (`mostofa-mudi-store.web.app`) ব্যবহার করতে হয় (বাংলা অক্ষর ডোমেইনে সাপোর্ট করে না, তবে অ্যাপের ভেতরে ও PWA টাইটেলে **“মোস্তফা মুদি স্টোর”** দেখাবে):
-
-1. [Firebase Console](https://console.firebase.google.com)-এ আপনার **`youthful-snow-0bpf3`** প্রজেক্ট খুলুন।
-2. **Build → Hosting** থেকে **Add another site** ক্লিক করে নতুন সাইট আইডি দিন (যেমন: `mostofa-mudi-store` বা খালি যে নামটি পাওয়া যায়)।
-3. **Authentication → Settings → Authorized domains**-এ নতুন `<আপনার-সাইট-আইডি>.web.app` যোগ করুন।
-4. নিচের GitHub Actions বা CLI কমান্ড দিয়ে ডিপ্লয় করলেই নতুন `.web.app` লিংকে লাইভ হয়ে যাবে।
+## Live Firebase Project
+- **Project ID:** `mostofa-mudi-dokan-app`
+- **Live URL:** `https://mostofa-mudi-dokan-app.web.app`
 
 ---
 
-## ২. GitHub রিপোজিটরি থেকে `.web.app`-এ অটো-লাইভ (সবচেয়ে সহজ)
+## ১. প্রথমবার Firebase Console সেটআপ (`mostofa-mudi-dokan-app`)
 
-আপনার GitHub রিপোজিটরিতে ইতিমধ্যেই `.github/workflows/firebase-hosting.yml` যুক্ত আছে।
+1. [Firebase Console](https://console.firebase.google.com)-এ আপনার **`mostofa-mudi-dokan-app`** প্রজেক্ট খুলুন।
+2. **Authentication চালু করা**:
+   - **Build → Authentication → Get started → Sign-in method** থেকে **Google** এনাবল (Enable) করুন।
+   - **Settings → Authorized domains**-এ `mostofa-mudi-dokan-app.web.app` আছে কিনা দেখুন (এবং AI Studio প্রিভিউতে ব্যবহার করতে চাইলে প্রিভিউ ডোমেইনও যোগ করুন)।
+3. **Firestore Database তৈরি করা**:
+   - **Build → Firestore Database → Create database** দিয়ে ডিফল্ট `(default)` ডাটাবেজ চালু করুন (Production mode)।
+   - এরপর নিচের ডিপ্লয় কমান্ড চালালে `firestore.rules` স্বয়ংক্রিয়ভাবে পাবলিশ হয়ে যাবে (অথবা Console-এর **Rules** ট্যাবে `firestore.rules` ফাইলের লেখা পেস্ট করে **Publish** করুন)।
 
-### অপশন ক: Firebase CLI দিয়ে ১ কমান্ডে GitHub অটো-ডিপ্লয় সেটআপ (প্রস্তাবিত)
-কম্পিউটারের টার্মিনালে রিপোজিটরি ফোল্ডারে চালান:
+---
+
+## ২. `https://mostofa-mudi-dokan-app.web.app`-এ লাইভ ডিপ্লয়
+
+### উপায় ক: কম্পিউটার / GitHub রিপোজিটরি ফোল্ডার থেকে ১ কমান্ডে লাইভ
 ```bash
 npm install
 npx firebase login
-npx firebase init hosting:github
+npm run deploy
 ```
-এটি নিজেই আপনার GitHub অ্যাকাউন্টের সাথে কানেক্ট করে সিক্রেট যোগ করে দেবে। এরপর `main` ব্রাঞ্চে কোড পুশ করলেই সাইট লাইভ হবে।
+*(এটি `npm run build` করে `dist` এবং `firestore.rules` একসাথে `https://mostofa-mudi-dokan-app.web.app`-এ পাবলিশ করে দেবে।)*
 
-### অপশন খ: সরাসরি কম্পিউটার থেকে লাইভ ডিপ্লয়
-```bash
-npm install
-npm run build
-npx firebase login
-npx firebase hosting:sites:list
-npx firebase deploy --only hosting
-```
-*(যদি নতুন সাইট আইডি যেমন `mostofa-mudi-store` তৈরি করে থাকেন, তবে `firebase.json`-এর `"hosting"` অংশে `"site": "mostofa-mudi-store"` যোগ করে ডিপ্লয় করবেন।)*
+### উপায় খ: GitHub Push করলেই অটো-লাইভ (GitHub Actions)
+এই প্রজেক্টে `.github/workflows/firebase-hosting.yml` যুক্ত আছে:
+1. টার্মিনালে `npx firebase init hosting:github` চালান, অথবা Firebase Console → **Project settings → Service accounts → Generate new private key** থেকে JSON নিয়ে GitHub Repo → **Settings → Secrets and variables → Actions**-এ `FIREBASE_SERVICE_ACCOUNT_MOSTOFA_MUDI_DOKAN_APP` নামে সেভ করুন।
+2. `main` ব্রাঞ্চে কোড পুশ করলেই স্বয়ংক্রিয়ভাবে **`https://mostofa-mudi-dokan-app.web.app`** আপডেট হয়ে যাবে।

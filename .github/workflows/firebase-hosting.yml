@@ -19,6 +19,6 @@ jobs:
       - uses: FirebaseExtended/action-hosting-deploy@v0
         with:
           repoToken: ${{ secrets.GITHUB_TOKEN }}
-          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_YOUTHFUL_SNOW_0BPF3 }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_MOSTOFA_MUDI_DOKAN_APP }}
           channelId: live
-          projectId: youthful-snow-0bpf3
+          projectId: mostofa-mudi-dokan-app
