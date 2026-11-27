@@ -1,20 +1,45 @@
 import React, { useState } from 'react';
 import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
-import { Award, Edit2, Globe, Plus, ShieldCheck, Trash2, UserCheck, Users } from 'lucide-react';
+import {
+  Award,
+  Bell,
+  CheckCircle2,
+  Copy,
+  Edit2,
+  KeyRound,
+  Plus,
+  Send,
+  ShieldCheck,
+  Trash2,
+  UserCheck,
+  Users,
+  XCircle,
+} from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-import { BranchSnapshot, Language, StaffMember } from '../types';
-import { formatMoney, generateDocId } from '../i18n';
+import { ApprovalRequest, BranchSnapshot, Language, StaffMember } from '../types';
+import { formatMoney, formatPhoneForWA, generateDocId } from '../i18n';
 import { syncBranchAccessLists } from '../data/seedStore';
-import { PWAInstallButton } from './PWAInstallBanner';
 
 interface Props {
   branches: BranchSnapshot[];
+  approvalRequests: ApprovalRequest[];
   ownerEmail: string;
   lang: Language;
   onToast: (msg: string, type?: 'success' | 'warning' | 'error') => void;
 }
 
-export const StaffAndBranchesView: React.FC<Props> = ({ branches, ownerEmail, lang, onToast }) => {
+function generateApprovalCode(): string {
+  const num = Math.floor(1000 + Math.random() * 9000);
+  return `MS-${num}`;
+}
+
+export const StaffAndBranchesView: React.FC<Props> = ({
+  branches,
+  approvalRequests,
+  ownerEmail,
+  lang,
+  onToast,
+}) => {
   const [selectedBranchId, setSelectedBranchId] = useState<string>(branches[0]?.store.id || '');
   const [showModal, setShowModal] = useState(false);
   const [editingStaff, setEditingStaff] = useState<StaffMember | null>(null);
@@ -23,18 +48,22 @@ export const StaffAndBranchesView: React.FC<Props> = ({ branches, ownerEmail, la
   const [sEmail, setSEmail] = useState('');
   const [sRole, setSRole] = useState<'manager' | 'salesman'>('salesman');
   const [saving, setSaving] = useState(false);
+  const [processingReqId, setProcessingReqId] = useState<string | null>(null);
 
-  const activeBranch = branches.find((b) => b.store.id === selectedBranchId) || branches[0];
-  const allManagers = branches.flatMap((b) =>
+  const twoBranches = branches.slice(0, 2);
+  const activeBranch = twoBranches.find((b) => b.store.id === selectedBranchId) || twoBranches[0];
+  const allManagers = twoBranches.flatMap((b) =>
     b.staff.filter((s) => s.role === 'manager').map((s) => ({ ...s, branchName: b.store.name }))
   );
-  const allSalesmen = branches.flatMap((b) =>
+  const allSalesmen = twoBranches.flatMap((b) =>
     b.staff.filter((s) => s.role === 'salesman').map((s) => ({ ...s, branchName: b.store.name }))
   );
 
-  // Calculate Salesman-wise Sales Performance
+  const pendingRequests = approvalRequests.filter((r) => r.status === 'pending');
+  const approvedRequests = approvalRequests.filter((r) => r.status === 'approved');
+
   const salesmanStats = new Map<string, { name: string; branchName: string; count: number; total: number }>();
-  branches.forEach((b) => {
+  twoBranches.forEach((b) => {
     b.sales.forEach((sale) => {
       const key = (sale.salesmanEmail || sale.salesmanName || 'direct').toLowerCase();
       const prev = salesmanStats.get(key);
@@ -51,6 +80,115 @@ export const StaffAndBranchesView: React.FC<Props> = ({ branches, ownerEmail, la
       }
     });
   });
+
+  const handleApproveRequest = async (req: ApprovalRequest) => {
+    if (processingReqId) return;
+    const targetBranch =
+      twoBranches.find((b) => b.store.branchNumber === req.branchNumber) || twoBranches[0];
+    if (!targetBranch) return;
+
+    setProcessingReqId(req.id);
+    const ts = serverTimestamp();
+    const code = generateApprovalCode();
+    const staffId = req.uid;
+    const cleanEmail = req.email.trim().toLowerCase();
+
+    const newStaffMember: StaffMember = {
+      id: staffId,
+      ownerUid: targetBranch.store.ownerUid,
+      storeId: targetBranch.store.id,
+      name: req.name,
+      phone: req.phone,
+      email: cleanEmail,
+      role: req.role,
+      active: true,
+      authorizedEmails: targetBranch.store.authorizedEmails,
+    };
+
+    const existingStaff = targetBranch.staff.find((s) => s.id === staffId || s.email.toLowerCase() === cleanEmail);
+    const nextList = existingStaff
+      ? targetBranch.staff.map((s) => (s.id === existingStaff.id ? { ...newStaffMember, id: existingStaff.id } : s))
+      : [...targetBranch.staff, newStaffMember];
+
+    try {
+      const actualStaffId = existingStaff ? existingStaff.id : staffId;
+      const staffRef = doc(db, 'stores', targetBranch.store.id, 'staff', actualStaffId);
+      if (existingStaff) {
+        await updateDoc(staffRef, {
+          name: req.name,
+          phone: req.phone,
+          email: cleanEmail,
+          role: req.role,
+          active: true,
+          updatedAt: ts,
+        });
+      } else {
+        await setDoc(staffRef, {
+          ownerUid: targetBranch.store.ownerUid,
+          storeId: targetBranch.store.id,
+          name: req.name,
+          phone: req.phone,
+          email: cleanEmail,
+          role: req.role,
+          active: true,
+          authorizedEmails: targetBranch.store.authorizedEmails,
+          createdAt: ts,
+          updatedAt: ts,
+        });
+      }
+
+      await syncBranchAccessLists(
+        targetBranch.store.id,
+        targetBranch.store.ownerUid,
+        ownerEmail,
+        nextList
+      );
+
+      await updateDoc(doc(db, 'approvalRequests', req.id), {
+        status: 'approved',
+        approvalCode: code,
+        ownerUid: targetBranch.store.ownerUid,
+        storeId: targetBranch.store.id,
+        branchNumber: targetBranch.store.branchNumber,
+        updatedAt: ts,
+      });
+
+      onToast(
+        lang === 'bn'
+          ? `অনুমোদিত হয়েছে! লগইন কোড: ${code}`
+          : `Approved! Login Code: ${code}`
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `approvalRequests/${req.id}`);
+    } finally {
+      setProcessingReqId(null);
+    }
+  };
+
+  const handleRejectRequest = async (req: ApprovalRequest) => {
+    if (processingReqId) return;
+    setProcessingReqId(req.id);
+    try {
+      await updateDoc(doc(db, 'approvalRequests', req.id), {
+        status: 'rejected',
+        updatedAt: serverTimestamp(),
+      });
+      onToast(lang === 'bn' ? 'আবেদন বাতিল করা হয়েছে' : 'Request rejected', 'warning');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `approvalRequests/${req.id}`);
+    } finally {
+      setProcessingReqId(null);
+    }
+  };
+
+  const copyCode = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      onToast(lang === 'bn' ? `কোড কপি হয়েছে: ${code}` : `Code copied: ${code}`);
+    } catch {
+      onToast(code);
+    }
+  };
 
   const openAddModal = (role: 'manager' | 'salesman') => {
     setEditingStaff(null);
@@ -147,28 +285,133 @@ export const StaffAndBranchesView: React.FC<Props> = ({ branches, ownerEmail, la
     }
   };
 
-  const liveUrl = typeof window !== 'undefined' ? window.location.origin : '';
-
   return (
     <div className="space-y-6">
-      {/* Live Web App & PWA Installation Card */}
-      <div className="bg-gradient-to-r from-emerald-700 to-teal-700 text-white rounded-2xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <div className="text-xs font-semibold text-emerald-100 flex items-center gap-1.5">
-            <Globe className="w-4 h-4" />
-            <span>{lang === 'bn' ? 'লাইভ ওয়েব অ্যাপ (PWA + Firebase Web App)' : 'Live Web App & PWA'}</span>
-          </div>
-          <div className="text-base font-bold">
-            {lang === 'bn'
-              ? 'যেকোনো ফোন বা কম্পিউটার থেকে সরাসরি লাইভ ব্যবহার ও ইনস্টল করুন'
-              : 'Live Cloud App — Installable on Android, iOS & Desktop'}
-          </div>
-          <div className="text-xs text-emerald-50 font-mono break-all">
-            Live URL: {liveUrl}
+      {/* Pending Admin Approval Notifications */}
+      <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3 bg-amber-50/60">
+          <div className="flex items-center gap-2">
+            <Bell className={`w-5 h-5 ${pendingRequests.length > 0 ? 'text-amber-600' : 'text-slate-500'}`} />
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                {lang === 'bn'
+                  ? `অ্যাডমিন অ্যাপ্রুভাল ও লগইন কোড নোটিফিকেশন (${pendingRequests.length}টি নতুন)`
+                  : `Admin Approvals & Login Codes (${pendingRequests.length} Pending)`}
+              </h3>
+              <p className="text-xs text-slate-600">
+                {lang === 'bn'
+                  ? 'ম্যানেজার বা সেলসম্যান রেজিস্টার করলে এখানে নোটিফিকেশন আসবে। অ্যাপ্রুভ করলে অটো কোড তৈরি হবে।'
+                  : 'Approve pending Manager or Salesman registrations to generate their login verification code.'}
+              </p>
+            </div>
           </div>
         </div>
-        <div className="shrink-0 flex flex-col sm:flex-row gap-2">
-          <PWAInstallButton lang={lang} compact />
+
+        <div className="divide-y divide-slate-100">
+          {pendingRequests.length === 0 && approvedRequests.length === 0 ? (
+            <div className="p-6 text-center text-xs text-slate-500">
+              {lang === 'bn'
+                ? 'এই মুহূর্তে কোনো পেন্ডিং অ্যাপ্রুভাল আবেদন নেই।'
+                : 'No pending or issued staff approval requests yet.'}
+            </div>
+          ) : (
+            <>
+              {pendingRequests.map((req) => (
+                <div key={req.id} className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-amber-50/30">
+                  <div className="space-y-0.5">
+                    <div className="text-sm font-bold text-slate-900 flex items-center gap-2 flex-wrap">
+                      <span>{req.name}</span>
+                      <span className="text-xs font-semibold text-amber-800">
+                        · {req.role === 'manager' ? (lang === 'bn' ? 'ম্যানেজার' : 'Manager') : lang === 'bn' ? 'সেলসম্যান' : 'Salesman'}
+                      </span>
+                      <span className="text-xs text-slate-500">
+                        · {lang === 'bn' ? `শাখা ${req.branchNumber}` : `Branch ${req.branchNumber}`}
+                      </span>
+                    </div>
+                    <div className="text-xs text-slate-600 tabular-nums">
+                      {req.phone} · <span className="font-mono">{req.email}</span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      onClick={() => handleApproveRequest(req)}
+                      disabled={processingReqId === req.id}
+                      className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>{lang === 'bn' ? 'অ্যাপ্রুভ ও কোড দিন' : 'Approve & Issue Code'}</span>
+                    </button>
+                    <button
+                      onClick={() => handleRejectRequest(req)}
+                      disabled={processingReqId === req.id}
+                      className="min-h-[38px] px-3 rounded-xl border border-red-200 hover:bg-red-50 text-red-600 text-xs font-semibold flex items-center gap-1"
+                    >
+                      <XCircle className="w-4 h-4" />
+                      <span>{lang === 'bn' ? 'বাতিল' : 'Reject'}</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+
+              {approvedRequests.map((req) => {
+                const waNum = formatPhoneForWA(req.phone);
+                const waMsg = encodeURIComponent(
+                  `মোস্তফা মুদি স্টোর — আপনার ${req.role === 'manager' ? 'ম্যানেজার' : 'সেলসম্যান'} (শাখা ${req.branchNumber}) একাউন্ট অনুমোদিত হয়েছে। লগইন ইউজার আইডি: ${req.email} | অ্যাপ্রুভাল কোড: ${req.approvalCode}`
+                );
+                return (
+                  <div key={req.id} className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <div className="text-sm font-bold text-slate-900 flex items-center gap-2 flex-wrap">
+                        <span>{req.name}</span>
+                        <span className="text-xs font-semibold text-emerald-700">
+                          · {req.role === 'manager' ? (lang === 'bn' ? 'ম্যানেজার' : 'Manager') : lang === 'bn' ? 'সেলসম্যান' : 'Salesman'}
+                        </span>
+                        <span className="text-xs text-slate-500">
+                          · {lang === 'bn' ? `শাখা ${req.branchNumber}` : `Branch ${req.branchNumber}`}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-500 tabular-nums">
+                        {req.phone} · <span className="font-mono">{req.email}</span> ·{' '}
+                        <span className={req.codeVerified ? 'text-emerald-700 font-semibold' : 'text-amber-700 font-semibold'}>
+                          {req.codeVerified
+                            ? lang === 'bn'
+                              ? 'কোড ভেরিফায়েড'
+                              : 'Verified'
+                            : lang === 'bn'
+                            ? 'লগইনের অপেক্ষায়'
+                            : 'Awaiting first login'}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div className="px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 font-mono text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                        <KeyRound className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>{req.approvalCode}</span>
+                      </div>
+                      <button
+                        onClick={() => copyCode(req.approvalCode)}
+                        className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center gap-1"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>{lang === 'bn' ? 'কপি' : 'Copy'}</span>
+                      </button>
+                      {waNum && (
+                        <a
+                          href={`https://wa.me/${waNum}?text=${waMsg}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="min-h-[34px] px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>WhatsApp</span>
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </>
+          )}
         </div>
       </div>
 
@@ -176,7 +419,7 @@ export const StaffAndBranchesView: React.FC<Props> = ({ branches, ownerEmail, la
       <div className="grid grid-cols-3 gap-3 sm:gap-4">
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
           <div className="text-xs text-slate-500">{lang === 'bn' ? 'সক্রিয় দোকান (শাখা)' : 'Active Branches'}</div>
-          <div className="mt-1 text-2xl font-bold text-slate-900 tabular-nums">{branches.length} / 3</div>
+          <div className="mt-1 text-2xl font-bold text-slate-900 tabular-nums">{twoBranches.length} / 2</div>
         </div>
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
           <div className="text-xs text-slate-500">{lang === 'bn' ? 'মোট ম্যানেজার' : 'Managers'}</div>
@@ -196,8 +439,8 @@ export const StaffAndBranchesView: React.FC<Props> = ({ branches, ownerEmail, la
         </div>
         <p className="leading-relaxed">
           {lang === 'bn'
-            ? 'ম্যানেজার ও সেলসম্যানদের আসল Gmail ঠিকানা নিচে "সম্পাদনা" করে দিন। তারা নিজেদের ফোনে এই লাইভ লিংকে Google দিয়ে লগইন করলে স্বয়ংক্রিয়ভাবে শুধুমাত্র তাদের নির্ধারিত শাখায় প্রবেশ করতে পারবে। সেলসম্যানরা ক্রয় মূল্য বা মালিকের লাভ-পুঁজি দেখতে পারবে না।'
-            : 'Update each Manager and Salesman with their real Google email below. When they sign in with Google on their phone, they automatically access ONLY their assigned branch with role-appropriate permissions.'}
+            ? 'ম্যানেজার ও সেলসম্যানরা রেজিস্টার করলে উপরে আপনার কাছে নোটিফিকেশন আসবে—অ্যাপ্রুভ করলে তৈরি হওয়া কোড দিয়ে তারা লগইন করতে পারবেন। অথবা আপনি নিচ থেকেও সরাসরি তাদের ইমেইল যোগ/সম্পাদনা করতে পারবেন।'
+            : 'When Managers or Salesmen register, approve them above to issue their login code, or add/edit their branch email directly below.'}
         </p>
       </div>
 
@@ -206,7 +449,7 @@ export const StaffAndBranchesView: React.FC<Props> = ({ branches, ownerEmail, la
         <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-2 flex-wrap">
-              {branches.map((b) => (
+              {twoBranches.map((b) => (
                 <button
                   key={b.store.id}
                   onClick={() => setSelectedBranchId(b.store.id)}
@@ -271,7 +514,7 @@ export const StaffAndBranchesView: React.FC<Props> = ({ branches, ownerEmail, la
                         className="min-h-[34px] px-3 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs font-semibold text-slate-700 flex items-center gap-1"
                       >
                         <Edit2 className="w-3.5 h-3.5" />
-                        <span>{lang === 'bn' ? 'সম্পাদনা / Gmail' : 'Edit Gmail'}</span>
+                        <span>{lang === 'bn' ? 'সম্পাদনা / ইমেইল' : 'Edit Email'}</span>
                       </button>
                       <button
                         onClick={() => handleDeleteStaff(st)}
@@ -334,8 +577,8 @@ export const StaffAndBranchesView: React.FC<Props> = ({ branches, ownerEmail, la
               <h3 className="text-base font-bold text-slate-900">
                 {editingStaff
                   ? lang === 'bn'
-                    ? 'স্টাফের তথ্য ও Gmail পরিবর্তন'
-                    : 'Edit Staff & Gmail'
+                    ? 'স্টাফের তথ্য ও ইমেইল পরিবর্তন'
+                    : 'Edit Staff & Email'
                   : lang === 'bn'
                   ? 'নতুন স্টাফ যোগ করুন'
                   : 'Add Staff Member'}
@@ -372,7 +615,7 @@ export const StaffAndBranchesView: React.FC<Props> = ({ branches, ownerEmail, la
                 <input type="tel" required value={sPhone} onChange={(e) => setSPhone(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums" />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'Google লগইন ইমেইল (Gmail) *' : 'Google Login Email *'}</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'লগইন ইমেইল (Gmail) *' : 'Login Email *'}</label>
                 <input
                   type="email"
                   required

@@ -1,176 +1,577 @@
 import React, { useState } from 'react';
-import { Store, ShieldCheck, Users, ArrowRight } from 'lucide-react';
-import { Language } from '../types';
-import { PWAInstallButton } from './PWAInstallBanner';
+import {
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Lock,
+  LogIn,
+  ShieldCheck,
+  Store,
+  UserPlus,
+} from 'lucide-react';
+import { Language, UserRole } from '../types';
+
+export type AuthMode = 'login' | 'register' | 'approve_admin';
+
+export interface RegisterPayload {
+  name: string;
+  phone: string;
+  email: string;
+  password: string;
+  role: UserRole;
+  branchNumber: 1 | 2;
+  ownerEmail: string;
+}
 
 interface Props {
   lang: Language;
   onSetLang: (lang: Language) => void;
-  onGoogleLogin: () => Promise<void>;
-  onOpenCustomerPortal: (shopId: string) => void;
+  onPasswordLogin: (email: string, password: string) => Promise<void>;
+  onRegister: (payload: RegisterPayload) => Promise<void>;
+  onApproveAdminLogin: (email: string, password: string, approvalCode: string) => Promise<void>;
+  onResetPassword: (email: string) => Promise<void>;
   loading: boolean;
   errorMsg: string | null;
+  infoMsg: string | null;
 }
 
 export const AuthScreen: React.FC<Props> = ({
   lang,
   onSetLang,
-  onGoogleLogin,
-  onOpenCustomerPortal,
+  onPasswordLogin,
+  onRegister,
+  onApproveAdminLogin,
+  onResetPassword,
   loading,
   errorMsg,
+  infoMsg,
 }) => {
-  const [shopIdInput, setShopIdInput] = useState('');
+  const [mode, setMode] = useState<AuthMode>('login');
+  const [showPass, setShowPass] = useState(false);
 
-  const handlePortalSubmit = (e: React.FormEvent) => {
+  // Login & Approve Admin shared fields
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [approvalCode, setApprovalCode] = useState('');
+
+  // Registration fields
+  const [regName, setRegName] = useState('');
+  const [regPhone, setRegPhone] = useState('');
+  const [regEmail, setRegEmail] = useState('');
+  const [regPassword, setRegPassword] = useState('');
+  const [regRole, setRegRole] = useState<UserRole>('owner');
+  const [regBranch, setRegBranch] = useState<1 | 2>(1);
+  const [regOwnerEmail, setRegOwnerEmail] = useState('');
+
+  const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = shopIdInput.trim();
-    if (cleaned) {
-      onOpenCustomerPortal(cleaned);
-    }
+    if (!email.trim() || !password) return;
+    await onPasswordLogin(email.trim(), password);
+  };
+
+  const handleRegisterSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!regName.trim() || !regPhone.trim() || !regEmail.trim() || regPassword.length < 6) return;
+    await onRegister({
+      name: regName.trim(),
+      phone: regPhone.trim(),
+      email: regEmail.trim(),
+      password: regPassword,
+      role: regRole,
+      branchNumber: regBranch,
+      ownerEmail: regOwnerEmail.trim(),
+    });
+  };
+
+  const handleApproveSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!email.trim() || !password) return;
+    await onApproveAdminLogin(email.trim(), password, approvalCode.trim());
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-emerald-50 via-white to-indigo-50 flex flex-col justify-between p-4 sm:p-6">
-      {/* Top Language Bar */}
-      <div className="max-w-5xl w-full mx-auto flex items-center justify-between">
+    <div className="min-h-screen w-full flex flex-col bg-white text-slate-900">
+      {/* Full-Width Top Header */}
+      <header className="w-full px-5 sm:px-8 lg:px-12 py-3.5 flex items-center justify-between border-b border-emerald-200/80 bg-white sticky top-0 z-20">
         <div className="flex items-center gap-2.5">
-          <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-sm">
+          <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-xs">
             <Store className="w-5 h-5" />
           </div>
-          <span className="text-base font-bold text-slate-900">
+          <span className="text-base sm:text-lg font-bold text-slate-900">
             {lang === 'bn' ? 'মোস্তফা মুদি স্টোর' : 'Mostofa Mudi Store'}
           </span>
         </div>
-        <div className="flex items-center gap-2">
-          <PWAInstallButton lang={lang} compact />
-          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 border border-slate-200">
-            <button
-              onClick={() => onSetLang('bn')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
-                lang === 'bn' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-              }`}
-            >
-              বাংলা
-            </button>
-            <button
-              onClick={() => onSetLang('en')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
-                lang === 'en' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-              }`}
-            >
-              EN
-            </button>
-          </div>
-        </div>
-      </div>
 
-      {/* Main Content */}
-      <div className="max-w-4xl w-full mx-auto my-8 grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        {/* Left: Owner Login Card */}
-        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 flex flex-col justify-between space-y-6 shadow-xs">
-          <div className="space-y-3">
-            <div className="text-xs font-bold text-emerald-700 tracking-tight">
-              {lang === 'bn' ? 'টালিখাতা স্টাইল মুদি দোকান সিস্টেম' : 'TallyKhata-Style Grocery System'}
-            </div>
-            <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 leading-tight">
-              {lang === 'bn'
-                ? 'আপনার মুদি দোকানের বাকি, স্টক, ক্যাশ বক্স ও লাভ-ক্ষতি এক জায়গায়'
-                : 'Manage Your Grocery Khata, Stock, Cash Box & Profit in One Place'}
-            </h1>
-            <p className="text-sm text-slate-600 leading-relaxed">
-              {lang === 'bn'
-                ? 'যেকোনো মোবাইল বা কম্পিউটার থেকে একসাথে হিসাব দেখুন ও এন্ট্রি করুন। প্রতিটি তারিখের আলাদা ভাউচার, WhatsApp ছবি শেয়ার, মালিকের প্রাইভেট পুঁজি হিসাব এবং Excel ডাউনলোড সুবিধা।'
-                : 'Real-time cloud sync across devices. Date-wise vouchers, WhatsApp image receipts, PIN-locked owner capital & P&L, and instant Excel exports.'}
-            </p>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3 text-xs">
-            <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 text-emerald-900 font-medium">
-              ✓ {lang === 'bn' ? '২-৩টি দোকানের আলাদা হিসাব' : '2-3 Branch Ledgers in One App'}
-            </div>
-            <div className="p-3 rounded-xl bg-indigo-50/70 border border-indigo-200 text-indigo-900 font-medium">
-              ✓ {lang === 'bn' ? 'মালিক, ম্যানেজার ও সেলসম্যান লগইন' : 'Owner, Manager & Salesman RBAC'}
-            </div>
-            <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 text-amber-900 font-medium">
-              ✓ {lang === 'bn' ? 'মালিকের পুঁজি ও লাভ-ক্ষতি লক' : 'Owner Capital & P&L Lock'}
-            </div>
-            <div className="p-3 rounded-xl bg-teal-50/70 border border-teal-200 text-teal-900 font-medium">
-              ✓ {lang === 'bn' ? 'লাইভ ওয়েব অ্যাপ (PWA) ইনস্টল' : 'Live Web App (PWA Installable)'}
-            </div>
-          </div>
-
-          {errorMsg && (
-            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
-              {errorMsg}
-            </div>
-          )}
-
+        <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 border border-slate-200">
           <button
-            onClick={onGoogleLogin}
-            disabled={loading}
-            className="w-full min-h-[50px] px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white text-sm font-bold flex items-center justify-center gap-2.5 transition-colors shadow-sm"
+            type="button"
+            onClick={() => onSetLang('bn')}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+              lang === 'bn' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+            }`}
           >
-            <ShieldCheck className="w-5 h-5" />
-            <span>
-              {loading
-                ? lang === 'bn'
-                  ? 'লগইন হচ্ছে...'
-                  : 'Signing in...'
-                : lang === 'bn'
-                ? 'Google দিয়ে দোকান খুলুন / লগইন করুন'
-                : 'Sign in with Google (Multi-Device Sync)'}
-            </span>
+            বাংলা
+          </button>
+          <button
+            type="button"
+            onClick={() => onSetLang('en')}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+              lang === 'en' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+            }`}
+          >
+            EN
           </button>
         </div>
+      </header>
 
-        {/* Right: Customer Portal Access */}
-        <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-6 flex flex-col justify-between space-y-5">
-          <div className="space-y-3">
-            <div className="w-11 h-11 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
-              <Users className="w-5 h-5" />
+      {/* Full-Screen Split Workspace */}
+      <main className="flex-1 w-full grid grid-cols-1 lg:grid-cols-12">
+        {/* Left Showcase Panel (Flush Left, Bright Eye-Catching Gradient) */}
+        <section className="lg:col-span-7 bg-gradient-to-br from-emerald-200/90 via-teal-100 to-amber-100 px-6 sm:px-10 lg:px-14 xl:px-20 py-10 lg:py-16 flex flex-col justify-center border-b lg:border-b-0 lg:border-r border-emerald-200">
+          <div className="max-w-2xl space-y-6">
+            <div className="space-y-3">
+              <p className="text-xs sm:text-sm font-bold text-emerald-900 tracking-tight">
+                {lang === 'bn' ? 'টালিখাতা স্টাইল মুদি দোকান সিস্টেম' : 'TallyKhata-Style Grocery System'}
+              </p>
+              <h1 className="text-3xl sm:text-4xl xl:text-[42px] font-bold text-slate-900 leading-[1.2] text-balance">
+                {lang === 'bn'
+                  ? 'আপনার মুদি দোকানের বাকি, স্টক, ক্যাশ বক্স ও লাভ-ক্ষতি এক জায়গায়'
+                  : 'Manage Your Grocery Khata, Stock, Cash Box & Profit in One Place'}
+              </h1>
+              <p className="text-sm sm:text-base text-slate-800 leading-relaxed max-w-xl">
+                {lang === 'bn'
+                  ? 'যেকোনো মোবাইল বা কম্পিউটার থেকে একসাথে হিসাব দেখুন ও এন্ট্রি করুন। প্রতিটি তারিখের আলাদা ভাউচার, WhatsApp ছবি শেয়ার, মালিকের প্রাইভেট পুঁজি হিসাব এবং Excel ডাউনলোড সুবিধা।'
+                  : 'Real-time cloud sync across devices. Date-wise vouchers, WhatsApp image receipts, PIN-locked owner capital & P&L, and instant Excel exports.'}
+              </p>
             </div>
-            <h2 className="text-lg font-bold text-slate-900">
-              {lang === 'bn' ? 'কাস্টমার পোর্টাল (বাকি দেখুন)' : 'Customer Portal (View Khata)'}
-            </h2>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              {lang === 'bn'
-                ? 'দোকানদারের দেওয়া Shop ID বা QR লিংক ব্যবহার করে যেকোনো ডিভাইস থেকে কাস্টমাররা নিজেদের বাকি হিসাব ও তারিখ-ভিত্তিক বাজারের ভাউচার দেখতে পারবেন।'
-                : 'Enter a Shop ID or scan the store QR code from any phone to view customer due balances and date-wise purchase vouchers.'}
-            </p>
-          </div>
 
-          <form onSubmit={handlePortalSubmit} className="space-y-3">
+            {/* Strictly 2 Stores, Role Login, Owner Capital & P&L (NO PWA Install) */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 pt-2">
+              <div className="p-4 rounded-xl bg-white/90 border border-emerald-300/80 shadow-xs space-y-1">
+                <div className="text-emerald-700 font-bold text-sm flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{lang === 'bn' ? '২টি দোকানের আলাদা হিসাব' : '2 Separate Stores'}</span>
+                </div>
+                <p className="text-xs text-slate-600">
+                  {lang === 'bn' ? 'শাখা ১ ও শাখা ২-এর আলাদা ক্রয়-বিক্রয় হিসাব' : 'Isolated sales & purchases for Branch 1 & 2'}
+                </p>
+              </div>
+
+              <div className="p-4 rounded-xl bg-white/90 border border-indigo-200 shadow-xs space-y-1">
+                <div className="text-indigo-700 font-bold text-sm flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{lang === 'bn' ? 'মালিক, ম্যানেজার ও সেলসম্যান' : 'Role-Based Login'}</span>
+                </div>
+                <p className="text-xs text-slate-600">
+                  {lang === 'bn' ? 'অ্যাডমিন অ্যাপ্রুভাল কোড দিয়ে নিরাপদ স্টাফ প্রবেশ' : 'Admin-approved codes for Manager & Salesmen'}
+                </p>
+              </div>
+
+              <div className="p-4 rounded-xl bg-white/90 border border-amber-300/80 shadow-xs space-y-1">
+                <div className="text-amber-800 font-bold text-sm flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{lang === 'bn' ? 'মালিকের পুঁজি ও লাভ-ক্ষতি' : 'Capital & Profit/Loss'}</span>
+                </div>
+                <p className="text-xs text-slate-600">
+                  {lang === 'bn' ? 'পিন-লকড নিট লাভ, পুঁজি এবং সম্পদ হিসাব' : 'PIN-locked net profit & owner capital'}
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Right Auth Panel (User ID & Password + Register + Approve Admin) */}
+        <section className="lg:col-span-5 bg-white px-6 sm:px-10 lg:px-12 py-8 lg:py-12 flex flex-col justify-center">
+          <div className="w-full max-w-md mx-auto space-y-5">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                {lang === 'bn' ? 'দোকান আইডি (Shop ID)' : 'Shop ID'}
-              </label>
-              <input
-                type="text"
-                value={shopIdInput}
-                onChange={(e) => setShopIdInput(e.target.value)}
-                placeholder={lang === 'bn' ? 'দোকানের আইডি লিখুন...' : 'Paste Shop ID...'}
-                className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
-              />
+              <h2 className="text-xl font-bold text-slate-900">
+                {mode === 'login'
+                  ? lang === 'bn'
+                    ? 'ইউজার আইডি ও পাসওয়ার্ড লগইন'
+                    : 'User ID & Password Login'
+                  : mode === 'register'
+                  ? lang === 'bn'
+                    ? 'নতুন অ্যাকাউন্ট রেজিস্টার করুন'
+                    : 'Create New Account'
+                  : lang === 'bn'
+                  ? 'অ্যাপ্রুভ অ্যাডমিন (কোড যাচাই ও লগইন)'
+                  : 'Approve Admin (Code Verification)'}
+              </h2>
+              <p className="text-xs text-slate-500 mt-1">
+                {mode === 'login'
+                  ? lang === 'bn'
+                    ? 'আপনার রেজিস্টার করা জিমেইল আইডি ও পাসওয়ার্ড দিয়ে প্রবেশ করুন'
+                    : 'Sign in with your registered Gmail ID and password'
+                  : mode === 'register'
+                  ? lang === 'bn'
+                    ? 'মালিক হলে সরাসরি গ্রুপ অ্যাডমিন হবেন; ম্যানেজার/সেলসম্যান হলে মালিকের কাছে অনুমোদনের নোটিফিকেশন যাবে'
+                    : 'Owners become Group Admin immediately; Managers & Salesmen notify the Owner for approval'
+                  : lang === 'bn'
+                  ? 'মালিক আপনার আবেদন অ্যাপ্রুভ করলে যে কোডটি দেবেন তা বসিয়ে লগইন করুন'
+                  : 'Enter the approval code issued by the Owner/Admin to unlock your branch'}
+              </p>
             </div>
-            <button
-              type="submit"
-              className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
-            >
-              <span>{lang === 'bn' ? 'কাস্টমার হিসাব দেখুন' : 'Open Customer Portal'}</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
-          </form>
 
-          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-500 leading-relaxed">
-            {lang === 'bn'
-              ? 'নিরাপত্তা: কাস্টমার পোর্টালে মালিকের গোপন পুঁজি, লাভ-ক্ষতি বা কাস্টমারের ব্যক্তিগত পূর্ণ ফোন নম্বর দেখানো হয় না।'
-              : 'Privacy: Owner capital, profit/loss, and full customer phone numbers are strictly hidden in the public portal.'}
+            {errorMsg && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
+                {errorMsg}
+              </div>
+            )}
+
+            {infoMsg && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 font-medium">
+                {infoMsg}
+              </div>
+            )}
+
+            {/* MODE 1: User ID & Password Login */}
+            {mode === 'login' && (
+              <form onSubmit={handleLoginSubmit} className="space-y-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {lang === 'bn' ? 'ইউজার আইডি (জিমেইল আইডি) *' : 'User ID (Gmail) *'}
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="example@gmail.com"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-semibold text-slate-700">
+                      {lang === 'bn' ? 'পাসওয়ার্ড *' : 'Password *'}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => onResetPassword(email.trim())}
+                      className="text-[11px] font-semibold text-emerald-700 hover:underline"
+                    >
+                      {lang === 'bn' ? 'পাসওয়ার্ড ভুলে গেছেন?' : 'Forgot password?'}
+                    </button>
+                  </div>
+                  <div className="relative">
+                    <input
+                      type={showPass ? 'text' : 'password'}
+                      required
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="••••••"
+                      className="w-full min-h-[44px] pl-3.5 pr-10 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPass((p) => !p)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-1"
+                      aria-label="Toggle password"
+                    >
+                      {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full min-h-[46px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors shadow-xs"
+                >
+                  <LogIn className="w-4 h-4" />
+                  <span>{loading ? (lang === 'bn' ? 'যাচাই হচ্ছে...' : 'Signing in...') : lang === 'bn' ? 'লগইন করুন' : 'Login'}</span>
+                </button>
+              </form>
+            )}
+
+            {/* MODE 2: Registration Form */}
+            {mode === 'register' && (
+              <form onSubmit={handleRegisterSubmit} className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      {lang === 'bn' ? 'আপনার নাম *' : 'Full Name *'}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={regName}
+                      onChange={(e) => setRegName(e.target.value)}
+                      placeholder={lang === 'bn' ? 'সম্পূর্ণ নাম লিখুন' : 'Full name'}
+                      className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      {lang === 'bn' ? 'মোবাইল নম্বর *' : 'Mobile Number *'}
+                    </label>
+                    <input
+                      type="tel"
+                      required
+                      value={regPhone}
+                      onChange={(e) => setRegPhone(e.target.value)}
+                      placeholder="017XXXXXXXX"
+                      className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {lang === 'bn' ? 'জিমেইল আইডি *' : 'Gmail ID *'}
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={regEmail}
+                    onChange={(e) => setRegEmail(e.target.value)}
+                    placeholder="example@gmail.com"
+                    className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {lang === 'bn' ? 'পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর) *' : 'Password (min 6 chars) *'}
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showPass ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      value={regPassword}
+                      onChange={(e) => setRegPassword(e.target.value)}
+                      placeholder="••••••"
+                      className="w-full min-h-[42px] pl-3 pr-10 rounded-xl border border-slate-200 text-sm"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPass((p) => !p)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-1"
+                      aria-label="Toggle password"
+                    >
+                      {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    {lang === 'bn' ? 'আপনার পদবি নির্বাচন করুন *' : 'Select Your Role *'}
+                  </label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: 'owner', bn: 'মালিক (অ্যাডমিন)', en: 'Owner' },
+                        { id: 'manager', bn: 'ম্যানেজার', en: 'Manager' },
+                        { id: 'salesman', bn: 'সেলসম্যান', en: 'Salesman' },
+                      ] as const
+                    ).map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setRegRole(item.id)}
+                        className={`min-h-[40px] px-2 rounded-xl border text-xs font-bold transition-colors ${
+                          regRole === item.id
+                            ? 'bg-emerald-600 border-emerald-600 text-white'
+                            : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {lang === 'bn' ? item.bn : item.en}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {regRole !== 'owner' && (
+                  <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2.5">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        {lang === 'bn' ? 'কোন দোকানে কাজ করবেন? *' : 'Select Store Branch *'}
+                      </label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setRegBranch(1)}
+                          className={`min-h-[38px] rounded-xl border text-xs font-bold ${
+                            regBranch === 1 ? 'bg-slate-900 border-slate-900 text-white' : 'bg-white border-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {lang === 'bn' ? 'শাখা ১' : 'Branch 1'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRegBranch(2)}
+                          className={`min-h-[38px] rounded-xl border text-xs font-bold ${
+                            regBranch === 2 ? 'bg-slate-900 border-slate-900 text-white' : 'bg-white border-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {lang === 'bn' ? 'শাখা ২' : 'Branch 2'}
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        {lang === 'bn' ? 'মালিকের (অ্যাডমিন) জিমেইল আইডি *' : 'Owner / Admin Gmail *'}
+                      </label>
+                      <input
+                        type="email"
+                        required
+                        value={regOwnerEmail}
+                        onChange={(e) => setRegOwnerEmail(e.target.value)}
+                        placeholder="owner@gmail.com"
+                        className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white text-sm"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full min-h-[46px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  <span>
+                    {loading
+                      ? lang === 'bn'
+                        ? 'রেজিস্টার হচ্ছে...'
+                        : 'Registering...'
+                      : regRole === 'owner'
+                      ? lang === 'bn'
+                        ? 'মালিক (গ্রুপ অ্যাডমিন) হিসেবে চালু করুন'
+                        : 'Register as Owner (Admin)'
+                      : lang === 'bn'
+                      ? 'রেজিস্টার ও অ্যাডমিনের কাছে অনুমোদন পাঠান'
+                      : 'Register & Request Admin Approval'}
+                  </span>
+                </button>
+              </form>
+            )}
+
+            {/* MODE 3: Approve Admin / Approval Code Login */}
+            {mode === 'approve_admin' && (
+              <form onSubmit={handleApproveSubmit} className="space-y-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {lang === 'bn' ? 'ইউজার আইডি (জিমেইল আইডি) *' : 'User ID (Gmail) *'}
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="example@gmail.com"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {lang === 'bn' ? 'পাসওয়ার্ড *' : 'Password *'}
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showPass ? 'text' : 'password'}
+                      required
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="••••••"
+                      className="w-full min-h-[44px] pl-3.5 pr-10 rounded-xl border border-slate-200 text-sm"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPass((p) => !p)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-1"
+                      aria-label="Toggle password"
+                    >
+                      {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {lang === 'bn' ? 'অ্যাডমিন অ্যাপ্রুভাল কোড (ম্যানেজার/সেলসম্যানের জন্য)' : 'Admin Approval Code (For Staff)'}
+                  </label>
+                  <div className="relative">
+                    <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={approvalCode}
+                      onChange={(e) => setApprovalCode(e.target.value.toUpperCase())}
+                      placeholder="MS-4829"
+                      className="w-full min-h-[44px] pl-10 pr-3.5 rounded-xl border border-slate-200 text-sm font-mono uppercase tracking-wider"
+                    />
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    {lang === 'bn'
+                      ? 'মালিক আপনার অনুরোধ অ্যাপ্রুভ করলে যে কোডটি দেবে তা লিখুন (মালিক হলে কোড খালি রাখুন)।'
+                      : 'Enter the code approved by Owner (leave blank if signing in as Owner/Admin).'}
+                  </p>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full min-h-[46px] px-5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-400 text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>
+                    {loading
+                      ? lang === 'bn'
+                        ? 'যাচাই হচ্ছে...'
+                        : 'Verifying...'
+                      : lang === 'bn'
+                      ? 'অ্যাপ্রুভাল যাচাই ও প্রবেশ করুন'
+                      : 'Verify Code & Sign In'}
+                  </span>
+                </button>
+              </form>
+            )}
+
+            {/* Action Stack Below Form: Login -> Register -> Approve Admin */}
+            <div className="pt-3 border-t border-slate-200 space-y-2.5">
+              {mode !== 'login' && (
+                <button
+                  type="button"
+                  onClick={() => setMode('login')}
+                  className="w-full min-h-[42px] px-4 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-800 text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+                >
+                  <Lock className="w-4 h-4 text-emerald-600" />
+                  <span>{lang === 'bn' ? 'ইউজার আইডি ও পাসওয়ার্ড লগইন' : 'Back to User ID & Password Login'}</span>
+                </button>
+              )}
+
+              {mode !== 'register' && (
+                <button
+                  type="button"
+                  onClick={() => setMode('register')}
+                  className="w-full min-h-[44px] px-4 rounded-xl border border-emerald-300 bg-emerald-50/70 hover:bg-emerald-100 text-emerald-900 text-sm font-bold flex items-center justify-center gap-2 transition-colors"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  <span>{lang === 'bn' ? 'রেজিস্টার (নতুন একাউন্ট তৈরি করুন)' : 'Register (Create Account)'}</span>
+                </button>
+              )}
+
+              {mode !== 'approve_admin' && (
+                <button
+                  type="button"
+                  onClick={() => setMode('approve_admin')}
+                  className="w-full min-h-[44px] px-4 rounded-xl border border-indigo-300 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-900 text-sm font-bold flex items-center justify-center gap-2 transition-colors"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>{lang === 'bn' ? 'অ্যাপ্রুভ অ্যাডমিন (কোড দিয়ে প্রবেশ)' : 'Approve Admin (Code Login)'}</span>
+                </button>
+              )}
+            </div>
           </div>
-        </div>
-      </div>
+        </section>
+      </main>
 
-      <footer className="text-center text-xs text-slate-500 py-2">
+      <footer className="w-full py-3 px-6 text-center text-xs text-slate-500 border-t border-slate-200 bg-white">
         App Developed by <span className="font-semibold text-slate-700">SABUJ MAHMUD</span>
       </footer>
     </div>

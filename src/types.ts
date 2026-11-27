@@ -46,6 +46,33 @@ export interface StaffMember {
   authorizedEmails: string[];
 }
 
+export interface UserProfile {
+  uid: string;
+  name: string;
+  phone: string;
+  email: string;
+  role: UserRole;
+  branchNumber?: 1 | 2;
+  ownerEmail?: string;
+  approved: boolean;
+}
+
+export interface ApprovalRequest {
+  id: string;
+  uid: string;
+  name: string;
+  phone: string;
+  email: string;
+  role: 'manager' | 'salesman';
+  branchNumber: 1 | 2;
+  ownerEmail: string;
+  ownerUid: string;
+  storeId: string;
+  status: 'pending' | 'approved' | 'rejected';
+  approvalCode: string;
+  codeVerified: boolean;
+}
+
 export interface PublicProfile {
   ownerUid: string;
   name: string;

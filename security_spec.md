@@ -1,13 +1,16 @@
 # Security Specification: Multi-Branch Grocery Store Management (RBAC)
 
 ## 1. Data Invariants
-1. **Multi-Branch Ownership**: A single Owner (`ownerUid`) can operate 1 to 3 independent grocery store branches (`/stores/{storeId}`), each with isolated inventory, purchases, suppliers, sales, cashbox, customers, and owner finance.
+1. **Multi-Branch Ownership (2 Branches)**: A single Owner (`ownerUid`) operates 2 independent grocery store branches (`/stores/{storeId}`), each with isolated inventory, purchases, suppliers, sales, cashbox, customers, and owner finance.
 2. **Tiered Role Isolation**:
-   - **Owner**: Full read/write across all owned branches (`/stores/{storeId}`), including confidential `ownerFinance`, `capitalLogs`, and `staff` management.
+   - **Owner**: Full read/write across owned branches (`/stores/{storeId}`), including confidential `ownerFinance`, `capitalLogs`, `staff` management, and `/approvalRequests` review/code issuance.
    - **Branch Manager** (`email` in `store.managerEmails`, bounded <= 5): Read/write access ONLY to operational records (`products`, `purchases`, `suppliers`, `customers`, `customerPayments`, `sales`, `cashbox`, `notes`) of their assigned branch. Strictly denied `ownerFinance`, `capitalLogs`, `staff` mutations, and other branches.
    - **Salesman** (`email` in `store.salesmanEmails`, bounded <= 25): Can read `products`, `customers`, `sales`, `cashbox`, `notes`; can create `sales`, `publicVouchers`, `customers`, `customerPayments`, and `notes`; can ONLY update `stock` on `products` during POS checkout and customer balance totals. Strictly denied `ownerFinance`, `capitalLogs`, `suppliers`, `purchases`, `staff` mutations, deleting records, or accessing other branches.
-3. **Zero `get()` in `allow list`**: Every branch subcollection doc carries bounded `authorizedEmails` (<= 30) or `managerEmails` (<= 10) matching the parent store, so `allow list` validates `existing().ownerUid == request.auth.uid || request.auth.token.email.lower() in existing().authorizedEmails` without performing O(n) `get()` lookups.
-4. **Public Portal Non-PII Isolation**: Public portal reads only `publicProfile`, `publicCustomers`, and `publicVouchers` where `portalPublic == true` (no full phone numbers, no purchase prices, no capital/profit data).
+3. **Registration & Approval Code Verification (`/users` & `/approvalRequests`)**:
+   - Owners create `/users/{uid}` with `role: 'owner'` and `approved: true`.
+   - Managers/Salesmen create `/users/{uid}` with `approved: false` and `/approvalRequests/{uid}` with `status: 'pending'`, `approvalCode: ''`, and `codeVerified: false`. Applicants cannot self-approve (`approved: true` update requires `/approvalRequests/{uid}.status == 'approved'`). Only the matching Owner (`ownerEmail == authEmailLower()`) can issue `status: 'approved'` and an approval code.
+4. **Zero `get()` in `allow list`**: Every branch subcollection doc carries bounded `authorizedEmails` (<= 30) or `managerEmails` (<= 10) matching the parent store, so `allow list` validates `existing().ownerUid == request.auth.uid || request.auth.token.email.lower() in existing().authorizedEmails` without performing O(n) `get()` lookups.
+5. **Public Portal Non-PII Isolation**: Public portal reads only `publicProfile`, `publicCustomers`, and `publicVouchers` where `portalPublic == true` (no full phone numbers, no purchase prices, no capital/profit data).
 
 ## 2. The "Dirty Dozen" Payloads (Expected: PERMISSION_DENIED)
 1. **Branch 2 Crosstalk Attack**: Manager of Branch 1 attempts `get`/`list` on Branch 2 (`stores/branch_2/sales`). Denied because their email is not in Branch 2's `authorizedEmails`.

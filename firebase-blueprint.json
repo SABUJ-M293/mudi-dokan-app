@@ -57,6 +57,46 @@
       },
       "required": ["ownerUid", "storeId", "name", "phone", "email", "role", "active", "authorizedEmails", "createdAt", "updatedAt"]
     },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Registered account profile with role and approval status",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "email": { "type": "string", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["owner", "manager", "salesman"] },
+        "branchNumber": { "type": "number" },
+        "ownerEmail": { "type": "string", "maxLength": 160 },
+        "approved": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "phone", "email", "role", "approved", "createdAt", "updatedAt"]
+    },
+    "ApprovalRequest": {
+      "title": "ApprovalRequest",
+      "description": "Manager or Salesman registration approval request sent to Owner/Admin with generated login approval code",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "email": { "type": "string", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["manager", "salesman"] },
+        "branchNumber": { "type": "number" },
+        "ownerEmail": { "type": "string", "maxLength": 160 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "storeId": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "approvalCode": { "type": "string", "maxLength": 20 },
+        "codeVerified": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "phone", "email", "role", "branchNumber", "ownerEmail", "ownerUid", "storeId", "status", "approvalCode", "codeVerified", "createdAt", "updatedAt"]
+    },
     "PublicProfile": {
       "title": "PublicProfile",
       "description": "Public non-PII store profile for customer QR portal",
@@ -311,6 +351,14 @@
     }
   },
   "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Registered account profile with role and approval flag"
+    },
+    "/approvalRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/ApprovalRequest" },
+      "description": "Staff approval requests and admin-issued verification codes"
+    },
     "/stores/{storeId}": {
       "schema": { "$ref": "#/entities/Store" },
       "description": "Branch store configuration and RBAC roster emails"

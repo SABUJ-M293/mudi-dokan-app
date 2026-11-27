@@ -1,15 +1,31 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  getDoc,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
 import {
   BarChart3,
+  Bell,
   Building2,
+  CheckCircle2,
+  Clock,
   Home,
+  KeyRound,
   Lock,
   LogOut,
   Package,
   QrCode,
+  RefreshCw,
   Settings,
+  ShieldAlert,
   ShoppingCart,
   StickyNote,
   Store,
@@ -20,16 +36,19 @@ import {
 } from 'lucide-react';
 import {
   auth,
+  createUserWithEmailAndPassword,
   db,
-  googleProvider,
   handleFirestoreError,
   OperationType,
-  signInWithPopup,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signOut,
   testFirestoreConnection,
+  updateProfile,
 } from './firebase';
 import { ensureMultiBranchSeeded } from './data/seedStore';
 import {
+  ApprovalRequest,
   BranchSnapshot,
   BusinessNote,
   CapitalLog,
@@ -45,10 +64,11 @@ import {
   StoreConfig,
   Supplier,
   TabId,
+  UserProfile,
   UserRole,
 } from './types';
 import { TEXT } from './i18n';
-import { AuthScreen } from './components/AuthScreen';
+import { AuthScreen, RegisterPayload } from './components/AuthScreen';
 import { CustomerPortalView } from './components/CustomerPortalView';
 import { DashboardView } from './components/DashboardView';
 import { MultiBranchOverview } from './components/MultiBranchOverview';
@@ -64,7 +84,7 @@ import { StaffAndBranchesView } from './components/StaffAndBranchesView';
 import { ReportsView } from './components/ReportsView';
 import { PrintableVoucher, VoucherModal } from './components/VoucherModal';
 import { StoreSettingsModal } from './components/StoreSettingsModal';
-import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallBanner';
+import { OfflineIndicator } from './components/PWAInstallBanner';
 
 interface ToastItem {
   id: number;
@@ -87,6 +107,31 @@ const emptySnapshot = (store: StoreConfig): BranchSnapshot => ({
   capitalLogs: [],
 });
 
+function formatAuthError(err: unknown, lang: Language): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (raw.includes('auth/invalid-credential') || raw.includes('auth/wrong-password') || raw.includes('auth/user-not-found')) {
+    return lang === 'bn' ? 'ইমেইল অথবা পাসওয়ার্ড সঠিক নয়। অনুগ্রহ করে আবার দেখুন।' : 'Invalid email or password.';
+  }
+  if (raw.includes('auth/email-already-in-use')) {
+    return lang === 'bn' ? 'এই জিমেইল দিয়ে আগেই একাউন্ট তৈরি করা আছে। অনুগ্রহ করে লগইন করুন।' : 'This Gmail is already registered. Please sign in.';
+  }
+  if (raw.includes('auth/weak-password')) {
+    return lang === 'bn' ? 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।' : 'Password must be at least 6 characters.';
+  }
+  if (raw.includes('auth/invalid-email')) {
+    return lang === 'bn' ? 'সঠিক জিমেইল ঠিকানা লিখুন।' : 'Please enter a valid Gmail address.';
+  }
+  if (raw.includes('auth/operation-not-allowed')) {
+    return lang === 'bn'
+      ? 'Firebase Console থেকে Email/Password সাইন-ইন মেথড চালু করুন।'
+      : 'Please enable Email/Password sign-in in Firebase Console.';
+  }
+  if (raw.includes('auth/too-many-requests')) {
+    return lang === 'bn' ? 'অনেকবার চেষ্টা করা হয়েছে। কিছুক্ষণ পর আবার চেষ্টা করুন।' : 'Too many attempts. Please try again later.';
+  }
+  return raw;
+}
+
 export default function App() {
   const [lang, setLang] = useState<Language>(() => {
     const saved = localStorage.getItem('mudi_lang');
@@ -105,8 +150,18 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authInfo, setAuthInfo] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
   const [seedError, setSeedError] = useState<string | null>(null);
+
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [profileLoaded, setProfileLoaded] = useState(false);
+  const [myApprovalRequest, setMyApprovalRequest] = useState<ApprovalRequest | null>(null);
+  const [ownerApprovalRequests, setOwnerApprovalRequests] = useState<ApprovalRequest[]>([]);
+
+  const [verifyCodeInput, setVerifyCodeInput] = useState('');
+  const [verifyingCode, setVerifyingCode] = useState(false);
+  const [verifyCodeError, setVerifyCodeError] = useState<string | null>(null);
 
   const [stores, setStores] = useState<StoreConfig[]>([]);
   const [branchDataMap, setBranchDataMap] = useState<Record<string, BranchSnapshot>>({});
@@ -116,6 +171,7 @@ export default function App() {
   const [activeVoucher, setActiveVoucher] = useState<PrintableVoucher | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const registrationInProgressRef = useRef(false);
 
   const handleSetLang = (next: Language) => {
     setLang(next);
@@ -144,21 +200,83 @@ export default function App() {
     }
   };
 
+  const syncSignedInUser = async (targetUser: User) => {
+    try {
+      const [profileSnap, reqSnap] = await Promise.all([
+        getDoc(doc(db, 'users', targetUser.uid)),
+        getDoc(doc(db, 'approvalRequests', targetUser.uid)),
+      ]);
+      const prof = profileSnap.exists() ? (profileSnap.data() as UserProfile) : null;
+      const req = reqSnap.exists()
+        ? ({ id: reqSnap.id, ...(reqSnap.data() as Omit<ApprovalRequest, 'id'>) } as ApprovalRequest)
+        : null;
+      setUserProfile(prof);
+      setMyApprovalRequest(req);
+      setProfileLoaded(true);
+
+      const shouldSeedAsOwner = prof?.role === 'owner' || (!prof && !req);
+      if (shouldSeedAsOwner) {
+        await runSeedForUser(targetUser);
+      }
+    } catch (err) {
+      console.error('Failed to load profile state', err);
+      setProfileLoaded(true);
+    }
+  };
+
   useEffect(() => {
     testFirestoreConnection();
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
       if (nextUser) {
-        await runSeedForUser(nextUser);
+        if (!registrationInProgressRef.current) {
+          await syncSignedInUser(nextUser);
+        }
       } else {
         setStores([]);
         setBranchDataMap({});
         setSeedError(null);
+        setUserProfile(null);
+        setProfileLoaded(false);
+        setMyApprovalRequest(null);
+        setOwnerApprovalRequests([]);
+        setVerifyCodeInput('');
+        setVerifyCodeError(null);
       }
     });
     return () => unsub();
   }, []);
+
+  // Watch live changes to own user profile and own approval request (for real-time approval updates)
+  useEffect(() => {
+    if (!authReady || !user) return;
+    const unsubProfile = onSnapshot(
+      doc(db, 'users', user.uid),
+      (snap) => {
+        if (snap.exists()) {
+          setUserProfile(snap.data() as UserProfile);
+        }
+        setProfileLoaded(true);
+      },
+      () => {}
+    );
+    const unsubReq = onSnapshot(
+      doc(db, 'approvalRequests', user.uid),
+      (snap) => {
+        if (snap.exists()) {
+          setMyApprovalRequest({ id: snap.id, ...(snap.data() as Omit<ApprovalRequest, 'id'>) });
+        } else {
+          setMyApprovalRequest(null);
+        }
+      },
+      () => {}
+    );
+    return () => {
+      unsubProfile();
+      unsubReq();
+    };
+  }, [authReady, user]);
 
   // Watch all accessible stores (Owner OR assigned Manager/Salesman)
   useEffect(() => {
@@ -176,9 +294,9 @@ export default function App() {
           mergedMap.set(s.id, s);
         }
       });
-      const sorted = Array.from(mergedMap.values()).sort(
-        (a, b) => (a.branchNumber || 1) - (b.branchNumber || 1)
-      );
+      const sorted = Array.from(mergedMap.values())
+        .sort((a, b) => (a.branchNumber || 1) - (b.branchNumber || 1))
+        .slice(0, 2);
       setStores(sorted);
     };
 
@@ -214,6 +332,31 @@ export default function App() {
     () => Boolean(user && stores.some((s) => s.ownerUid === user.uid)),
     [stores, user]
   );
+
+  // Watch incoming Manager/Salesman approval notifications for the Owner
+  useEffect(() => {
+    if (!authReady || !user || !isOwnerAny || !userEmailLower) {
+      setOwnerApprovalRequests([]);
+      return;
+    }
+    const q = query(collection(db, 'approvalRequests'), where('ownerEmail', '==', userEmailLower));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<ApprovalRequest, 'id'>) } as ApprovalRequest))
+          .sort((a, b) => {
+            if (a.status === b.status) return a.name.localeCompare(b.name);
+            if (a.status === 'pending') return -1;
+            if (b.status === 'pending') return 1;
+            return 0;
+          });
+        setOwnerApprovalRequests(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'approvalRequests/owner')
+    );
+    return () => unsub();
+  }, [authReady, user, isOwnerAny, userEmailLower]);
 
   // Subscribe to subcollections for each accessible store based on role
   const storeIdsKey = stores.map((s) => `${s.id}:${s.ownerUid}:${(s.managerEmails || []).length}`).join('|');
@@ -319,15 +462,212 @@ export default function App() {
     }
   }, [stores, isOwnerAny, selectedStoreId]);
 
-  const handleGoogleLogin = async () => {
+  const handlePasswordLogin = async (emailInput: string, passwordInput: string) => {
     setAuthLoading(true);
     setAuthError(null);
+    setAuthInfo(null);
     try {
-      await signInWithPopup(auth, googleProvider);
+      await signInWithEmailAndPassword(auth, emailInput.trim().toLowerCase(), passwordInput);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Login failed');
+      setAuthError(formatAuthError(err, lang));
     } finally {
       setAuthLoading(false);
+    }
+  };
+
+  const handleRegister = async (payload: RegisterPayload) => {
+    setAuthLoading(true);
+    setAuthError(null);
+    setAuthInfo(null);
+    registrationInProgressRef.current = true;
+
+    const cleanEmail = payload.email.trim().toLowerCase();
+    const cleanOwnerEmail = payload.ownerEmail.trim().toLowerCase();
+
+    if (payload.role !== 'owner' && (!cleanOwnerEmail || !cleanOwnerEmail.includes('@'))) {
+      registrationInProgressRef.current = false;
+      setAuthLoading(false);
+      setAuthError(
+        lang === 'bn'
+          ? 'ম্যানেজার বা সেলসম্যান হিসেবে রেজিস্টার করতে মালিকের সঠিক জিমেইল আইডি দিন।'
+          : 'Please enter a valid Owner Gmail ID.'
+      );
+      return;
+    }
+
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, payload.password);
+      await updateProfile(cred.user, { displayName: payload.name }).catch(() => {});
+
+      const ts = serverTimestamp();
+      const uid = cred.user.uid;
+      const profileDoc: Record<string, unknown> = {
+        uid,
+        name: payload.name,
+        phone: payload.phone,
+        email: cleanEmail,
+        role: payload.role,
+        approved: payload.role === 'owner',
+        createdAt: ts,
+        updatedAt: ts,
+      };
+      if (payload.role !== 'owner') {
+        profileDoc.branchNumber = payload.branchNumber;
+        profileDoc.ownerEmail = cleanOwnerEmail;
+      }
+
+      await setDoc(doc(db, 'users', uid), profileDoc);
+
+      if (payload.role !== 'owner') {
+        await setDoc(doc(db, 'approvalRequests', uid), {
+          uid,
+          name: payload.name,
+          phone: payload.phone,
+          email: cleanEmail,
+          role: payload.role,
+          branchNumber: payload.branchNumber,
+          ownerEmail: cleanOwnerEmail,
+          ownerUid: '',
+          storeId: '',
+          status: 'pending',
+          approvalCode: '',
+          codeVerified: false,
+          createdAt: ts,
+          updatedAt: ts,
+        });
+      }
+
+      await syncSignedInUser(cred.user);
+    } catch (err) {
+      setAuthError(formatAuthError(err, lang));
+    } finally {
+      registrationInProgressRef.current = false;
+      setAuthLoading(false);
+    }
+  };
+
+  const handleApproveAdminLogin = async (emailInput: string, passwordInput: string, approvalCodeInput: string) => {
+    setAuthLoading(true);
+    setAuthError(null);
+    setAuthInfo(null);
+    try {
+      const cred = await signInWithEmailAndPassword(auth, emailInput.trim().toLowerCase(), passwordInput);
+      const uid = cred.user.uid;
+      const [profileSnap, reqSnap] = await Promise.all([
+        getDoc(doc(db, 'users', uid)),
+        getDoc(doc(db, 'approvalRequests', uid)),
+      ]);
+
+      const prof = profileSnap.exists() ? (profileSnap.data() as UserProfile) : null;
+      const req = reqSnap.exists()
+        ? ({ id: reqSnap.id, ...(reqSnap.data() as Omit<ApprovalRequest, 'id'>) } as ApprovalRequest)
+        : null;
+
+      if (req) {
+        const cleanCode = approvalCodeInput.trim().toUpperCase();
+        if (req.status === 'approved' && !req.codeVerified) {
+          if (cleanCode && cleanCode === req.approvalCode.trim().toUpperCase()) {
+            const ts = serverTimestamp();
+            await updateDoc(doc(db, 'approvalRequests', uid), {
+              codeVerified: true,
+              updatedAt: ts,
+            });
+            await updateDoc(doc(db, 'users', uid), {
+              approved: true,
+              updatedAt: ts,
+            });
+          } else if (cleanCode) {
+            setVerifyCodeError(
+              lang === 'bn'
+                ? 'অ্যাপ্রুভাল কোডটি মেলেনি। মালিকের দেওয়া সঠিক কোড দিন।'
+                : 'Invalid approval code. Please check with the Owner.'
+            );
+          }
+        }
+      } else if (!prof || prof.role === 'owner') {
+        setActiveTab('staff');
+      }
+    } catch (err) {
+      setAuthError(formatAuthError(err, lang));
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleResetPassword = async (emailInput: string) => {
+    setAuthError(null);
+    setAuthInfo(null);
+    if (!emailInput || !emailInput.includes('@')) {
+      setAuthError(
+        lang === 'bn' ? 'রিসেট লিংক পেতে আগে আপনার জিমেইল আইডি লিখুন।' : 'Enter your Gmail ID first.'
+      );
+      return;
+    }
+    setAuthLoading(true);
+    try {
+      await sendPasswordResetEmail(auth, emailInput.trim().toLowerCase());
+      setAuthInfo(
+        lang === 'bn'
+          ? `${emailInput} ঠিকানায় পাসওয়ার্ড রিসেট ইমেইল পাঠানো হয়েছে।`
+          : `Password reset email sent to ${emailInput}.`
+      );
+    } catch (err) {
+      setAuthError(formatAuthError(err, lang));
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleVerifyApprovalCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !myApprovalRequest || verifyingCode) return;
+    const entered = verifyCodeInput.trim().toUpperCase();
+    const expected = (myApprovalRequest.approvalCode || '').trim().toUpperCase();
+    if (!entered || entered !== expected) {
+      setVerifyCodeError(
+        lang === 'bn' ? 'অ্যাপ্রুভাল কোড সঠিক নয়। মালিকের দেওয়া কোড দিন।' : 'Incorrect approval code.'
+      );
+      return;
+    }
+    setVerifyingCode(true);
+    setVerifyCodeError(null);
+    try {
+      const ts = serverTimestamp();
+      await updateDoc(doc(db, 'approvalRequests', user.uid), {
+        codeVerified: true,
+        updatedAt: ts,
+      });
+      await updateDoc(doc(db, 'users', user.uid), {
+        approved: true,
+        updatedAt: ts,
+      });
+      addToast(lang === 'bn' ? 'কোড ভেরিফাই সফল হয়েছে!' : 'Code verified successfully!');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `approvalRequests/${user.uid}`);
+    } finally {
+      setVerifyingCode(false);
+    }
+  };
+
+  const handleResubmitApproval = async () => {
+    if (!user || !myApprovalRequest) return;
+    try {
+      await updateDoc(doc(db, 'approvalRequests', user.uid), {
+        name: myApprovalRequest.name,
+        phone: myApprovalRequest.phone,
+        role: myApprovalRequest.role,
+        branchNumber: myApprovalRequest.branchNumber,
+        ownerEmail: myApprovalRequest.ownerEmail,
+        ownerUid: '',
+        storeId: '',
+        status: 'pending',
+        approvalCode: '',
+        codeVerified: false,
+        updatedAt: serverTimestamp(),
+      });
+      addToast(lang === 'bn' ? 'পুনরায় অনুমোদনের আবেদন পাঠানো হয়েছে' : 'Approval request re-sent');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `approvalRequests/${user.uid}`);
     }
   };
 
@@ -337,6 +677,10 @@ export default function App() {
     setBranchDataMap({});
     setSelectedStoreId('ALL');
     setActiveTab('dashboard');
+    setUserProfile(null);
+    setProfileLoaded(false);
+    setMyApprovalRequest(null);
+    setOwnerApprovalRequests([]);
   };
 
   if (portalShopId) {
@@ -369,17 +713,154 @@ export default function App() {
         <AuthScreen
           lang={lang}
           onSetLang={handleSetLang}
-          onGoogleLogin={handleGoogleLogin}
-          onOpenCustomerPortal={(shopId) => setPortalShopId(shopId)}
+          onPasswordLogin={handlePasswordLogin}
+          onRegister={handleRegister}
+          onApproveAdminLogin={handleApproveAdminLogin}
+          onResetPassword={handleResetPassword}
           loading={authLoading}
           errorMsg={authError}
+          infoMsg={authInfo}
         />
         <OfflineIndicator lang={lang} />
       </>
     );
   }
 
+  // Staff Approval & Login Code Gate
+  const isStaffBlockedByApproval =
+    profileLoaded &&
+    userProfile?.role !== 'owner' &&
+    Boolean(myApprovalRequest) &&
+    (myApprovalRequest?.status !== 'approved' || !myApprovalRequest?.codeVerified);
+
+  if (isStaffBlockedByApproval && myApprovalRequest) {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-emerald-100/70 via-white to-amber-100/60 flex items-center justify-center p-4">
+        <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 max-w-md w-full space-y-5 shadow-xs">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center">
+                <Store className="w-5 h-5" />
+              </div>
+              <span className="text-sm font-bold text-slate-900">
+                {lang === 'bn' ? 'মোস্তফা মুদি স্টোর' : 'Mostofa Mudi Store'}
+              </span>
+            </div>
+            <button
+              onClick={handleSignOut}
+              className="min-h-[34px] px-3 rounded-lg border border-red-200 hover:bg-red-50 text-xs font-semibold text-red-600 flex items-center gap-1"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>{lang === 'bn' ? 'লগআউট' : 'Sign Out'}</span>
+            </button>
+          </div>
+
+          {myApprovalRequest.status === 'pending' && (
+            <div className="space-y-3 text-center py-2">
+              <div className="w-12 h-12 rounded-2xl bg-amber-100 text-amber-700 mx-auto flex items-center justify-center">
+                <Clock className="w-6 h-6" />
+              </div>
+              <h2 className="text-lg font-bold text-slate-900">
+                {lang === 'bn' ? 'মালিকের অনুমোদনের অপেক্ষায়' : 'Waiting for Owner Approval'}
+              </h2>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                {lang === 'bn'
+                  ? `মালিক (${myApprovalRequest.ownerEmail}) এর কাছে আপনার অনুমোদনের নোটিফিকেশন পাঠানো হয়েছে। মালিক অ্যাপ্রুভ করে আপনাকে একটি কোড দেবেন—সেটি দিয়ে আপনি শাখা ${myApprovalRequest.branchNumber}-এ লগইন করতে পারবেন।`
+                  : `Notification sent to Owner (${myApprovalRequest.ownerEmail}). Once approved, you will receive a login code for Branch ${myApprovalRequest.branchNumber}.`}
+              </p>
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1 text-left">
+                <div><span className="font-semibold">{lang === 'bn' ? 'নাম:' : 'Name:'}</span> {myApprovalRequest.name}</div>
+                <div><span className="font-semibold">{lang === 'bn' ? 'পদবি:' : 'Role:'}</span> {myApprovalRequest.role === 'manager' ? (lang === 'bn' ? 'ম্যানেজার' : 'Manager') : lang === 'bn' ? 'সেলসম্যান' : 'Salesman'} ({lang === 'bn' ? `শাখা ${myApprovalRequest.branchNumber}` : `Branch ${myApprovalRequest.branchNumber}`})</div>
+                <div><span className="font-semibold">{lang === 'bn' ? 'জিমেইল:' : 'Gmail:'}</span> <span className="font-mono">{myApprovalRequest.email}</span></div>
+              </div>
+            </div>
+          )}
+
+          {myApprovalRequest.status === 'rejected' && (
+            <div className="space-y-4 text-center py-2">
+              <div className="w-12 h-12 rounded-2xl bg-red-100 text-red-600 mx-auto flex items-center justify-center">
+                <ShieldAlert className="w-6 h-6" />
+              </div>
+              <h2 className="text-lg font-bold text-slate-900">
+                {lang === 'bn' ? 'আবেদনটি বাতিল করা হয়েছে' : 'Approval Request Rejected'}
+              </h2>
+              <p className="text-xs text-slate-600">
+                {lang === 'bn'
+                  ? 'মালিক আপনার আবেদনটি বাতিল করেছেন। কথা বলে আবার আবেদন পাঠাতে পারেন।'
+                  : 'The Owner rejected this request. Contact the Owner or resubmit.'}
+              </p>
+              <button
+                onClick={handleResubmitApproval}
+                className="w-full min-h-[42px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+              >
+                <RefreshCw className="w-4 h-4" />
+                <span>{lang === 'bn' ? 'পুনরায় আবেদন পাঠান' : 'Resubmit Request'}</span>
+              </button>
+            </div>
+          )}
+
+          {myApprovalRequest.status === 'approved' && !myApprovalRequest.codeVerified && (
+            <form onSubmit={handleVerifyApprovalCode} className="space-y-4">
+              <div className="text-center space-y-2">
+                <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-700 mx-auto flex items-center justify-center">
+                  <CheckCircle2 className="w-6 h-6" />
+                </div>
+                <h2 className="text-lg font-bold text-slate-900">
+                  {lang === 'bn' ? 'মালিক অনুমোদন দিয়েছেন!' : 'Approved by Owner!'}
+                </h2>
+                <p className="text-xs text-slate-600">
+                  {lang === 'bn'
+                    ? 'মালিকের কাছ থেকে পাওয়া অ্যাপ্রুভাল কোডটি নিচে লিখে আপনার শাখায় প্রবেশ করুন।'
+                    : 'Enter the approval code provided by the Owner to access your branch.'}
+                </p>
+              </div>
+
+              {verifyCodeError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
+                  {verifyCodeError}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {lang === 'bn' ? 'অ্যাডমিন অ্যাপ্রুভাল কোড *' : 'Admin Approval Code *'}
+                </label>
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    required
+                    value={verifyCodeInput}
+                    onChange={(e) => setVerifyCodeInput(e.target.value.toUpperCase())}
+                    placeholder="MS-4829"
+                    className="w-full min-h-[46px] pl-10 pr-3.5 rounded-xl border border-slate-200 text-base font-mono uppercase tracking-wider focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={verifyingCode}
+                className="w-full min-h-[46px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white text-sm font-bold"
+              >
+                {verifyingCode
+                  ? lang === 'bn'
+                    ? 'যাচাই হচ্ছে...'
+                    : 'Verifying...'
+                  : lang === 'bn'
+                  ? 'কোড যাচাই ও প্রবেশ করুন'
+                  : 'Verify Code & Enter Store'}
+              </button>
+            </form>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   if (seeding || stores.length === 0) {
+    const isUnassignedStaff =
+      profileLoaded && userProfile && userProfile.role !== 'owner' && stores.length === 0;
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
         <div className="bg-white border border-slate-200 rounded-2xl p-6 text-center space-y-3 max-w-sm w-full">
@@ -407,6 +888,23 @@ export default function App() {
                   {lang === 'bn' ? 'লগআউট' : 'Sign Out'}
                 </button>
               </div>
+            </>
+          ) : isUnassignedStaff ? (
+            <>
+              <div className="text-sm font-bold text-slate-900">
+                {lang === 'bn' ? 'শাখায় যুক্ত হওয়ার অপেক্ষায়' : 'Awaiting Branch Assignment'}
+              </div>
+              <div className="text-xs text-slate-500">
+                {lang === 'bn'
+                  ? 'আপনার কোড যাচাই হয়েছে। মালিকের ড্যাশবোর্ডে আপনার শাখা সিঙ্ক না হলে মালিককে স্টাফ তালিকায় আপনার ইমেইল চেক করতে বলুন।'
+                  : 'Your code is verified. Ask the Owner to check your branch assignment in Staff & Approvals.'}
+              </div>
+              <button
+                onClick={handleSignOut}
+                className="min-h-[38px] px-4 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700"
+              >
+                {lang === 'bn' ? 'লগআউট' : 'Sign Out'}
+              </button>
             </>
           ) : (
             <>
@@ -483,6 +981,7 @@ export default function App() {
       ? 'সেলসম্যান'
       : 'Salesman';
 
+  const pendingApprovalCount = ownerApprovalRequests.filter((r) => r.status === 'pending').length;
   const currentNav = navItems.find((n) => n.id === activeTab) || navItems[0];
 
   return (
@@ -515,25 +1014,32 @@ export default function App() {
         <nav className="flex-1 px-3 py-3 space-y-1 overflow-y-auto">
           {navItems.map((item) => {
             const active = activeTab === item.id;
+            const showBadge = item.id === 'staff' && pendingApprovalCount > 0;
             return (
               <button
                 key={item.id}
                 onClick={() => handleNavClick(item.id)}
-                className={`w-full min-h-[42px] px-3.5 py-2 rounded-xl flex items-center gap-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                className={`w-full min-h-[42px] px-3.5 py-2 rounded-xl flex items-center justify-between gap-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                   active
                     ? 'bg-emerald-50 text-emerald-700 font-bold'
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
-                <span className={active ? 'text-emerald-600' : 'text-slate-400'}>{item.icon}</span>
-                <span className="truncate">{item.label}</span>
+                <span className="flex items-center gap-3 min-w-0">
+                  <span className={active ? 'text-emerald-600' : 'text-slate-400'}>{item.icon}</span>
+                  <span className="truncate">{item.label}</span>
+                </span>
+                {showBadge && (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-bold tabular-nums">
+                    {pendingApprovalCount}
+                  </span>
+                )}
               </button>
             );
           })}
         </nav>
 
         <div className="p-3.5 border-t border-slate-200 space-y-2">
-          <PWAInstallButton lang={lang} />
           {currentRole === 'owner' && selectedStoreId !== 'ALL' && (
             <button
               onClick={() => setShowSettings(true)}
@@ -574,9 +1080,17 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <div className="hidden sm:block">
-              <PWAInstallButton lang={lang} compact />
-            </div>
+            {isOwnerAny && pendingApprovalCount > 0 && (
+              <button
+                onClick={() => handleNavClick('staff')}
+                className="min-h-[34px] px-2.5 py-1 rounded-xl bg-amber-100 hover:bg-amber-200 border border-amber-300 text-amber-900 text-xs font-bold flex items-center gap-1.5"
+              >
+                <Bell className="w-3.5 h-3.5 text-amber-700" />
+                <span className="tabular-nums">
+                  {lang === 'bn' ? `${pendingApprovalCount}টি অ্যাপ্রুভাল` : `${pendingApprovalCount} Pending`}
+                </span>
+              </button>
+            )}
             <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 border border-slate-200">
               <button
                 onClick={() => handleSetLang('bn')}
@@ -604,7 +1118,7 @@ export default function App() {
           </div>
         </header>
 
-        {/* Branch Switcher Bar (Visible to Owner across all 2–3 stores, or info bar for Staff) */}
+        {/* Branch Switcher Bar (Visible to Owner across 2 stores, or info bar for Staff) */}
         <div className="bg-white border-b border-slate-200 px-4 lg:px-8 py-2.5 flex items-center justify-between gap-3 overflow-x-auto">
           {isOwnerAny ? (
             <div className="flex items-center gap-2 min-w-max">
@@ -742,6 +1256,7 @@ export default function App() {
               {activeTab === 'staff' && isOwnerAny && (
                 <StaffAndBranchesView
                   branches={branches}
+                  approvalRequests={ownerApprovalRequests}
                   ownerEmail={user.email || ''}
                   lang={lang}
                   onToast={addToast}
@@ -787,9 +1302,6 @@ export default function App() {
         </main>
 
         <footer className="lg:hidden px-4 pb-20 pt-2 text-center text-xs text-slate-500 space-y-2">
-          <div className="flex justify-center">
-            <PWAInstallButton lang={lang} compact />
-          </div>
           <div>
             App Developed by <span className="font-semibold text-slate-700">SABUJ MAHMUD</span>
           </div>

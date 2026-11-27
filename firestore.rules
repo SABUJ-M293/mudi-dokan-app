@@ -26,7 +26,7 @@ service cloud.firestore {
     }
 
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn() && request.auth.token.email is string && request.auth.token.email.size() > 0;
     }
 
     function authEmailLower() {
@@ -79,6 +79,39 @@ service cloud.firestore {
     // =========================================================================
     // ENTITY VALIDATION HELPERS
     // =========================================================================
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'name', 'phone', 'email', 'role', 'approved', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'name', 'phone', 'email', 'role', 'branchNumber', 'ownerEmail', 'approved', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 120
+        && data.phone is string && data.phone.size() > 0 && data.phone.size() <= 30
+        && data.email is string && data.email.size() > 0 && data.email.size() <= 160
+        && data.role in ['owner', 'manager', 'salesman']
+        && (!('branchNumber' in data) || (data.branchNumber is number && data.branchNumber >= 1 && data.branchNumber <= 2))
+        && isOptString(data, 'ownerEmail', 160)
+        && data.approved is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidApprovalRequest(data) {
+      return data.keys().hasAll(['uid', 'name', 'phone', 'email', 'role', 'branchNumber', 'ownerEmail', 'ownerUid', 'storeId', 'status', 'approvalCode', 'codeVerified', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'name', 'phone', 'email', 'role', 'branchNumber', 'ownerEmail', 'ownerUid', 'storeId', 'status', 'approvalCode', 'codeVerified', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 120
+        && data.phone is string && data.phone.size() > 0 && data.phone.size() <= 30
+        && data.email is string && data.email.size() > 0 && data.email.size() <= 160
+        && data.role in ['manager', 'salesman']
+        && data.branchNumber is number && data.branchNumber >= 1 && data.branchNumber <= 2
+        && data.ownerEmail is string && data.ownerEmail.size() > 0 && data.ownerEmail.size() <= 160
+        && data.ownerUid is string && data.ownerUid.size() <= 128
+        && data.storeId is string && data.storeId.size() <= 160
+        && data.status in ['pending', 'approved', 'rejected']
+        && data.approvalCode is string && data.approvalCode.size() <= 20
+        && data.codeVerified is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
     function isValidStore(data) {
       return data.keys().hasAll([
           'ownerUid', 'ownerEmail', 'branchNumber', 'name', 'phone', 'address', 'ownerPin',
@@ -345,6 +378,89 @@ service cloud.firestore {
 
     match /admins/{adminId} {
       allow get: if isSignedIn() && request.auth.uid == adminId;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isVerifiedUser() && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isVerifiedUser() && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().email.lower() == authEmailLower()
+        && ((incoming().role == 'owner' && incoming().approved == true) || (incoming().role in ['manager', 'salesman'] && incoming().approved == false))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isVerifiedUser() && isValidUserProfile(incoming())
+        && (request.auth.uid == userId || isAdmin())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().role == existing().role
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (request.auth.uid == userId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'approved', 'updatedAt'])
+            && (
+              incoming().approved == existing().approved ||
+              (incoming().approved == true
+                && exists(/databases/$(database)/documents/approvalRequests/$(userId))
+                && get(/databases/$(database)/documents/approvalRequests/$(userId)).data.status == 'approved')
+            ))
+        );
+    }
+
+    match /approvalRequests/{requestId} {
+      allow get: if isValidId(requestId) && isVerifiedUser() && (
+        request.auth.uid == requestId ||
+        existing().ownerEmail == authEmailLower() ||
+        existing().ownerUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isAdmin() || (isVerifiedUser() && (
+        existing().uid == request.auth.uid ||
+        existing().ownerEmail == authEmailLower() ||
+        existing().ownerUid == request.auth.uid
+      ));
+      allow create: if isValidId(requestId) && isVerifiedUser() && request.auth.uid == requestId
+        && isValidApprovalRequest(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().email.lower() == authEmailLower()
+        && incoming().status == 'pending'
+        && incoming().approvalCode == ''
+        && incoming().codeVerified == false
+        && incoming().ownerUid == ''
+        && incoming().storeId == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId) && isVerifiedUser() && isValidApprovalRequest(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (existing().ownerEmail == authEmailLower() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvalCode', 'ownerUid', 'storeId', 'branchNumber', 'updatedAt'])) ||
+          (request.auth.uid == existing().uid
+            && existing().status == 'approved'
+            && incoming().status == 'approved'
+            && incoming().approvalCode == existing().approvalCode
+            && incoming().codeVerified == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['codeVerified', 'updatedAt'])) ||
+          (request.auth.uid == existing().uid
+            && existing().status == 'rejected'
+            && incoming().status == 'pending'
+            && incoming().approvalCode == ''
+            && incoming().codeVerified == false
+            && incoming().ownerUid == ''
+            && incoming().storeId == ''
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'role', 'branchNumber', 'ownerEmail', 'ownerUid', 'storeId', 'status', 'approvalCode', 'codeVerified', 'updatedAt']))
+        );
+      allow delete: if isValidId(requestId) && isVerifiedUser() && (
+        existing().ownerEmail == authEmailLower() ||
+        existing().ownerUid == request.auth.uid ||
+        isAdmin()
+      );
     }
 
     match /stores/{storeId} {
