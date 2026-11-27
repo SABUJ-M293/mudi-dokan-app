@@ -10,6 +10,8 @@ export interface PrintableVoucher {
   voucherType: 'cash' | 'credit';
   customerName: string;
   customerPhone?: string;
+  customerAddress?: string;
+  customerSerialNo?: string;
   paymentMethod: string;
   mobileInfo?: string;
   salesmanName?: string;
@@ -58,7 +60,12 @@ export const VoucherModal: React.FC<Props> = ({ voucher, store, lang, onClose, o
       `${isCredit ? (lang === 'bn' ? 'বাকি ভাউচার' : 'Credit Voucher') : lang === 'bn' ? 'নগদ ক্যাশ মেমো' : 'Cash Memo'}`,
       `${lang === 'bn' ? 'ভাউচার নং' : 'Invoice'}: ${voucher.invoiceNo}`,
       `${lang === 'bn' ? 'তারিখ' : 'Date'}: ${voucher.date}`,
+      voucher.customerSerialNo
+        ? `${lang === 'bn' ? 'ট্র্যাকিং/সিরিয়াল নং' : 'Serial No'}: ${voucher.customerSerialNo}`
+        : null,
       `${lang === 'bn' ? 'কাস্টমার' : 'Customer'}: ${voucher.customerName}`,
+      voucher.customerPhone ? `${lang === 'bn' ? 'মোবাইল' : 'Mobile'}: ${voucher.customerPhone}` : null,
+      voucher.customerAddress ? `${lang === 'bn' ? 'ঠিকানা' : 'Address'}: ${voucher.customerAddress}` : null,
       `----------------`,
       ...voucher.items.map(
         (i) =>
@@ -174,19 +181,40 @@ export const VoucherModal: React.FC<Props> = ({ voucher, store, lang, onClose, o
                 </div>
               </div>
 
-              <div className="flex justify-between gap-2 text-[11px] text-slate-600">
-                <div>
+              <div className="flex justify-between gap-3 text-[11px] text-slate-600">
+                <div className="space-y-0.5 min-w-0">
                   <div>
                     <span className="font-semibold text-slate-800">{lang === 'bn' ? 'ভাউচার নং' : 'Invoice'}:</span>{' '}
-                    <span className="font-mono">{voucher.invoiceNo}</span>
+                    <span className="font-mono font-bold text-slate-900">{voucher.invoiceNo}</span>
                   </div>
+                  {voucher.customerSerialNo && (
+                    <div>
+                      <span className="font-semibold text-slate-800">
+                        {lang === 'bn' ? 'ট্র্যাকিং নং' : 'Serial No'}:
+                      </span>{' '}
+                      <span className="inline-block px-1.5 py-0.5 rounded bg-slate-100 border border-slate-300 font-mono font-bold text-[10px] text-slate-900">
+                        {voucher.customerSerialNo}
+                      </span>
+                    </div>
+                  )}
                   <div>
                     <span className="font-semibold text-slate-800">{lang === 'bn' ? 'কাস্টমার' : 'Customer'}:</span>{' '}
-                    {voucher.customerName}
+                    <span className="font-bold text-slate-900">{voucher.customerName}</span>
                   </div>
-                  {voucher.customerPhone && <div className="tabular-nums">{voucher.customerPhone}</div>}
+                  {voucher.customerPhone && (
+                    <div className="tabular-nums">
+                      <span className="font-semibold text-slate-800">{lang === 'bn' ? 'মোবাইল' : 'Mobile'}:</span>{' '}
+                      {voucher.customerPhone}
+                    </div>
+                  )}
+                  {voucher.customerAddress && (
+                    <div className="break-words">
+                      <span className="font-semibold text-slate-800">{lang === 'bn' ? 'ঠিকানা' : 'Address'}:</span>{' '}
+                      {voucher.customerAddress}
+                    </div>
+                  )}
                 </div>
-                <div className="text-right">
+                <div className="text-right shrink-0">
                   <div className="tabular-nums">
                     <span className="font-semibold text-slate-800">{lang === 'bn' ? 'তারিখ' : 'Date'}:</span> {voucher.date}
                   </div>

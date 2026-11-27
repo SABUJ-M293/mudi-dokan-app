@@ -60,117 +60,146 @@ export const DashboardView: React.FC<Props> = ({
       labelBn: 'নতুন বিক্রি / POS',
       labelEn: 'New Sale / POS',
       icon: <ShoppingCart className="w-5 h-5" />,
-      color: 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700',
+      color: 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white border-2 border-blue-400 hover:from-blue-700 hover:to-indigo-700 shadow-sm',
     },
     {
       id: 'customers',
       labelBn: 'বাকি খাতা',
       labelEn: 'Due Khata',
       icon: <Users className="w-5 h-5 text-red-600" />,
-      color: 'bg-white text-slate-900 border-slate-200 hover:border-red-300',
+      color: 'bg-red-50/80 text-red-950 border-2 border-red-300 hover:border-red-500 shadow-xs',
     },
     {
       id: 'cashbox',
       labelBn: 'ক্যাশ বক্স',
       labelEn: 'Cash Box',
-      icon: <Wallet className="w-5 h-5 text-amber-600" />,
-      color: 'bg-white text-slate-900 border-slate-200 hover:border-amber-300',
+      icon: <Wallet className="w-5 h-5 text-emerald-700" />,
+      color: 'bg-emerald-50/80 text-emerald-950 border-2 border-emerald-300 hover:border-emerald-500 shadow-xs',
     },
     {
       id: 'inventory',
       labelBn: 'স্টক ও পণ্য',
       labelEn: 'Stock Items',
-      icon: <Package className="w-5 h-5 text-teal-600" />,
-      color: 'bg-white text-slate-900 border-slate-200 hover:border-teal-300',
+      icon: <Package className="w-5 h-5 text-teal-700" />,
+      color: 'bg-teal-50/80 text-teal-950 border-2 border-teal-300 hover:border-teal-500 shadow-xs',
     },
     {
       id: 'purchases',
       labelBn: 'ক্রয় ও সাপ্লায়ার',
       labelEn: 'Purchases & Suppliers',
-      icon: <BookOpen className="w-5 h-5 text-cyan-600" />,
-      color: 'bg-white text-slate-900 border-slate-200 hover:border-cyan-300',
+      icon: <BookOpen className="w-5 h-5 text-cyan-700" />,
+      color: 'bg-cyan-50/80 text-cyan-950 border-2 border-cyan-300 hover:border-cyan-500 shadow-xs',
     },
     {
       id: 'notes',
       labelBn: 'ব্যবসার নোট',
       labelEn: 'Business Notes',
-      icon: <StickyNote className="w-5 h-5 text-indigo-600" />,
-      color: 'bg-white text-slate-900 border-slate-200 hover:border-indigo-300',
+      icon: <StickyNote className="w-5 h-5 text-indigo-700" />,
+      color: 'bg-indigo-50/80 text-indigo-950 border-2 border-indigo-300 hover:border-indigo-500 shadow-xs',
     },
     {
       id: 'qr',
       labelBn: 'QR কোড ও শেয়ার',
       labelEn: 'QR & Portal',
-      icon: <QrCode className="w-5 h-5 text-violet-600" />,
-      color: 'bg-white text-slate-900 border-slate-200 hover:border-violet-300',
+      icon: <QrCode className="w-5 h-5 text-violet-700" />,
+      color: 'bg-violet-50/80 text-violet-950 border-2 border-violet-300 hover:border-violet-500 shadow-xs',
     },
     {
       id: 'owner',
       labelBn: 'মালিকের পুঁজি ও লাভ',
       labelEn: 'Owner Capital & P&L',
-      icon: <Lock className="w-5 h-5 text-rose-600" />,
-      color: 'bg-rose-50/70 text-rose-900 border-rose-200 hover:border-rose-300',
+      icon: <Lock className="w-5 h-5 text-rose-700" />,
+      color: 'bg-rose-50/80 text-rose-950 border-2 border-rose-300 hover:border-rose-500 shadow-xs',
     },
     {
       id: 'reports',
       labelBn: 'রিপোর্ট ও Excel',
       labelEn: 'Reports & Excel',
-      icon: <TrendingUp className="w-5 h-5 text-sky-600" />,
-      color: 'bg-white text-slate-900 border-slate-200 hover:border-sky-300',
+      icon: <TrendingUp className="w-5 h-5 text-sky-700" />,
+      color: 'bg-sky-50/80 text-sky-950 border-2 border-sky-300 hover:border-sky-500 shadow-xs',
     },
   ];
 
   return (
     <div className="space-y-6">
-      {/* Top 5 Colorful Summary KPI Cards */}
+      {/* Top 5 Vibrant Bordered KPI Cards (Blue, Red, Yellow, Green, Yellow) */}
       <section className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
-        <div className="bg-gradient-to-br from-emerald-600 to-teal-700 text-white rounded-2xl p-4 flex flex-col justify-between">
-          <div className="text-xs font-medium opacity-90">{lang === 'bn' ? 'আজকের নগদ বিক্রি' : "Today's Cash Sales"}</div>
-          <div className="mt-2 text-2xl font-bold tabular-nums">{formatMoney(todayCashSales)}</div>
-          <div className="mt-1 text-[11px] opacity-85 tabular-nums">
+        {/* 1. আজকের বিক্রি -> নীল কালার (Blue) */}
+        <button
+          type="button"
+          onClick={() => onNavigate('pos')}
+          className="text-left bg-gradient-to-br from-blue-600 to-blue-700 text-white border-2 border-blue-400 hover:border-blue-300 rounded-2xl p-4 flex flex-col justify-between shadow-sm transition-colors"
+        >
+          <div className="text-xs font-bold text-blue-100">
+            {lang === 'bn' ? 'আজকের বিক্রি' : "Today's Sales"}
+          </div>
+          <div className="mt-2 text-2xl font-extrabold tabular-nums">{formatMoney(todayCashSales)}</div>
+          <div className="mt-1 text-[11px] font-semibold text-blue-100 tabular-nums">
             {todaySales.length} {lang === 'bn' ? 'টি ভাউচার' : 'invoices'}
           </div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-col justify-between">
-          <div className="text-xs font-medium text-slate-500">{lang === 'bn' ? 'আজকের বাকি বিক্রি' : "Today's Credit"}</div>
-          <div className="mt-2 text-2xl font-bold text-red-600 tabular-nums">{formatMoney(todayCreditSales)}</div>
-          <div className="mt-1 text-[11px] text-slate-500">{lang === 'bn' ? 'আজ নতুন বাকি' : 'Added today'}</div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-col justify-between">
-          <div className="text-xs font-medium text-slate-500">{lang === 'bn' ? 'মোট বাকি পাওনা' : 'Total Customer Due'}</div>
-          <div className="mt-2 text-2xl font-bold text-red-600 tabular-nums">{formatMoney(totalCustomerDue)}</div>
-          <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
-            {customers.filter((c) => c.due > 0).length} {lang === 'bn' ? 'জন কাস্টমার' : 'customers'}
-          </div>
-        </div>
-
-        <button
-          onClick={() => onNavigate('cashbox')}
-          className="text-left bg-amber-50/70 border border-amber-200 hover:border-amber-400 rounded-2xl p-4 flex flex-col justify-between transition-colors"
-        >
-          <div className="text-xs font-semibold text-amber-900">{lang === 'bn' ? 'ক্যাশ বক্স ব্যালেন্স' : 'Cash Box Balance'}</div>
-          <div className="mt-2 text-2xl font-bold text-amber-800 tabular-nums">{formatMoney(cashboxBalance)}</div>
-          <div className="mt-1 text-[11px] text-amber-800">{lang === 'bn' ? 'ক্যাশ মিলাও দেখুন →' : 'Open Cash Box →'}</div>
         </button>
 
+        {/* 2. আজকের বাকি বিক্রি -> লাল কালার (Red) */}
         <button
-          onClick={() => onNavigate('inventory')}
-          className={`col-span-2 lg:col-span-1 text-left rounded-2xl p-4 border flex flex-col justify-between transition-colors ${
-            lowStockItems.length > 0
-              ? 'bg-red-50/60 border-red-200 hover:border-red-400'
-              : 'bg-white border-slate-200 hover:border-emerald-300'
-          }`}
+          type="button"
+          onClick={() => onNavigate('customers')}
+          className="text-left bg-gradient-to-br from-red-600 to-rose-700 text-white border-2 border-red-400 hover:border-red-300 rounded-2xl p-4 flex flex-col justify-between shadow-sm transition-colors"
         >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-600">{lang === 'bn' ? 'কম স্টক সতর্কতা' : 'Low Stock Alerts'}</span>
-            {lowStockItems.length > 0 && <AlertTriangle className="w-4 h-4 text-amber-600" />}
+          <div className="text-xs font-bold text-red-100">
+            {lang === 'bn' ? 'আজকের বাকি বিক্রি' : "Today's Credit Sales"}
           </div>
-          <div className={`mt-2 text-2xl font-bold tabular-nums ${lowStockItems.length > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
+          <div className="mt-2 text-2xl font-extrabold tabular-nums">{formatMoney(todayCreditSales)}</div>
+          <div className="mt-1 text-[11px] font-semibold text-red-100">
+            {lang === 'bn' ? 'আজ নতুন বাকি' : 'Added today'}
+          </div>
+        </button>
+
+        {/* 3. মোট বাকি পাওনা -> ইয়েলো কালার (Yellow) */}
+        <button
+          type="button"
+          onClick={() => onNavigate('customers')}
+          className="text-left bg-gradient-to-br from-yellow-300 via-yellow-400 to-amber-300 text-yellow-950 border-2 border-yellow-500 hover:border-yellow-600 rounded-2xl p-4 flex flex-col justify-between shadow-sm transition-colors"
+        >
+          <div className="text-xs font-extrabold text-yellow-950">
+            {lang === 'bn' ? 'মোট পাওনা (বাকি)' : 'Total Due Receivable'}
+          </div>
+          <div className="mt-2 text-2xl font-extrabold tabular-nums text-yellow-950">{formatMoney(totalCustomerDue)}</div>
+          <div className="mt-1 text-[11px] font-bold text-yellow-900 tabular-nums">
+            {customers.filter((c) => c.due > 0).length} {lang === 'bn' ? 'জন কাস্টমার' : 'customers'}
+          </div>
+        </button>
+
+        {/* 4. ক্যাশ ব্যালেন্স -> সবুজ কালার (Green) */}
+        <button
+          type="button"
+          onClick={() => onNavigate('cashbox')}
+          className="text-left bg-gradient-to-br from-emerald-600 to-green-700 text-white border-2 border-emerald-400 hover:border-emerald-300 rounded-2xl p-4 flex flex-col justify-between shadow-sm transition-colors"
+        >
+          <div className="text-xs font-bold text-emerald-100">
+            {lang === 'bn' ? 'ক্যাশ ব্যালেন্স' : 'Cash Balance'}
+          </div>
+          <div className="mt-2 text-2xl font-extrabold tabular-nums">{formatMoney(cashboxBalance)}</div>
+          <div className="mt-1 text-[11px] font-semibold text-emerald-100">
+            {lang === 'bn' ? 'ক্যাশ মিলাও দেখুন →' : 'Open Cash Box →'}
+          </div>
+        </button>
+
+        {/* 5. কম স্টক -> ইয়েলো কালার (Yellow) */}
+        <button
+          type="button"
+          onClick={() => onNavigate('inventory')}
+          className="col-span-2 lg:col-span-1 text-left bg-gradient-to-br from-yellow-300 via-amber-300 to-yellow-400 text-amber-950 border-2 border-yellow-500 hover:border-yellow-600 rounded-2xl p-4 flex flex-col justify-between shadow-sm transition-colors"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-extrabold text-amber-950">
+              {lang === 'bn' ? 'কম স্টক' : 'Low Stock'}
+            </span>
+            <AlertTriangle className="w-4 h-4 text-amber-900 shrink-0" />
+          </div>
+          <div className="mt-2 text-2xl font-extrabold tabular-nums text-amber-950">
             {lowStockItems.length}
           </div>
-          <div className="mt-1 text-[11px] text-slate-600">
+          <div className="mt-1 text-[11px] font-bold text-amber-900">
             {lowStockItems.length > 0
               ? `${lowStockItems.length} ${lang === 'bn' ? 'টি পণ্যের স্টক কম' : 'items low'}`
               : lang === 'bn'
@@ -199,7 +228,7 @@ export const DashboardView: React.FC<Props> = ({
               <button
                 key={tile.id}
                 onClick={() => onNavigate(tile.id)}
-                className={`min-h-[60px] px-4 py-3 rounded-2xl border flex items-center gap-3 text-left transition-colors ${tile.color}`}
+                className={`min-h-[60px] px-4 py-3 rounded-2xl flex items-center gap-3 text-left transition-colors ${tile.color}`}
               >
                 <span className="shrink-0">{tile.icon}</span>
                 <span className="text-xs sm:text-sm font-bold leading-tight">
@@ -212,8 +241,8 @@ export const DashboardView: React.FC<Props> = ({
 
       {/* Recent Vouchers & Customer Due List */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+        <section className="bg-white border-2 border-slate-200 rounded-2xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
             <h3 className="text-sm font-bold text-slate-900">{lang === 'bn' ? 'সাম্প্রতিক ভাউচার' : 'Recent Vouchers'}</h3>
             <button onClick={() => onNavigate('reports')} className="text-xs font-semibold text-emerald-700 hover:underline">
               {lang === 'bn' ? 'সব দেখুন' : 'View All'}
@@ -249,8 +278,8 @@ export const DashboardView: React.FC<Props> = ({
           </div>
         </section>
 
-        <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+        <section className="bg-white border-2 border-slate-200 rounded-2xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
             <h3 className="text-sm font-bold text-slate-900">{lang === 'bn' ? 'সর্বোচ্চ বাকি কাস্টমার' : 'Top Due Customers'}</h3>
             <button onClick={() => onNavigate('customers')} className="text-xs font-semibold text-emerald-700 hover:underline">
               {lang === 'bn' ? 'সব দেখুন' : 'View All'}

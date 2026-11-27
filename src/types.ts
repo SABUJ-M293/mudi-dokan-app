@@ -118,6 +118,8 @@ export interface Customer {
   name: string;
   phone: string;
   address?: string;
+  serialNo?: string;
+  photoUrl?: string;
   customerType: 'cash' | 'credit';
   isTemporary: boolean;
   dueDate?: string;
@@ -174,6 +176,8 @@ export interface Sale {
   customerId: string;
   customerName: string;
   customerPhone?: string;
+  customerAddress?: string;
+  customerSerialNo?: string;
   paymentMethod: 'cash' | 'mobile' | 'due';
   mobileInfo?: string;
   salesmanName?: string;

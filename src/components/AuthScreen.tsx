@@ -33,6 +33,7 @@ interface Props {
   onRegister: (payload: RegisterPayload) => Promise<void>;
   onApproveAdminLogin: (email: string, password: string, approvalCode: string) => Promise<void>;
   onResetPassword: (email: string) => Promise<void>;
+  onClearMessages?: () => void;
   loading: boolean;
   errorMsg: string | null;
   errorCode?: string | null;
@@ -46,6 +47,7 @@ export const AuthScreen: React.FC<Props> = ({
   onRegister,
   onApproveAdminLogin,
   onResetPassword,
+  onClearMessages,
   loading,
   errorMsg,
   errorCode,
@@ -54,8 +56,8 @@ export const AuthScreen: React.FC<Props> = ({
   const [mode, setMode] = useState<AuthMode>('login');
   const [showPass, setShowPass] = useState(false);
 
-  // Login & Approve Admin shared fields
-  const [email, setEmail] = useState('');
+  // Login & Approve Admin shared fields (remember last Gmail across logouts)
+  const [email, setEmail] = useState(() => localStorage.getItem('mudi_last_email') || '');
   const [password, setPassword] = useState('');
   const [approvalCode, setApprovalCode] = useState('');
 
@@ -67,6 +69,17 @@ export const AuthScreen: React.FC<Props> = ({
   const [regRole, setRegRole] = useState<UserRole>('owner');
   const [regBranch, setRegBranch] = useState<1 | 2>(1);
   const [regOwnerEmail, setRegOwnerEmail] = useState('');
+
+  const switchMode = (nextMode: AuthMode) => {
+    onClearMessages?.();
+    if (nextMode === 'login' && !email.trim() && regEmail.trim()) {
+      setEmail(regEmail.trim());
+    }
+    if (nextMode === 'register' && !regEmail.trim() && email.trim()) {
+      setRegEmail(email.trim());
+    }
+    setMode(nextMode);
+  };
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -246,21 +259,83 @@ export const AuthScreen: React.FC<Props> = ({
                     </a>
                   </div>
                 )}
-                {errorCode === 'invalid-credential' && mode === 'login' && (
-                  <div className="pt-1 border-t border-red-200/80">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRegEmail(email);
-                        setRegPassword(password);
-                        setMode('register');
-                      }}
-                      className="text-left font-bold text-emerald-800 hover:underline"
-                    >
+                {errorCode === 'email-already-in-use' && mode === 'register' && (
+                  <div className="space-y-2 pt-2 border-t border-red-200/80 text-[11px] leading-relaxed">
+                    <p className="text-slate-700">
                       {lang === 'bn'
-                        ? 'প্রথমবার হয়ে থাকলে এখনো রেজিস্টার করা হয়নি — এখান থেকে রেজিস্টার করুন →'
-                        : 'First time here? Create your account via Register →'}
-                    </button>
+                        ? 'আপনি "নতুন অ্যাকাউন্ট রেজিস্টার" ফর্ম থেকে চেষ্টা করছেন, অথচ এই জিমেইল দিয়ে আগেই অ্যাকাউন্ট তৈরি করা আছে। নিচের বাটনে ক্লিক করে সরাসরি লগইন করুন অথবা নতুন পাসওয়ার্ড সেট করুন:'
+                        : 'You tried Registering, but this Gmail already exists. Sign in directly or send a password reset link:'}
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={async () => {
+                          const targetEmail = regEmail.trim();
+                          const targetPass = regPassword;
+                          setEmail(targetEmail);
+                          setPassword(targetPass);
+                          setMode('login');
+                          if (targetEmail && targetPass) {
+                            await onPasswordLogin(targetEmail, targetPass);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-xs"
+                      >
+                        {lang === 'bn'
+                          ? 'এই জিমেইল ও পাসওয়ার্ড দিয়ে এখনই লগইন করুন →'
+                          : 'Sign In Now with This Gmail & Password →'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => {
+                          const targetEmail = regEmail.trim();
+                          setEmail(targetEmail);
+                          setMode('login');
+                          onResetPassword(targetEmail);
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-white border border-red-300 hover:bg-red-100 text-red-800 font-bold"
+                      >
+                        {lang === 'bn'
+                          ? 'পাসওয়ার্ড জানা না থাকলে রিসেট লিংক পাঠান'
+                          : 'Send Password Reset Link'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {errorCode === 'invalid-credential' && mode === 'login' && (
+                  <div className="pt-2 border-t border-red-200/80 space-y-2 text-[11px]">
+                    <p className="text-slate-700">
+                      {lang === 'bn'
+                        ? 'পাসওয়ার্ড মনে না থাকলে (অথবা আগে Google দিয়ে ঢুকে থাকলে) নিচে ক্লিক করে ইমেইলে নতুন পাসওয়ার্ড সেটের লিংক পাঠাতে পারেন:'
+                        : 'Forgot password or originally signed in with Google? Set a password via email link:'}
+                    </p>
+                    <div className="flex flex-col items-start gap-1.5">
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => onResetPassword(email.trim())}
+                        className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold"
+                      >
+                        {lang === 'bn'
+                          ? 'নতুন পাসওয়ার্ড সেট / রিসেট লিংক পাঠান →'
+                          : 'Send Password Reset / Setup Email →'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRegEmail(email);
+                          setRegPassword(password);
+                          switchMode('register');
+                        }}
+                        className="text-left font-bold text-emerald-800 hover:underline"
+                      >
+                        {lang === 'bn'
+                          ? 'অথবা একদম নতুন ইউজার হলে এখান থেকে রেজিস্টার করুন →'
+                          : 'Or if brand new, create your account via Register →'}
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -584,7 +659,7 @@ export const AuthScreen: React.FC<Props> = ({
               {mode !== 'login' && (
                 <button
                   type="button"
-                  onClick={() => setMode('login')}
+                  onClick={() => switchMode('login')}
                   className="w-full min-h-[42px] px-4 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-800 text-xs font-bold flex items-center justify-center gap-2 transition-colors"
                 >
                   <Lock className="w-4 h-4 text-emerald-600" />
@@ -595,7 +670,7 @@ export const AuthScreen: React.FC<Props> = ({
               {mode !== 'register' && (
                 <button
                   type="button"
-                  onClick={() => setMode('register')}
+                  onClick={() => switchMode('register')}
                   className="w-full min-h-[44px] px-4 rounded-xl border border-emerald-300 bg-emerald-50/70 hover:bg-emerald-100 text-emerald-900 text-sm font-bold flex items-center justify-center gap-2 transition-colors"
                 >
                   <UserPlus className="w-4 h-4" />
@@ -606,7 +681,7 @@ export const AuthScreen: React.FC<Props> = ({
               {mode !== 'approve_admin' && (
                 <button
                   type="button"
-                  onClick={() => setMode('approve_admin')}
+                  onClick={() => switchMode('approve_admin')}
                   className="w-full min-h-[44px] px-4 rounded-xl border border-indigo-300 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-900 text-sm font-bold flex items-center justify-center gap-2 transition-colors"
                 >
                   <ShieldCheck className="w-4 h-4" />

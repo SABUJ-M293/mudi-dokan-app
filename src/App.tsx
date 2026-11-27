@@ -22,6 +22,7 @@ import {
   KeyRound,
   Lock,
   LogOut,
+  Menu,
   Package,
   QrCode,
   RefreshCw,
@@ -34,6 +35,7 @@ import {
   Users,
   UserCog,
   Wallet,
+  X,
 } from 'lucide-react';
 import {
   auth,
@@ -48,6 +50,7 @@ import {
   updateProfile,
 } from './firebase';
 import { ensureMultiBranchSeeded } from './data/seedStore';
+import { resolveCustomerIdentity } from './utils/customerMeta';
 import {
   ApprovalRequest,
   BranchSnapshot,
@@ -139,6 +142,7 @@ function formatAuthError(err: unknown, lang: Language): string {
 function extractAuthErrorCode(err: unknown): string | null {
   const raw = err instanceof Error ? err.message : String(err);
   if (raw.includes('auth/operation-not-allowed')) return 'operation-not-allowed';
+  if (raw.includes('auth/email-already-in-use')) return 'email-already-in-use';
   if (raw.includes('auth/invalid-credential') || raw.includes('auth/wrong-password') || raw.includes('auth/user-not-found')) {
     return 'invalid-credential';
   }
@@ -184,6 +188,7 @@ export default function App() {
 
   const [activeVoucher, setActiveVoucher] = useState<PrintableVoucher | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const registrationInProgressRef = useRef(false);
 
@@ -499,8 +504,10 @@ export default function App() {
     setAuthError(null);
     setAuthErrorCode(null);
     setAuthInfo(null);
+    const cleanEmail = emailInput.trim().toLowerCase();
     try {
-      await signInWithEmailAndPassword(auth, emailInput.trim().toLowerCase(), passwordInput);
+      await signInWithEmailAndPassword(auth, cleanEmail, passwordInput);
+      localStorage.setItem('mudi_last_email', cleanEmail);
     } catch (err) {
       setAuthError(formatAuthError(err, lang));
       setAuthErrorCode(extractAuthErrorCode(err));
@@ -573,6 +580,7 @@ export default function App() {
       }
 
       await syncSignedInUser(cred.user);
+      localStorage.setItem('mudi_last_email', cleanEmail);
     } catch (err) {
       setAuthError(formatAuthError(err, lang));
       setAuthErrorCode(extractAuthErrorCode(err));
@@ -591,8 +599,10 @@ export default function App() {
     setAuthError(null);
     setAuthErrorCode(null);
     setAuthInfo(null);
+    const cleanEmail = emailInput.trim().toLowerCase();
     try {
-      const cred = await signInWithEmailAndPassword(auth, emailInput.trim().toLowerCase(), passwordInput);
+      const cred = await signInWithEmailAndPassword(auth, cleanEmail, passwordInput);
+      localStorage.setItem('mudi_last_email', cleanEmail);
       const uid = cred.user.uid;
       const [profileSnap, reqSnap] = await Promise.all([
         getDoc(doc(db, 'users', uid)),
@@ -648,11 +658,13 @@ export default function App() {
     }
     setAuthLoading(true);
     try {
-      await sendPasswordResetEmail(auth, emailInput.trim().toLowerCase());
+      const cleanEmail = emailInput.trim().toLowerCase();
+      await sendPasswordResetEmail(auth, cleanEmail);
+      localStorage.setItem('mudi_last_email', cleanEmail);
       setAuthInfo(
         lang === 'bn'
-          ? `${emailInput} ঠিকানায় পাসওয়ার্ড রিসেট ইমেইল পাঠানো হয়েছে।`
-          : `Password reset email sent to ${emailInput}.`
+          ? `${cleanEmail} ঠিকানায় পাসওয়ার্ড রিসেট/সেট লিংক পাঠানো হয়েছে। Gmail Inbox (না পেলে Spam ফোল্ডার) চেক করে নতুন পাসওয়ার্ড সেট করুন এবং সেই পাসওয়ার্ড দিয়ে লগইন করুন।`
+          : `Password reset/set link sent to ${cleanEmail}. Check Inbox (or Spam), set a new password, then sign in on the Login tab.`
       );
     } catch (err) {
       setAuthError(formatAuthError(err, lang));
@@ -761,6 +773,11 @@ export default function App() {
           onRegister={handleRegister}
           onApproveAdminLogin={handleApproveAdminLogin}
           onResetPassword={handleResetPassword}
+          onClearMessages={() => {
+            setAuthError(null);
+            setAuthErrorCode(null);
+            setAuthInfo(null);
+          }}
           loading={authLoading}
           errorMsg={authError}
           errorCode={authErrorCode}
@@ -1052,6 +1069,7 @@ export default function App() {
 
   const handleNavClick = (tabId: TabId) => {
     setActiveTab(tabId);
+    setMobileSidebarOpen(false);
     // If Owner is in Consolidated "ALL" mode and switches to an operational tab (POS, Purchases, etc.), focus Branch 1 cleanly
     if (selectedStoreId === 'ALL' && tabId !== 'dashboard' && tabId !== 'staff') {
       setSelectedStoreId(branches[0].store.id);
@@ -1156,64 +1174,201 @@ export default function App() {
         </div>
       </aside>
 
+      {/* Mobile Sidebar Drawer */}
+      {mobileSidebarOpen && (
+        <div
+          className="lg:hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex"
+          onClick={() => setMobileSidebarOpen(false)}
+        >
+          <aside
+            className="w-72 max-w-[85vw] h-full bg-white border-r border-slate-200 flex flex-col shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="h-16 px-4 flex items-center justify-between border-b border-slate-200">
+              <button
+                onClick={() => {
+                  setMobileSidebarOpen(false);
+                  if (currentRole === 'owner') setShowSettings(true);
+                }}
+                className="flex items-center gap-2.5 text-left min-w-0"
+              >
+                <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                  <Store className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-slate-900 truncate">
+                    {selectedStoreId === 'ALL'
+                      ? lang === 'bn'
+                        ? 'মোস্তফা মুদি স্টোর (সব শাখা)'
+                        : 'Mostofa Mudi Store (All)'
+                      : lang === 'bn'
+                      ? store.name
+                      : store.nameEn || store.name}
+                  </div>
+                  <div className="text-[11px] text-emerald-700 font-semibold truncate">{roleBadgeLabel}</div>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileSidebarOpen(false)}
+                className="w-8 h-8 rounded-lg hover:bg-slate-100 text-slate-600 flex items-center justify-center shrink-0"
+                aria-label="Close Menu"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <nav className="flex-1 px-3 py-3 space-y-1 overflow-y-auto">
+              {navItems.map((item) => {
+                const active = activeTab === item.id;
+                const showBadge = item.id === 'staff' && pendingApprovalCount > 0;
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => handleNavClick(item.id)}
+                    className={`w-full min-h-[42px] px-3.5 py-2 rounded-xl flex items-center justify-between gap-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-emerald-50 text-emerald-700 font-bold'
+                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    }`}
+                  >
+                    <span className="flex items-center gap-3 min-w-0">
+                      <span className={active ? 'text-emerald-600' : 'text-slate-400'}>{item.icon}</span>
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {showBadge && (
+                      <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-bold tabular-nums">
+                        {pendingApprovalCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+
+            <div className="p-3.5 border-t border-slate-200 space-y-2">
+              {currentRole === 'owner' && selectedStoreId !== 'ALL' && (
+                <button
+                  onClick={() => {
+                    setMobileSidebarOpen(false);
+                    setShowSettings(true);
+                  }}
+                  className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 flex items-center justify-between"
+                >
+                  <span>{lang === 'bn' ? 'দোকান সেটিংস ও পিন' : 'Store Settings & PIN'}</span>
+                  <Settings className="w-4 h-4 text-slate-500" />
+                </button>
+              )}
+              <button
+                onClick={handleSignOut}
+                className="w-full min-h-[36px] px-3 rounded-xl border border-red-200 hover:bg-red-50 text-xs font-semibold text-red-600 flex items-center justify-between"
+              >
+                <span>{lang === 'bn' ? 'লগআউট' : 'Sign Out'}</span>
+                <LogOut className="w-4 h-4" />
+              </button>
+              <p className="text-[11px] text-slate-500 text-center pt-1 leading-relaxed">
+                App Developed by <span className="font-semibold text-slate-700">SABUJ MAHMUD</span>
+                <br />
+                <span className="text-[10px] text-slate-500 tabular-nums">
+                  All Copyright &copy; {COPYRIGHT_YEAR} · <span className="font-bold text-emerald-700">Version {APP_VERSION}</span>
+                </span>
+              </p>
+            </div>
+          </aside>
+        </div>
+      )}
+
       {/* Main Content Area */}
       <div className="flex-1 lg:pl-64 flex flex-col min-h-screen">
-        {/* Top Header */}
-        <header className="sticky top-0 z-20 h-12 lg:h-16 bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 lg:px-8 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <button
-              onClick={() => (currentRole === 'owner' && selectedStoreId !== 'ALL' ? setShowSettings(true) : undefined)}
-              className="lg:hidden w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0"
-              aria-label="Store"
-            >
-              <Store className="w-4 h-4" />
-            </button>
-            <div className="min-w-0">
-              <h1 className="text-sm lg:text-lg font-bold text-slate-900 truncate">{currentNav?.label}</h1>
+        {/* Sticky Top Header (with Mobile Quick Nav Bar Inside Header) */}
+        <header className="sticky top-0 z-20 shadow-md">
+          <div className="h-14 lg:h-16 bg-gradient-to-r from-indigo-700 via-emerald-700 to-teal-700 text-white border-b-2 border-emerald-400 px-4 lg:px-8 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => setMobileSidebarOpen(true)}
+                className="lg:hidden w-9 h-9 rounded-lg bg-white/20 border border-white/30 text-white flex items-center justify-center shrink-0"
+                aria-label="Open Sidebar Menu"
+              >
+                <Menu className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => (currentRole === 'owner' && selectedStoreId !== 'ALL' ? setShowSettings(true) : undefined)}
+                className="lg:hidden w-8 h-8 rounded-lg bg-white/15 border border-white/25 text-white flex items-center justify-center shrink-0"
+                aria-label="Store"
+              >
+                <Store className="w-4 h-4" />
+              </button>
+              <div className="min-w-0">
+                <h1 className="text-sm lg:text-lg font-extrabold text-white tracking-tight truncate drop-shadow-xs">
+                  {currentNav?.label}
+                </h1>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {isOwnerAny && pendingApprovalCount > 0 && (
+                <button
+                  onClick={() => handleNavClick('staff')}
+                  className="min-h-[34px] px-2.5 py-1 rounded-xl bg-yellow-300 hover:bg-yellow-200 border-2 border-yellow-100 text-yellow-950 text-xs font-extrabold flex items-center gap-1.5 shadow-xs"
+                >
+                  <Bell className="w-3.5 h-3.5 text-yellow-900" />
+                  <span className="tabular-nums">
+                    {lang === 'bn' ? `${pendingApprovalCount}টি অ্যাপ্রুভাল` : `${pendingApprovalCount} Pending`}
+                  </span>
+                </button>
+              )}
+              <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-900/35 border border-white/30">
+                <button
+                  onClick={() => handleSetLang('bn')}
+                  className={`px-2.5 py-1 text-xs font-bold rounded-lg transition-colors ${
+                    lang === 'bn' ? 'bg-white text-indigo-900 shadow-xs' : 'text-white/85 hover:text-white'
+                  }`}
+                >
+                  বাংলা
+                </button>
+                <button
+                  onClick={() => handleSetLang('en')}
+                  className={`px-2.5 py-1 text-xs font-bold rounded-lg transition-colors ${
+                    lang === 'en' ? 'bg-white text-indigo-900 shadow-xs' : 'text-white/85 hover:text-white'
+                  }`}
+                >
+                  EN
+                </button>
+              </div>
+              <button
+                onClick={() => handleNavClick('pos')}
+                className="hidden sm:inline-flex min-h-[38px] px-4 py-1.5 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-slate-950 border-2 border-yellow-200 text-xs font-extrabold items-center gap-1.5 shadow-sm whitespace-nowrap"
+              >
+                <span>+ {t.newSale}</span>
+              </button>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            {isOwnerAny && pendingApprovalCount > 0 && (
-              <button
-                onClick={() => handleNavClick('staff')}
-                className="min-h-[34px] px-2.5 py-1 rounded-xl bg-amber-100 hover:bg-amber-200 border border-amber-300 text-amber-900 text-xs font-bold flex items-center gap-1.5"
-              >
-                <Bell className="w-3.5 h-3.5 text-amber-700" />
-                <span className="tabular-nums">
-                  {lang === 'bn' ? `${pendingApprovalCount}টি অ্যাপ্রুভাল` : `${pendingApprovalCount} Pending`}
-                </span>
-              </button>
-            )}
-            <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 border border-slate-200">
-              <button
-                onClick={() => handleSetLang('bn')}
-                className={`px-2.5 py-1 text-xs font-semibold rounded-md ${
-                  lang === 'bn' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                }`}
-              >
-                বাংলা
-              </button>
-              <button
-                onClick={() => handleSetLang('en')}
-                className={`px-2.5 py-1 text-xs font-semibold rounded-md ${
-                  lang === 'en' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                }`}
-              >
-                EN
-              </button>
-            </div>
-            <button
-              onClick={() => handleNavClick('pos')}
-              className="hidden sm:inline-flex min-h-[38px] px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold items-center gap-1.5"
-            >
-              <span>+ {t.newSale}</span>
-            </button>
-          </div>
+          {/* Mobile Quick Navigation in Header (Home, Sales, Due, Branch/Staff, Reports) */}
+          <nav className="lg:hidden h-[52px] bg-white/95 backdrop-blur-md border-b border-slate-200 grid grid-cols-5 items-center px-1">
+            {mobileTabs.map((item) => {
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => handleNavClick(item.id)}
+                  className={`flex flex-col items-center justify-center h-full min-w-[44px] border-b-2 transition-colors ${
+                    active
+                      ? 'text-emerald-700 border-emerald-600 bg-emerald-50/60'
+                      : 'text-slate-500 border-transparent hover:text-slate-800'
+                  }`}
+                >
+                  {item.icon}
+                  <span className="text-[10px] font-semibold mt-0.5 truncate max-w-[64px]">{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
         </header>
 
         {/* Branch Switcher Bar (Visible to Owner across 2 stores, or info bar for Staff) */}
-        <div className="bg-white border-b border-slate-200 px-4 lg:px-8 py-2.5 flex items-center justify-between gap-3 overflow-x-auto">
+        <div className="bg-gradient-to-r from-slate-100 via-emerald-50/80 to-indigo-50/80 border-b-2 border-slate-200 px-4 lg:px-8 py-2.5 flex items-center justify-between gap-3 overflow-x-auto">
           {isOwnerAny ? (
             <div className="flex items-center gap-2 min-w-max">
               <button
@@ -1221,10 +1376,10 @@ export default function App() {
                   setSelectedStoreId('ALL');
                   setActiveTab('dashboard');
                 }}
-                className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors ${
+                className={`min-h-[34px] px-3 py-1 rounded-xl text-xs font-bold flex items-center gap-1.5 border-2 transition-colors ${
                   selectedStoreId === 'ALL'
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    ? 'bg-indigo-700 border-indigo-400 text-white shadow-xs'
+                    : 'bg-white border-slate-300 text-slate-800 hover:border-indigo-400'
                 }`}
               >
                 <Building2 className="w-3.5 h-3.5" />
@@ -1235,10 +1390,10 @@ export default function App() {
                 <button
                   key={s.id}
                   onClick={() => setSelectedStoreId(s.id)}
-                  className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors ${
+                  className={`min-h-[34px] px-3 py-1 rounded-xl text-xs font-bold flex items-center gap-1.5 border-2 transition-colors ${
                     selectedStoreId === s.id
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-emerald-50 text-emerald-900 hover:bg-emerald-100 border border-emerald-200'
+                      ? 'bg-emerald-600 border-emerald-400 text-white shadow-xs'
+                      : 'bg-white text-emerald-900 hover:bg-emerald-50 border-emerald-300'
                   }`}
                 >
                   <Store className="w-3.5 h-3.5" />
@@ -1257,13 +1412,13 @@ export default function App() {
             </div>
           )}
 
-          <div className="text-[11px] text-slate-500 hidden md:block whitespace-nowrap">
+          <div className="text-[11px] font-medium text-slate-600 hidden md:block whitespace-nowrap">
             {user.email}
           </div>
         </div>
 
         {/* Workspace View */}
-        <main className="flex-1 p-4 lg:p-8 pb-20 lg:pb-10 max-w-7xl w-full mx-auto">
+        <main className="flex-1 p-4 lg:p-8 pb-8 lg:pb-10 max-w-7xl w-full mx-auto">
           {activeTab === 'dashboard' && selectedStoreId === 'ALL' && isOwnerAny ? (
             <MultiBranchOverview
               branches={branches}
@@ -1338,6 +1493,7 @@ export default function App() {
               {activeTab === 'purchases' && (currentRole === 'owner' || currentRole === 'manager') && (
                 <PurchasesView
                   store={store}
+                  products={activeBranchSnapshot.products}
                   suppliers={activeBranchSnapshot.suppliers}
                   purchases={activeBranchSnapshot.purchases}
                   lang={lang}
@@ -1395,38 +1551,35 @@ export default function App() {
           )}
         </main>
 
-        <AppFooter className="pb-20 lg:pb-3" />
+        <AppFooter className="pb-4 lg:pb-3" />
       </div>
 
-      {/* Mobile Fixed Bottom Nav (54px height) */}
-      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-[54px] bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-5 items-center px-1">
-        {mobileTabs.map((item) => {
-          const active = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              onClick={() => handleNavClick(item.id)}
-              className={`flex flex-col items-center justify-center h-full min-w-[44px] ${
-                active ? 'text-emerald-600' : 'text-slate-500'
-              }`}
-            >
-              {item.icon}
-              <span className="text-[10px] font-semibold mt-0.5 truncate max-w-[64px]">{item.label}</span>
-            </button>
-          );
-        })}
-      </nav>
-
       {/* Modals */}
-      {activeVoucher && (
-        <VoucherModal
-          voucher={activeVoucher}
-          store={store}
-          lang={lang}
-          onClose={() => setActiveVoucher(null)}
-          onToast={(msg) => addToast(msg)}
-        />
-      )}
+      {activeVoucher && (() => {
+        const matchedCustomer =
+          'customerId' in activeVoucher
+            ? activeBranchSnapshot.customers.find((c) => c.id === activeVoucher.customerId)
+            : undefined;
+        const custIdentity = matchedCustomer
+          ? resolveCustomerIdentity(store.id, matchedCustomer, activeBranchSnapshot.customers)
+          : null;
+        const enrichedVoucher: PrintableVoucher = {
+          ...activeVoucher,
+          customerName: matchedCustomer?.name || activeVoucher.customerName,
+          customerPhone: matchedCustomer?.phone || activeVoucher.customerPhone,
+          customerAddress: matchedCustomer?.address || activeVoucher.customerAddress,
+          customerSerialNo: custIdentity?.serialNo || activeVoucher.customerSerialNo,
+        };
+        return (
+          <VoucherModal
+            voucher={enrichedVoucher}
+            store={store}
+            lang={lang}
+            onClose={() => setActiveVoucher(null)}
+            onToast={(msg) => addToast(msg)}
+          />
+        );
+      })()}
 
       {showSettings && currentRole === 'owner' && (
         <StoreSettingsModal

@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
 import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
-import { Calendar, Download, MessageSquare, Plus, Receipt, Search, Wallet } from 'lucide-react';
+import { Calendar, Camera, Download, Edit2, MapPin, MessageSquare, Plus, Receipt, Search, Wallet } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { Customer, CustomerPayment, Language, Sale, StoreConfig } from '../types';
 import { formatMoney, formatPhoneForWA, generateDocId, getTodayISO, maskPhone } from '../i18n';
 import { exportCustomerExcel } from '../utils/exportUtils';
+import { resolveCustomerIdentity, saveCustomerMetaOverride, suggestNextSerialNo } from '../utils/customerMeta';
+import { CustomerPhotoModal } from './CustomerPhotoModal';
 
 interface Props {
   store: StoreConfig;
@@ -32,11 +34,16 @@ export const CustomersView: React.FC<Props> = ({
   const [payingCustomer, setPayingCustomer] = useState<Customer | null>(null);
   const [reminderCustomer, setReminderCustomer] = useState<Customer | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
+  const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
+  const [photoModalMode, setPhotoModalMode] = useState<'form' | { customer: Customer } | null>(null);
+  const [, setMetaVersion] = useState(0);
 
-  // Add customer state
+  // Add / Edit customer state
   const [cName, setCName] = useState('');
   const [cPhone, setCPhone] = useState('');
   const [cAddr, setCAddr] = useState('');
+  const [cSerial, setCSerial] = useState('');
+  const [cPhoto, setCPhoto] = useState('');
   const [cType, setCType] = useState<'cash' | 'credit'>('credit');
   const [cDueDate, setCDueDate] = useState(getTodayISO(7));
 
@@ -51,9 +58,40 @@ export const CustomersView: React.FC<Props> = ({
   const totalDue = customers.reduce((acc, c) => acc + c.due, 0);
   const totalPelam = customers.reduce((acc, c) => acc + c.totalPaid, 0);
 
+  const openAddCustomerModal = () => {
+    setEditingCustomer(null);
+    setCType('credit');
+    setCSerial(suggestNextSerialNo(store.id, 'credit', customers));
+    setCName('');
+    setCPhone('');
+    setCAddr('');
+    setCPhoto('');
+    setCDueDate(getTodayISO(7));
+    setShowAddModal(true);
+  };
+
+  const openEditCustomerModal = (c: Customer) => {
+    const ident = resolveCustomerIdentity(store.id, c, customers);
+    setEditingCustomer(c);
+    setCType(c.customerType);
+    setCSerial(ident.serialNo);
+    setCName(c.name);
+    setCPhone(c.phone);
+    setCAddr(c.address || '');
+    setCPhoto(ident.photoUrl);
+    setCDueDate(c.dueDate || getTodayISO(7));
+    setShowAddModal(true);
+  };
+
   const filtered = customers.filter((c) => {
+    const ident = resolveCustomerIdentity(store.id, c, customers);
     const q = search.trim().toLowerCase();
-    const matchQ = !q || c.name.toLowerCase().includes(q) || c.phone.includes(q);
+    const matchQ =
+      !q ||
+      c.name.toLowerCase().includes(q) ||
+      c.phone.includes(q) ||
+      (c.address || '').toLowerCase().includes(q) ||
+      ident.serialNo.toLowerCase().includes(q);
     if (!matchQ) return false;
     if (filter === 'credit') return c.customerType === 'credit';
     if (filter === 'cash') return c.customerType === 'cash';
@@ -61,12 +99,47 @@ export const CustomersView: React.FC<Props> = ({
     return true;
   });
 
-  const handleAddCustomer = async (e: React.FormEvent) => {
+  const handleSaveCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
-    const custId = generateDocId('cust');
     const ts = serverTimestamp();
     const batch = writeBatch(db);
     const authEmails = store.authorizedEmails?.length ? store.authorizedEmails : [store.ownerEmail];
+
+    if (editingCustomer) {
+      const custId = editingCustomer.id;
+      batch.update(doc(db, 'stores', store.id, 'customers', custId), {
+        name: cName.trim(),
+        phone: cPhone.trim(),
+        address: cAddr.trim(),
+        customerType: cType,
+        isTemporary: cType === 'cash',
+        dueDate: cType === 'credit' ? cDueDate : '',
+        updatedAt: ts,
+      });
+      batch.update(doc(db, 'stores', store.id, 'publicCustomers', custId), {
+        name: cName.trim(),
+        maskedPhone: maskPhone(cPhone.trim()),
+        customerType: cType,
+        dueDate: cType === 'credit' ? cDueDate : '',
+        updatedAt: ts,
+      });
+      try {
+        await batch.commit();
+        saveCustomerMetaOverride(store.id, custId, {
+          serialNo: cSerial.trim() || resolveCustomerIdentity(store.id, editingCustomer, customers).serialNo,
+          photoUrl: cPhoto,
+        });
+        setMetaVersion((v) => v + 1);
+        setShowAddModal(false);
+        setEditingCustomer(null);
+        onToast(lang === 'bn' ? 'কাস্টমারের তথ্য ও ছবি আপডেট হয়েছে' : 'Customer updated');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `stores/${store.id}/customers/${custId}`);
+      }
+      return;
+    }
+
+    const custId = generateDocId('cust');
     batch.set(doc(db, 'stores', store.id, 'customers', custId), {
       ownerUid: store.ownerUid,
       name: cName.trim(),
@@ -98,11 +171,18 @@ export const CustomersView: React.FC<Props> = ({
     });
     try {
       await batch.commit();
+      saveCustomerMetaOverride(store.id, custId, {
+        serialNo: cSerial.trim() || suggestNextSerialNo(store.id, cType, customers),
+        photoUrl: cPhoto,
+      });
+      setMetaVersion((v) => v + 1);
       setShowAddModal(false);
       setCName('');
       setCPhone('');
       setCAddr('');
-      onToast(lang === 'bn' ? 'কাস্টমার যুক্ত হয়েছে' : 'Customer added');
+      setCSerial('');
+      setCPhoto('');
+      onToast(lang === 'bn' ? 'কাস্টমার ট্র্যাকিং নং ও ছবিসহ যুক্ত হয়েছে' : 'Customer added with tracking serial');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `stores/${store.id}/customers/${custId}`);
     }
@@ -206,7 +286,11 @@ export const CustomersView: React.FC<Props> = ({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder={lang === 'bn' ? 'নাম বা মোবাইল নম্বর দিয়ে খুঁজুন...' : 'Search name or phone...'}
+              placeholder={
+                lang === 'bn'
+                  ? 'সিরিয়াল (BK-001), নাম, মোবাইল বা ঠিকানা দিয়ে খুঁজুন...'
+                  : 'Search serial (BK-001), name, phone or address...'
+              }
               className="w-full min-h-[42px] pl-9 pr-3 py-2 rounded-xl border border-slate-200 text-sm"
             />
           </div>
@@ -232,7 +316,7 @@ export const CustomersView: React.FC<Props> = ({
           </div>
         </div>
         <button
-          onClick={() => setShowAddModal(true)}
+          onClick={openAddCustomerModal}
           className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
         >
           <Plus className="w-4 h-4" />
@@ -249,30 +333,66 @@ export const CustomersView: React.FC<Props> = ({
         ) : (
           filtered.map((c) => {
             const isOverdue = c.due > 0 && Boolean(c.dueDate && c.dueDate < today);
+            const ident = resolveCustomerIdentity(store.id, c, customers);
             return (
               <div
                 key={c.id}
                 className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
               >
-                <div className="min-w-0">
+                <div className="flex items-center gap-3 min-w-0">
                   <button
-                    onClick={() => setActiveCustomer(c)}
-                    className="text-sm font-bold text-slate-900 hover:text-emerald-700 text-left flex items-center gap-2 flex-wrap"
+                    type="button"
+                    onClick={() => setPhotoModalMode({ customer: c })}
+                    title={lang === 'bn' ? 'ছবি তুলুন / দেখুন' : 'Take / Update Photo'}
+                    className={`relative w-12 h-12 rounded-xl overflow-hidden shrink-0 border-2 flex items-center justify-center transition-transform hover:scale-105 ${
+                      c.customerType === 'credit'
+                        ? 'bg-red-50 border-red-200 text-red-700'
+                        : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                    }`}
                   >
-                    <span>{c.name}</span>
-                    <span className="text-[11px] font-medium text-slate-500">
-                      · {c.customerType === 'credit' ? (lang === 'bn' ? 'বাকি খাতা' : 'Credit') : (lang === 'bn' ? 'নগদ' : 'Cash')}
-                    </span>
-                    {isOverdue && (
-                      <span className="text-[11px] font-bold text-red-600">
-                        · {lang === 'bn' ? 'মেয়াদ শেষ' : 'Overdue'}
-                      </span>
+                    {ident.photoUrl ? (
+                      <img src={ident.photoUrl} alt={c.name} className="w-full h-full object-cover" />
+                    ) : (
+                      <span className="text-xs font-extrabold">{ident.initials}</span>
                     )}
+                    <span className="absolute bottom-0 right-0 w-4 h-4 rounded-tl-md bg-slate-900/75 text-white flex items-center justify-center">
+                      <Camera className="w-2.5 h-2.5" />
+                    </span>
                   </button>
-                  <div className="text-xs text-slate-500 tabular-nums mt-0.5">
-                    {c.phone}
-                    {c.address ? ` · ${c.address}` : ''}
-                    {c.due > 0 && c.dueDate ? ` · ${lang === 'bn' ? 'তারিখ' : 'Due'}: ${c.dueDate}` : ''}
+
+                  <div className="min-w-0">
+                    <button
+                      onClick={() => setActiveCustomer(c)}
+                      className="text-sm font-bold text-slate-900 hover:text-emerald-700 text-left flex items-center gap-2 flex-wrap"
+                    >
+                      <span
+                        className={`px-2 py-0.5 rounded-md font-mono text-[11px] font-bold ${
+                          c.customerType === 'credit'
+                            ? 'bg-red-600 text-white'
+                            : 'bg-emerald-600 text-white'
+                        }`}
+                      >
+                        {ident.serialNo}
+                      </span>
+                      <span>{c.name}</span>
+                      <span className="text-[11px] font-medium text-slate-500">
+                        · {c.customerType === 'credit' ? (lang === 'bn' ? 'বাকি খাতা' : 'Credit') : (lang === 'bn' ? 'নগদ' : 'Cash')}
+                      </span>
+                      {isOverdue && (
+                        <span className="text-[11px] font-bold text-red-600">
+                          · {lang === 'bn' ? 'মেয়াদ শেষ' : 'Overdue'}
+                        </span>
+                      )}
+                    </button>
+                    <div className="text-xs text-slate-500 tabular-nums mt-0.5 flex items-center gap-1 flex-wrap">
+                      <span>{c.phone}</span>
+                      {c.address && (
+                        <span className="inline-flex items-center gap-0.5 text-slate-600">
+                          · <MapPin className="w-3 h-3 text-slate-400" /> {c.address}
+                        </span>
+                      )}
+                      {c.due > 0 && c.dueDate ? ` · ${lang === 'bn' ? 'তারিখ' : 'Due'}: ${c.dueDate}` : ''}
+                    </div>
                   </div>
                 </div>
 
@@ -305,6 +425,22 @@ export const CustomersView: React.FC<Props> = ({
                     </>
                   )}
                   <button
+                    onClick={() => setPhotoModalMode({ customer: c })}
+                    className="min-h-[38px] px-2.5 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-xs font-semibold text-indigo-800 flex items-center gap-1"
+                    title={lang === 'bn' ? 'ছবি তুলুন' : 'Take Photo'}
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    <span className="hidden md:inline">{lang === 'bn' ? 'ছবি' : 'Photo'}</span>
+                  </button>
+                  <button
+                    onClick={() => openEditCustomerModal(c)}
+                    className="min-h-[38px] px-2.5 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-xs font-semibold text-slate-700 flex items-center gap-1"
+                    title={lang === 'bn' ? 'তথ্য ও ঠিকানা এডিট' : 'Edit'}
+                  >
+                    <Edit2 className="w-3.5 h-3.5" />
+                    <span className="hidden md:inline">{lang === 'bn' ? 'এডিট' : 'Edit'}</span>
+                  </button>
+                  <button
                     onClick={() => setActiveCustomer(c)}
                     className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-xs font-semibold text-slate-700"
                   >
@@ -318,7 +454,9 @@ export const CustomersView: React.FC<Props> = ({
       </div>
 
       {/* Customer Date-wise Market History & Per-Customer Excel Modal */}
-      {activeCustomer && (
+      {activeCustomer && (() => {
+        const activeIdent = resolveCustomerIdentity(store.id, activeCustomer, customers);
+        return (
         <div
           className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={() => setActiveCustomer(null)}
@@ -327,14 +465,47 @@ export const CustomersView: React.FC<Props> = ({
             className="w-full sm:max-w-2xl max-h-[90vh] bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">{activeCustomer.name}</h3>
-                <div className="text-xs text-slate-500 tabular-nums">
-                  {activeCustomer.phone} {activeCustomer.address ? `· ${activeCustomer.address}` : ''}
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setPhotoModalMode({ customer: activeCustomer })}
+                  className="relative w-14 h-14 rounded-xl overflow-hidden bg-slate-100 border-2 border-emerald-200 shrink-0 flex items-center justify-center"
+                >
+                  {activeIdent.photoUrl ? (
+                    <img src={activeIdent.photoUrl} alt={activeCustomer.name} className="w-full h-full object-cover" />
+                  ) : (
+                    <span className="text-sm font-extrabold text-slate-600">{activeIdent.initials}</span>
+                  )}
+                  <span className="absolute bottom-0 right-0 w-5 h-5 rounded-tl-lg bg-slate-900/80 text-white flex items-center justify-center">
+                    <Camera className="w-3 h-3" />
+                  </span>
+                </button>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white font-mono text-[11px] font-bold">
+                      {activeIdent.serialNo}
+                    </span>
+                    <h3 className="text-base font-bold text-slate-900 truncate">{activeCustomer.name}</h3>
+                  </div>
+                  <div className="text-xs text-slate-500 tabular-nums mt-0.5">
+                    {activeCustomer.phone} {activeCustomer.address ? `· ${activeCustomer.address}` : ''}
+                  </div>
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = activeCustomer;
+                    setActiveCustomer(null);
+                    openEditCustomerModal(target);
+                  }}
+                  className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-xs font-semibold text-slate-700 flex items-center gap-1"
+                >
+                  <Edit2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">{lang === 'bn' ? 'এডিট' : 'Edit'}</span>
+                </button>
                 <button
                   onClick={() =>
                     exportCustomerExcel(
@@ -342,7 +513,8 @@ export const CustomersView: React.FC<Props> = ({
                       sales,
                       payments,
                       lang === 'bn' ? store.name : store.nameEn || store.name,
-                      lang
+                      lang,
+                      activeIdent.serialNo
                     )
                   }
                   className="min-h-[36px] px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center gap-1.5"
@@ -448,7 +620,8 @@ export const CustomersView: React.FC<Props> = ({
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Collect Payment Modal */}
       {payingCustomer && (
@@ -602,39 +775,107 @@ export const CustomersView: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Add Customer Modal */}
+      {/* Add / Edit Customer Modal */}
       {showAddModal && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
-          onClick={() => setShowAddModal(false)}
+          onClick={() => {
+            setShowAddModal(false);
+            setEditingCustomer(null);
+          }}
         >
           <div
-            className="w-full sm:max-w-md bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 overflow-hidden"
+            className="w-full sm:max-w-md max-h-[92vh] bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 overflow-hidden flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between shrink-0">
               <h3 className="text-base font-bold text-slate-900">
-                {lang === 'bn' ? 'নতুন কাস্টমার যোগ করুন' : 'Add Customer'}
+                {editingCustomer
+                  ? lang === 'bn'
+                    ? 'কাস্টমারের তথ্য ও ছবি আপডেট'
+                    : 'Update Customer Details'
+                  : lang === 'bn'
+                  ? 'নতুন কাস্টমার যোগ করুন'
+                  : 'Add Customer'}
               </h3>
-              <button onClick={() => setShowAddModal(false)} className="w-8 h-8 rounded-lg hover:bg-slate-100">✕</button>
+              <button
+                onClick={() => {
+                  setShowAddModal(false);
+                  setEditingCustomer(null);
+                }}
+                className="w-8 h-8 rounded-lg hover:bg-slate-100"
+              >
+                ✕
+              </button>
             </div>
-            <form onSubmit={handleAddCustomer} className="p-5 space-y-4">
+            <form onSubmit={handleSaveCustomer} className="p-5 space-y-3.5 overflow-y-auto">
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => setCType('cash')}
+                  onClick={() => {
+                    setCType('cash');
+                    if (!editingCustomer) setCSerial(suggestNextSerialNo(store.id, 'cash', customers));
+                  }}
                   className={`min-h-[40px] rounded-xl border text-xs font-bold ${cType === 'cash' ? 'bg-emerald-600 border-emerald-600 text-white' : 'border-slate-200 text-slate-700'}`}
                 >
                   {lang === 'bn' ? 'নগদ কাস্টমার' : 'Cash Customer'}
                 </button>
                 <button
                   type="button"
-                  onClick={() => setCType('credit')}
+                  onClick={() => {
+                    setCType('credit');
+                    if (!editingCustomer) setCSerial(suggestNextSerialNo(store.id, 'credit', customers));
+                  }}
                   className={`min-h-[40px] rounded-xl border text-xs font-bold ${cType === 'credit' ? 'bg-red-600 border-red-600 text-white' : 'border-slate-200 text-slate-700'}`}
                 >
                   {lang === 'bn' ? 'বাকি কাস্টমার (স্থায়ী)' : 'Credit Customer'}
                 </button>
               </div>
+
+              {/* Photo Capture + Tracking Serial */}
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-3">
+                <div className="w-16 h-16 rounded-xl overflow-hidden bg-white border border-slate-300 shrink-0 flex items-center justify-center">
+                  {cPhoto ? (
+                    <img src={cPhoto} alt="Customer" className="w-full h-full object-cover" />
+                  ) : (
+                    <Camera className="w-6 h-6 text-slate-400" />
+                  )}
+                </div>
+                <div className="flex-1 min-w-0 space-y-2">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setPhotoModalMode('form')}
+                      className="min-h-[34px] px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>{cPhoto ? (lang === 'bn' ? 'ছবি বদলান' : 'Retake Photo') : lang === 'bn' ? 'ছবি তুলুন' : 'Take Photo'}</span>
+                    </button>
+                    {cPhoto && (
+                      <button
+                        type="button"
+                        onClick={() => setCPhoto('')}
+                        className="text-xs font-semibold text-red-600 hover:underline"
+                      >
+                        {lang === 'bn' ? 'মুছুন' : 'Remove'}
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                      {lang === 'bn' ? 'ট্র্যাকিং সিরিয়াল নং:' : 'Tracking Serial:'}
+                    </span>
+                    <input
+                      type="text"
+                      value={cSerial}
+                      onChange={(e) => setCSerial(e.target.value.toUpperCase())}
+                      placeholder="BK-001"
+                      className="w-28 min-h-[30px] px-2 rounded-lg border border-slate-300 bg-white font-mono text-xs font-bold text-slate-900"
+                    />
+                  </div>
+                </div>
+              </div>
+
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'নাম *' : 'Name *'}</label>
                 <input type="text" required value={cName} onChange={(e) => setCName(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm" />
@@ -644,8 +885,8 @@ export const CustomersView: React.FC<Props> = ({
                 <input type="tel" required value={cPhone} onChange={(e) => setCPhone(e.target.value)} placeholder="017XXXXXXXX" className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums" />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'ঠিকানা' : 'Address'}</label>
-                <input type="text" value={cAddr} onChange={(e) => setCAddr(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm" />
+                <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'ঠিকানা (ভাউচারে দেখাবে)' : 'Address (Shown on Voucher)'}</label>
+                <input type="text" value={cAddr} onChange={(e) => setCAddr(e.target.value)} placeholder={lang === 'bn' ? 'গ্রাম / মহল্লা / রোড...' : 'Village / Area / Road...'} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm" />
               </div>
               {cType === 'credit' && (
                 <div>
@@ -654,12 +895,55 @@ export const CustomersView: React.FC<Props> = ({
                 </div>
               )}
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-                <button type="button" onClick={() => setShowAddModal(false)} className="min-h-[42px] px-4 rounded-xl border border-slate-200 text-xs font-semibold">{lang === 'bn' ? 'বাতিল' : 'Cancel'}</button>
-                <button type="submit" className="min-h-[42px] px-5 rounded-xl bg-emerald-600 text-white text-xs font-bold">{lang === 'bn' ? 'সংরক্ষণ' : 'Save'}</button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddModal(false);
+                    setEditingCustomer(null);
+                  }}
+                  className="min-h-[42px] px-4 rounded-xl border border-slate-200 text-xs font-semibold"
+                >
+                  {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+                </button>
+                <button type="submit" className="min-h-[42px] px-5 rounded-xl bg-emerald-600 text-white text-xs font-bold">
+                  {editingCustomer ? (lang === 'bn' ? 'আপডেট করুন' : 'Update') : lang === 'bn' ? 'সংরক্ষণ' : 'Save'}
+                </button>
               </div>
             </form>
           </div>
         </div>
+      )}
+
+      {/* Photo Capture Modal (from form or directly from customer row/detail) */}
+      {photoModalMode && (
+        <CustomerPhotoModal
+          lang={lang}
+          customerName={
+            photoModalMode === 'form'
+              ? cName.trim() || (lang === 'bn' ? 'নতুন কাস্টমার' : 'Customer')
+              : photoModalMode.customer.name
+          }
+          initialPhoto={
+            photoModalMode === 'form'
+              ? cPhoto
+              : resolveCustomerIdentity(store.id, photoModalMode.customer, customers).photoUrl
+          }
+          onSave={(photo) => {
+            if (photoModalMode === 'form') {
+              setCPhoto(photo);
+            } else {
+              saveCustomerMetaOverride(store.id, photoModalMode.customer.id, { photoUrl: photo });
+              setMetaVersion((v) => v + 1);
+              onToast(
+                lang === 'bn'
+                  ? `${photoModalMode.customer.name}-এর ছবি সেভ হয়েছে`
+                  : `Photo saved for ${photoModalMode.customer.name}`
+              );
+            }
+            setPhotoModalMode(null);
+          }}
+          onClose={() => setPhotoModalMode(null)}
+        />
       )}
     </div>
   );

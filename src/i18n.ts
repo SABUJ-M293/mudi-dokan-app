@@ -2,19 +2,24 @@ import { Language } from './types';
 
 export const CATEGORIES = [
   { id: 'rice', bn: 'চাল', en: 'Rice' },
-  { id: 'lentils', bn: 'ডাল', en: 'Lentils' },
-  { id: 'oil', bn: 'তেল', en: 'Oil' },
-  { id: 'soap', bn: 'সাবান', en: 'Soap' },
-  { id: 'shampoo', bn: 'শ্যাম্পু', en: 'Shampoo' },
-  { id: 'toothpaste', bn: 'টুথপেস্ট', en: 'Toothpaste' },
-  { id: 'sugar', bn: 'চিনি', en: 'Sugar' },
+  { id: 'lentils', bn: 'ডাল ও ছোলা', en: 'Lentils & Pulses' },
+  { id: 'oil', bn: 'সয়াবিন ও সরিষার তেল', en: 'Cooking Oil' },
+  { id: 'flour', bn: 'আটা, ময়দা ও সুজি', en: 'Flour & Semolina' },
+  { id: 'sugar', bn: 'চিনি ও গুড়', en: 'Sugar & Jaggery' },
   { id: 'salt', bn: 'লবণ', en: 'Salt' },
-  { id: 'spices', bn: 'মসলা আইটেম', en: 'Spices' },
-  { id: 'snacks', bn: 'বিস্কুট/নাস্তা', en: 'Biscuits/Snacks' },
+  { id: 'spices', bn: 'মসলা ও গুঁড়া মসলা', en: 'Spices & Masala' },
+  { id: 'dairy_tea', bn: 'চা, কফি ও দুধ', en: 'Tea, Coffee & Milk' },
+  { id: 'noodles', bn: 'নুডলস, সেমাই ও পাস্তা', en: 'Noodles & Vermicelli' },
+  { id: 'snacks', bn: 'বিস্কুট, চিপস ও নাস্তা', en: 'Biscuits & Snacks' },
+  { id: 'beverage', bn: 'পানীয় ও জুস', en: 'Drinks & Juices' },
+  { id: 'soap', bn: 'সাবান ও ডিটারজেন্ট', en: 'Soap & Detergent' },
+  { id: 'shampoo', bn: 'শ্যাম্পু ও তেল-লোশন', en: 'Shampoo & Personal Care' },
+  { id: 'toothpaste', bn: 'টুথপেস্ট ও ব্রাশ', en: 'Oral Care' },
+  { id: 'household', bn: 'গৃহস্থালি ও ক্লিনার', en: 'Household & Cleaners' },
   { id: 'others', bn: 'অন্যান্য', en: 'Others' },
 ];
 
-export const UNITS = ['kg', 'gm', 'pcs', 'pkt', 'litre', 'bottle', 'হালি', 'বস্তা', 'ডজন'];
+export const UNITS = ['kg', 'gm', 'pcs', 'pkt', 'litre', 'ml', 'bottle', 'jar', 'tin', 'হালি', 'বস্তা', 'ডজন'];
 
 export function getTodayISO(offsetDays = 0): string {
   const d = new Date();

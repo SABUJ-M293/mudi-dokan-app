@@ -100,11 +100,21 @@ export function exportCustomerExcel(
   sales: Sale[],
   payments: CustomerPayment[],
   storeName: string,
-  lang: Language
+  lang: Language,
+  serialNo?: string
 ): void {
   const rows: unknown[][] = [];
   rows.push([storeName, lang === 'bn' ? 'কাস্টমার বাকি ও বাজার হিসাব' : 'Customer Ledger & Market History']);
-  rows.push([lang === 'bn' ? 'কাস্টমারের নাম' : 'Customer Name', customer.name, lang === 'bn' ? 'মোবাইল' : 'Phone', customer.phone]);
+  rows.push([
+    lang === 'bn' ? 'সিরিয়াল / ট্র্যাকিং নং' : 'Tracking Serial',
+    serialNo || customer.serialNo || '—',
+    lang === 'bn' ? 'কাস্টমারের নাম' : 'Customer Name',
+    customer.name,
+    lang === 'bn' ? 'মোবাইল' : 'Phone',
+    customer.phone,
+    lang === 'bn' ? 'ঠিকানা' : 'Address',
+    customer.address || '—',
+  ]);
   rows.push([
     lang === 'bn' ? 'মোট কেনাকাটা' : 'Total Purchased',
     customer.totalPurchased,
@@ -175,6 +185,8 @@ export async function renderVoucherCanvasBlob(
     voucherType: 'cash' | 'credit';
     customerName: string;
     customerPhone?: string;
+    customerAddress?: string;
+    customerSerialNo?: string;
     paymentMethod: string;
     mobileInfo?: string;
     items: { name: string; unit: string; qty: number; price: number; itemDiscount?: number; total: number }[];
@@ -193,7 +205,8 @@ export async function renderVoucherCanvasBlob(
 
   const width = 720;
   const lineHeight = 36;
-  const headerH = 220;
+  const extraCustLines = (sale.customerAddress ? 24 : 0) + (sale.customerSerialNo ? 22 : 0);
+  const headerH = 228 + extraCustLines;
   const tableHeaderH = 42;
   const itemsH = sale.items.length * lineHeight + 20;
   const summaryH = 190 + (sale.discount > 0 ? 30 : 0) + (sale.due > 0 ? 30 : 0);
@@ -264,12 +277,25 @@ export async function renderVoucherCanvasBlob(
   ctx.textAlign = 'left';
   ctx.font = '16px "Hind Siliguri", sans-serif';
   ctx.fillStyle = '#334155';
+  if (sale.customerSerialNo) {
+    ctx.fillText(
+      `${lang === 'bn' ? 'ট্র্যাকিং/সিরিয়াল নং' : 'Serial No'}: ${sale.customerSerialNo}`,
+      36,
+      y
+    );
+    y += 22;
+  }
   ctx.fillText(
-    `${lang === 'bn' ? 'কাস্টমার' : 'Customer'}: ${sale.customerName}${sale.customerPhone ? ` (${sale.customerPhone})` : ''}`,
+    `${lang === 'bn' ? 'কাস্টমার' : 'Customer'}: ${sale.customerName}${sale.customerPhone ? ` · ${lang === 'bn' ? 'মোবাইল' : 'Mobile'}: ${sale.customerPhone}` : ''}`,
     36,
     y
   );
   y += 24;
+  if (sale.customerAddress) {
+    const cleanAddr = sale.customerAddress.length > 68 ? sale.customerAddress.slice(0, 67) + '…' : sale.customerAddress;
+    ctx.fillText(`${lang === 'bn' ? 'ঠিকানা' : 'Address'}: ${cleanAddr}`, 36, y);
+    y += 24;
+  }
 
   // Table header
   ctx.fillStyle = '#F1F5F9';
