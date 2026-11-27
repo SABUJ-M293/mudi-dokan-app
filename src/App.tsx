@@ -17,6 +17,7 @@ import {
   Building2,
   CheckCircle2,
   Clock,
+  ExternalLink,
   Home,
   KeyRound,
   Lock,
@@ -85,6 +86,9 @@ import { ReportsView } from './components/ReportsView';
 import { PrintableVoucher, VoucherModal } from './components/VoucherModal';
 import { StoreSettingsModal } from './components/StoreSettingsModal';
 import { OfflineIndicator } from './components/PWAInstallBanner';
+import { AppUpdateManager } from './components/AppUpdateManager';
+import { AppFooter } from './components/AppFooter';
+import { APP_VERSION, COPYRIGHT_YEAR } from './version';
 
 interface ToastItem {
   id: number;
@@ -132,6 +136,15 @@ function formatAuthError(err: unknown, lang: Language): string {
   return raw;
 }
 
+function extractAuthErrorCode(err: unknown): string | null {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (raw.includes('auth/operation-not-allowed')) return 'operation-not-allowed';
+  if (raw.includes('auth/invalid-credential') || raw.includes('auth/wrong-password') || raw.includes('auth/user-not-found')) {
+    return 'invalid-credential';
+  }
+  return null;
+}
+
 export default function App() {
   const [lang, setLang] = useState<Language>(() => {
     const saved = localStorage.getItem('mudi_lang');
@@ -150,6 +163,7 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authErrorCode, setAuthErrorCode] = useState<string | null>(null);
   const [authInfo, setAuthInfo] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
   const [seedError, setSeedError] = useState<string | null>(null);
@@ -201,6 +215,8 @@ export default function App() {
   };
 
   const syncSignedInUser = async (targetUser: User) => {
+    setSeeding(true);
+    setSeedError(null);
     try {
       const [profileSnap, reqSnap] = await Promise.all([
         getDoc(doc(db, 'users', targetUser.uid)),
@@ -217,19 +233,23 @@ export default function App() {
       const shouldSeedAsOwner = prof?.role === 'owner' || (!prof && !req);
       if (shouldSeedAsOwner) {
         await runSeedForUser(targetUser);
+      } else {
+        setSeeding(false);
       }
     } catch (err) {
-      console.error('Failed to load profile state', err);
+      console.warn('Firestore profile state check:', err);
       setProfileLoaded(true);
+      setSeeding(false);
+      setSeedError(err instanceof Error ? err.message : 'Unable to connect to Firestore database');
     }
   };
 
   useEffect(() => {
-    testFirestoreConnection();
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
       if (nextUser) {
+        testFirestoreConnection();
         if (!registrationInProgressRef.current) {
           await syncSignedInUser(nextUser);
         }
@@ -304,9 +324,14 @@ export default function App() {
       query(collection(db, 'stores'), where('ownerUid', '==', uid)),
       (snap) => {
         ownedList = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StoreConfig, 'id'>) }));
+        setSeedError(null);
         mergeAndSet();
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'stores/owned')
+      (err) => {
+        console.warn('stores/owned listener permission/sync error:', err);
+        setSeeding(false);
+        setSeedError(err instanceof Error ? err.message : 'Missing or insufficient permissions');
+      }
     );
 
     const unsubStaff = emailLower
@@ -314,9 +339,14 @@ export default function App() {
           query(collection(db, 'stores'), where('authorizedEmails', 'array-contains', emailLower)),
           (snap) => {
             staffList = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StoreConfig, 'id'>) }));
+            setSeedError(null);
             mergeAndSet();
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'stores/staff')
+          (err) => {
+            console.warn('stores/staff listener permission/sync error:', err);
+            setSeeding(false);
+            setSeedError(err instanceof Error ? err.message : 'Missing or insufficient permissions');
+          }
         )
       : () => {};
 
@@ -353,7 +383,9 @@ export default function App() {
           });
         setOwnerApprovalRequests(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'approvalRequests/owner')
+      (err) => {
+        console.warn('approvalRequests/owner listener permission/sync error:', err);
+      }
     );
     return () => unsub();
   }, [authReady, user, isOwnerAny, userEmailLower]);
@@ -465,11 +497,13 @@ export default function App() {
   const handlePasswordLogin = async (emailInput: string, passwordInput: string) => {
     setAuthLoading(true);
     setAuthError(null);
+    setAuthErrorCode(null);
     setAuthInfo(null);
     try {
       await signInWithEmailAndPassword(auth, emailInput.trim().toLowerCase(), passwordInput);
     } catch (err) {
       setAuthError(formatAuthError(err, lang));
+      setAuthErrorCode(extractAuthErrorCode(err));
     } finally {
       setAuthLoading(false);
     }
@@ -478,6 +512,7 @@ export default function App() {
   const handleRegister = async (payload: RegisterPayload) => {
     setAuthLoading(true);
     setAuthError(null);
+    setAuthErrorCode(null);
     setAuthInfo(null);
     registrationInProgressRef.current = true;
 
@@ -540,6 +575,11 @@ export default function App() {
       await syncSignedInUser(cred.user);
     } catch (err) {
       setAuthError(formatAuthError(err, lang));
+      setAuthErrorCode(extractAuthErrorCode(err));
+      if (auth.currentUser) {
+        setSeedError(err instanceof Error ? err.message : String(err));
+        setSeeding(false);
+      }
     } finally {
       registrationInProgressRef.current = false;
       setAuthLoading(false);
@@ -549,6 +589,7 @@ export default function App() {
   const handleApproveAdminLogin = async (emailInput: string, passwordInput: string, approvalCodeInput: string) => {
     setAuthLoading(true);
     setAuthError(null);
+    setAuthErrorCode(null);
     setAuthInfo(null);
     try {
       const cred = await signInWithEmailAndPassword(auth, emailInput.trim().toLowerCase(), passwordInput);
@@ -589,6 +630,7 @@ export default function App() {
       }
     } catch (err) {
       setAuthError(formatAuthError(err, lang));
+      setAuthErrorCode(extractAuthErrorCode(err));
     } finally {
       setAuthLoading(false);
     }
@@ -596,6 +638,7 @@ export default function App() {
 
   const handleResetPassword = async (emailInput: string) => {
     setAuthError(null);
+    setAuthErrorCode(null);
     setAuthInfo(null);
     if (!emailInput || !emailInput.includes('@')) {
       setAuthError(
@@ -613,6 +656,7 @@ export default function App() {
       );
     } catch (err) {
       setAuthError(formatAuthError(err, lang));
+      setAuthErrorCode(extractAuthErrorCode(err));
     } finally {
       setAuthLoading(false);
     }
@@ -719,8 +763,10 @@ export default function App() {
           onResetPassword={handleResetPassword}
           loading={authLoading}
           errorMsg={authError}
+          errorCode={authErrorCode}
           infoMsg={authInfo}
         />
+        <AppUpdateManager lang={lang} />
         <OfflineIndicator lang={lang} />
       </>
     );
@@ -854,6 +900,7 @@ export default function App() {
             </form>
           )}
         </div>
+        <AppUpdateManager lang={lang} />
       </div>
     );
   }
@@ -861,22 +908,50 @@ export default function App() {
   if (seeding || stores.length === 0) {
     const isUnassignedStaff =
       profileLoaded && userProfile && userProfile.role !== 'owner' && stores.length === 0;
+    const isPermissionError = Boolean(
+      seedError &&
+        (seedError.toLowerCase().includes('permission') ||
+          seedError.toLowerCase().includes('insufficient'))
+    );
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
-        <div className="bg-white border border-slate-200 rounded-2xl p-6 text-center space-y-3 max-w-sm w-full">
+        <div className="bg-white border border-slate-200 rounded-2xl p-6 text-center space-y-3 max-w-md w-full shadow-xs">
           {seedError && !seeding ? (
             <>
               <div className="text-sm font-bold text-red-600">
-                {lang === 'bn' ? 'দোকান ডাটাবেস লোড করতে সমস্যা হয়েছে' : 'Unable to load store database'}
+                {isPermissionError
+                  ? lang === 'bn'
+                    ? 'ডাটাবেজ পারমিশন (Firestore Rules) আপডেট প্রয়োজন'
+                    : 'Firestore Rules Permission Needed'
+                  : lang === 'bn'
+                  ? 'দোকান ডাটাবেস লোড করতে সমস্যা হয়েছে'
+                  : 'Unable to load store database'}
               </div>
-              <div className="text-xs text-slate-500 break-words">
-                {lang === 'bn'
+              <div className="text-xs text-slate-600 leading-relaxed break-words">
+                {isPermissionError
+                  ? lang === 'bn'
+                    ? 'আপনার mostofa-mudi-dokan-app প্রজেক্টের Firestore Rules-এ নতুন firestore.rules ফাইলটি এখনো Publish করা হয়নি (অথবা পুরাতন Rules চলছে)। Firebase Console → Firestore → Rules ট্যাবে নতুন firestore.rules কপি-পেস্ট করে Publish দিয়ে "আবার চেষ্টা করুন" চাপুন।'
+                    : 'Please publish the updated firestore.rules in Firebase Console → Firestore → Rules, then click Retry.'
+                  : lang === 'bn'
                   ? 'অনুগ্রহ করে আবার চেষ্টা করুন বা লগআউট করে পুনরায় লগইন করুন।'
                   : 'Please retry or sign out and sign in again.'}
               </div>
+              {isPermissionError && (
+                <div className="pt-1">
+                  <a
+                    href="https://console.firebase.google.com/project/mostofa-mudi-dokan-app/firestore/rules"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold"
+                  >
+                    <span>{lang === 'bn' ? 'Firebase Firestore Rules খুলুন' : 'Open Firestore Rules'}</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+              )}
               <div className="flex items-center justify-center gap-2 pt-2">
                 <button
-                  onClick={() => runSeedForUser(user)}
+                  onClick={() => syncSignedInUser(user)}
                   className="min-h-[38px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
                 >
                   {lang === 'bn' ? 'আবার চেষ্টা করুন' : 'Retry'}
@@ -914,9 +989,24 @@ export default function App() {
               <div className="text-xs text-slate-500">
                 {lang === 'bn' ? 'রিয়েল-টাইম ক্লাউড ডাটাবেস সিঙ্ক হচ্ছে' : 'Syncing real-time multi-branch database'}
               </div>
+              <div className="flex items-center justify-center gap-2 pt-3">
+                <button
+                  onClick={() => syncSignedInUser(user)}
+                  className="min-h-[34px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                >
+                  {lang === 'bn' ? 'রিলোড করুন' : 'Reload'}
+                </button>
+                <button
+                  onClick={handleSignOut}
+                  className="min-h-[34px] px-3.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700"
+                >
+                  {lang === 'bn' ? 'লগআউট' : 'Sign Out'}
+                </button>
+              </div>
             </>
           )}
         </div>
+        <AppUpdateManager lang={lang} />
       </div>
     );
   }
@@ -1056,8 +1146,12 @@ export default function App() {
             <span>{lang === 'bn' ? 'লগআউট' : 'Sign Out'}</span>
             <LogOut className="w-4 h-4" />
           </button>
-          <p className="text-[11px] text-slate-500 text-center pt-1">
+          <p className="text-[11px] text-slate-500 text-center pt-1 leading-relaxed">
             App Developed by <span className="font-semibold text-slate-700">SABUJ MAHMUD</span>
+            <br />
+            <span className="text-[10px] text-slate-500 tabular-nums">
+              All Copyright &copy; {COPYRIGHT_YEAR} · <span className="font-bold text-emerald-700">Version {APP_VERSION}</span>
+            </span>
           </p>
         </div>
       </aside>
@@ -1301,11 +1395,7 @@ export default function App() {
           )}
         </main>
 
-        <footer className="lg:hidden px-4 pb-20 pt-2 text-center text-xs text-slate-500 space-y-2">
-          <div>
-            App Developed by <span className="font-semibold text-slate-700">SABUJ MAHMUD</span>
-          </div>
-        </footer>
+        <AppFooter className="pb-20 lg:pb-3" />
       </div>
 
       {/* Mobile Fixed Bottom Nav (54px height) */}
@@ -1347,6 +1437,7 @@ export default function App() {
         />
       )}
 
+      <AppUpdateManager lang={lang} />
       <OfflineIndicator lang={lang} />
 
       {/* Toasts */}

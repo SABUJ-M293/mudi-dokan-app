@@ -11,7 +11,7 @@ export default defineConfig(() => {
       react(),
       tailwindcss(),
       VitePWA({
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         includeAssets: ['icon.svg', 'apple-touch-icon.png'],
         manifest: {
           id: '/',
@@ -45,9 +45,15 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: ['**/version.json'],
           runtimeCaching: [
+            {
+              urlPattern: /\/version\.json(\?.*)?$/i,
+              handler: 'NetworkOnly',
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
@@ -83,9 +89,7 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
-      // Copies src/assets into dist/ so root-relative URLs like
-      // "/src/assets/images/..." (e.g. generate_image output) still resolve
-      // in production builds. Do not remove.
+      // Sync dist/version.json with APP_VERSION from src/version.ts & copy src/assets
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
@@ -94,6 +98,16 @@ export default defineConfig(() => {
             return;
           }
           const distDir = path.resolve(__dirname, 'dist');
+          const versionTsPath = path.resolve(__dirname, 'src/version.ts');
+          if (fs.existsSync(distDir) && fs.existsSync(versionTsPath)) {
+            const raw = fs.readFileSync(versionTsPath, 'utf-8');
+            const match = raw.match(/APP_VERSION\s*=\s*(\d+)/);
+            const appVer = match ? Number(match[1]) : 1;
+            fs.writeFileSync(
+              path.join(distDir, 'version.json'),
+              JSON.stringify({ version: appVer }, null, 2) + '\n'
+            );
+          }
           const srcAssets = path.resolve(__dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {

@@ -10,6 +10,10 @@
   font-variant-numeric: tabular-nums;
 }
 
+.font-stylish-display {
+  font-family: 'Noto Serif Bengali', 'Playfair Display', 'Hind Siliguri', Georgia, serif;
+}
+
 @media print {
   body * {
     visibility: hidden !important;

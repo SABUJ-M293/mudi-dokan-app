@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   CheckCircle2,
+  ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
@@ -11,6 +12,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { Language, UserRole } from '../types';
+import { AppFooter } from './AppFooter';
 
 export type AuthMode = 'login' | 'register' | 'approve_admin';
 
@@ -33,6 +35,7 @@ interface Props {
   onResetPassword: (email: string) => Promise<void>;
   loading: boolean;
   errorMsg: string | null;
+  errorCode?: string | null;
   infoMsg: string | null;
 }
 
@@ -45,6 +48,7 @@ export const AuthScreen: React.FC<Props> = ({
   onResetPassword,
   loading,
   errorMsg,
+  errorCode,
   infoMsg,
 }) => {
   const [mode, setMode] = useState<AuthMode>('login');
@@ -92,23 +96,23 @@ export const AuthScreen: React.FC<Props> = ({
 
   return (
     <div className="min-h-screen w-full flex flex-col bg-white text-slate-900">
-      {/* Full-Width Top Header */}
-      <header className="w-full px-5 sm:px-8 lg:px-12 py-3.5 flex items-center justify-between border-b border-emerald-200/80 bg-white sticky top-0 z-20">
+      {/* Full-Width Top Header (Light Gray + Green Mixed Shaded Bar) */}
+      <header className="w-full px-5 sm:px-8 lg:px-12 py-3.5 flex items-center justify-between border-b border-emerald-300/70 bg-gradient-to-r from-slate-200/90 via-emerald-100/85 to-slate-200/90 shadow-md shadow-slate-900/10 backdrop-blur-sm sticky top-0 z-20">
         <div className="flex items-center gap-2.5">
-          <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-xs">
+          <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-sm">
             <Store className="w-5 h-5" />
           </div>
-          <span className="text-base sm:text-lg font-bold text-slate-900">
+          <span className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">
             {lang === 'bn' ? 'মোস্তফা মুদি স্টোর' : 'Mostofa Mudi Store'}
           </span>
         </div>
 
-        <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 border border-slate-200">
+        <div className="inline-flex items-center p-0.5 rounded-lg bg-white/80 border border-emerald-200/80 shadow-xs">
           <button
             type="button"
             onClick={() => onSetLang('bn')}
             className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
-              lang === 'bn' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+              lang === 'bn' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-700 hover:text-slate-900'
             }`}
           >
             বাংলা
@@ -117,7 +121,7 @@ export const AuthScreen: React.FC<Props> = ({
             type="button"
             onClick={() => onSetLang('en')}
             className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
-              lang === 'en' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+              lang === 'en' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-700 hover:text-slate-900'
             }`}
           >
             EN
@@ -130,11 +134,14 @@ export const AuthScreen: React.FC<Props> = ({
         {/* Left Showcase Panel (Flush Left, Bright Eye-Catching Gradient) */}
         <section className="lg:col-span-7 bg-gradient-to-br from-emerald-200/90 via-teal-100 to-amber-100 px-6 sm:px-10 lg:px-14 xl:px-20 py-10 lg:py-16 flex flex-col justify-center border-b lg:border-b-0 lg:border-r border-emerald-200">
           <div className="max-w-2xl space-y-6">
-            <div className="space-y-3">
-              <p className="text-xs sm:text-sm font-bold text-emerald-900 tracking-tight">
-                {lang === 'bn' ? 'টালিখাতা স্টাইল মুদি দোকান সিস্টেম' : 'TallyKhata-Style Grocery System'}
-              </p>
-              <h1 className="text-3xl sm:text-4xl xl:text-[42px] font-bold text-slate-900 leading-[1.2] text-balance">
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <p className="font-stylish-display text-2xl sm:text-3xl xl:text-[34px] font-extrabold text-purple-700 leading-snug tracking-tight drop-shadow-[0_1px_1px_rgba(126,34,206,0.18)]">
+                  {lang === 'bn' ? 'মোস্তফা মুদি স্টোরে আপনাকে স্বাগতম' : 'Welcome to Mostofa Mudi Store'}
+                </p>
+                <div className="w-24 h-1 rounded-full bg-gradient-to-r from-purple-700 via-purple-500 to-fuchsia-500" />
+              </div>
+              <h1 className="text-2xl sm:text-3xl xl:text-[38px] font-bold text-slate-900 leading-[1.22] text-balance">
                 {lang === 'bn'
                   ? 'আপনার মুদি দোকানের বাকি, স্টক, ক্যাশ বক্স ও লাভ-ক্ষতি এক জায়গায়'
                   : 'Manage Your Grocery Khata, Stock, Cash Box & Profit in One Place'}
@@ -214,8 +221,48 @@ export const AuthScreen: React.FC<Props> = ({
             </div>
 
             {errorMsg && (
-              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
-                {errorMsg}
+              <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800 space-y-2">
+                <div className="font-bold text-red-700">{errorMsg}</div>
+                {errorCode === 'operation-not-allowed' && (
+                  <div className="space-y-2 pt-1 border-t border-red-200/80 text-[11px] leading-relaxed">
+                    <p>
+                      {lang === 'bn'
+                        ? 'সমাধান (মাত্র ১ মিনিট): আপনার Firebase প্রজেক্টে Email/Password সাইন-ইন মেথড বন্ধ আছে। নিচের বাটনে গিয়ে চালু করলেই আপনি (অ্যাডমিন) ও মালিক ঢুকতে পারবেন:'
+                        : 'Fix: Enable Email/Password sign-in in your Firebase Console:'}
+                    </p>
+                    <ol className="list-decimal pl-4 space-y-0.5 text-slate-700">
+                      <li>{lang === 'bn' ? 'নিচের লিংকে ক্লিক করে Authentication → Get Started / Sign-in method-এ যান' : 'Open Authentication → Sign-in method'}</li>
+                      <li>{lang === 'bn' ? 'Email/Password ক্লিক করে Enable অন করে Save দিন' : 'Enable Email/Password and click Save'}</li>
+                      <li>{lang === 'bn' ? 'অ্যাপে ফিরে প্রথমবার নিচের "রেজিস্টার" বাটনে ক্লিক করে একাউন্ট তৈরি করুন' : 'Come back and Register your Admin/Owner account once'}</li>
+                    </ol>
+                    <a
+                      href="https://console.firebase.google.com/project/mostofa-mudi-dokan-app/authentication/providers"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-700 hover:bg-red-800 text-white font-bold"
+                    >
+                      <span>{lang === 'bn' ? 'Firebase Console-এ চালু করুন' : 'Open Firebase Sign-in Method'}</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  </div>
+                )}
+                {errorCode === 'invalid-credential' && mode === 'login' && (
+                  <div className="pt-1 border-t border-red-200/80">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRegEmail(email);
+                        setRegPassword(password);
+                        setMode('register');
+                      }}
+                      className="text-left font-bold text-emerald-800 hover:underline"
+                    >
+                      {lang === 'bn'
+                        ? 'প্রথমবার হয়ে থাকলে এখনো রেজিস্টার করা হয়নি — এখান থেকে রেজিস্টার করুন →'
+                        : 'First time here? Create your account via Register →'}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -566,14 +613,28 @@ export const AuthScreen: React.FC<Props> = ({
                   <span>{lang === 'bn' ? 'অ্যাপ্রুভ অ্যাডমিন (কোড দিয়ে প্রবেশ)' : 'Approve Admin (Code Login)'}</span>
                 </button>
               )}
+
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 leading-relaxed space-y-1">
+                <div className="font-bold text-slate-800">
+                  {lang === 'bn' ? 'প্রবেশ করার নিয়ম:' : 'How to Enter:'}
+                </div>
+                <div>
+                  {lang === 'bn'
+                    ? '১. অ্যাপ অ্যাডমিন ও মালিক: প্রথমবার "রেজিস্টার" থেকে "মালিক (অ্যাডমিন)" সিলেক্ট করে একাউন্ট খুললেই ২টি দোকান চালু হয়ে যাবে।'
+                    : '1. Developer / Owner: First register once selecting "Owner (Admin)" to initialize both stores.'}
+                </div>
+                <div>
+                  {lang === 'bn'
+                    ? '২. ম্যানেজার ও সেলসম্যান: "রেজিস্টার" করলে মালিকের কাছে নোটিফিকেশন যাবে—মালিকের দেওয়া কোড দিয়ে "অ্যাপ্রুভ অ্যাডমিন" থেকে প্রবেশ করবেন।'
+                    : '2. Manager / Salesman: Register to notify the Owner, then enter using the approval code.'}
+                </div>
+              </div>
             </div>
           </div>
         </section>
       </main>
 
-      <footer className="w-full py-3 px-6 text-center text-xs text-slate-500 border-t border-slate-200 bg-white">
-        App Developed by <span className="font-semibold text-slate-700">SABUJ MAHMUD</span>
-      </footer>
+      <AppFooter />
     </div>
   );
 };
