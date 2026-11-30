@@ -191,8 +191,13 @@ export default function App() {
   const [activeVoucher, setActiveVoucher] = useState<PrintableVoucher | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [showExitConfirm, setShowExitConfirm] = useState(false);
+  const [appExited, setAppExited] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const registrationInProgressRef = useRef(false);
+  const customerBackRef = useRef<(() => boolean) | null>(null);
+  const allowingExitRef = useRef(false);
+  const handleStepBackRef = useRef<() => void>(() => {});
 
   const handleSetLang = (next: Language) => {
     setLang(next);
@@ -412,6 +417,77 @@ export default function App() {
     () => Boolean(user && stores.some((s) => s.ownerUid === user.uid)),
     [stores, user]
   );
+
+  // Step-by-step Back / Backspace handler (Modals -> Customer Detail -> Home -> All Stores -> Exit Prompt)
+  handleStepBackRef.current = () => {
+    if (mobileSidebarOpen) {
+      setMobileSidebarOpen(false);
+      return;
+    }
+    if (activeVoucher) {
+      setActiveVoucher(null);
+      return;
+    }
+    if (showSettings) {
+      setShowSettings(false);
+      return;
+    }
+    if (showExitConfirm) {
+      setShowExitConfirm(false);
+      return;
+    }
+    if (activeTab === 'customers' && customerBackRef.current?.()) {
+      return;
+    }
+    if (activeTab !== 'dashboard') {
+      setActiveTab('dashboard');
+      return;
+    }
+    if (isOwnerAny && selectedStoreId !== 'ALL') {
+      setSelectedStoreId('ALL');
+      return;
+    }
+    setShowExitConfirm(true);
+  };
+
+  useEffect(() => {
+    const canTrapBack = Boolean(user && stores.length > 0 && !portalShopId && !appExited);
+    if (!canTrapBack) return;
+
+    const currentState = window.history.state as { mudiGuard?: boolean } | null;
+    if (!currentState?.mudiGuard) {
+      window.history.pushState({ mudiGuard: true }, '');
+    }
+
+    const onPopState = () => {
+      if (allowingExitRef.current) return;
+      window.history.pushState({ mudiGuard: true }, '');
+      handleStepBackRef.current();
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Backspace' && e.key !== 'BrowserBack') return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName || '';
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      e.preventDefault();
+      handleStepBackRef.current();
+    };
+
+    window.addEventListener('popstate', onPopState);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [user, stores.length, portalShopId, appExited]);
 
   // Watch incoming Manager/Salesman approval notifications for the Owner
   useEffect(() => {
@@ -1077,6 +1153,40 @@ export default function App() {
     );
   }
 
+  if (appExited) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <div className="bg-white border border-slate-200 rounded-2xl p-6 max-w-sm w-full text-center space-y-4 shadow-sm">
+          <img
+            src={STORE_BRAND.logoUrl}
+            alt={STORE_BRAND.nameBn}
+            className="w-14 h-14 mx-auto rounded-2xl object-contain bg-white border border-emerald-200 p-1"
+          />
+          <div className="space-y-1">
+            <h2 className="text-base font-extrabold text-slate-900">
+              {lang === 'bn' ? 'অ্যাপটি বন্ধ করা হয়েছে' : 'App Closed'}
+            </h2>
+            <p className="text-xs text-slate-500">
+              {lang === 'bn'
+                ? 'আপনি নিরাপদভাবে অ্যাপ থেকে বের হয়েছেন।'
+                : 'You have safely exited the app.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              allowingExitRef.current = false;
+              setAppExited(false);
+            }}
+            className="w-full min-h-[42px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+          >
+            {lang === 'bn' ? 'পুনরায় অ্যাপ চালু করুন' : 'Reopen App'}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   const branches: BranchSnapshot[] = stores.map((s) => branchDataMap[s.id] || emptySnapshot(s));
   const activeBranchSnapshot: BranchSnapshot =
     (selectedStoreId !== 'ALL' ? branches.find((b) => b.store.id === selectedStoreId) : null) || branches[0];
@@ -1510,6 +1620,7 @@ export default function App() {
                 <PosView
                   store={store}
                   products={activeBranchSnapshot.products}
+                  purchases={activeBranchSnapshot.purchases}
                   customers={activeBranchSnapshot.customers}
                   staff={activeBranchSnapshot.staff}
                   userRole={currentRole}
@@ -1526,9 +1637,16 @@ export default function App() {
                   customers={activeBranchSnapshot.customers}
                   sales={activeBranchSnapshot.sales}
                   payments={activeBranchSnapshot.payments}
+                  products={activeBranchSnapshot.products}
+                  purchases={activeBranchSnapshot.purchases}
+                  notes={activeBranchSnapshot.notes}
+                  userRole={currentRole}
                   currentUserEmail={user.email || ''}
                   lang={lang}
                   onOpenVoucher={(s) => setActiveVoucher(s)}
+                  onRegisterBackHandler={(fn) => {
+                    customerBackRef.current = fn;
+                  }}
                   onToast={addToast}
                 />
               )}
@@ -1649,6 +1767,66 @@ export default function App() {
           onClose={() => setShowSettings(false)}
           onToast={(msg) => addToast(msg)}
         />
+      )}
+
+      {/* App Exit Confirmation Modal (on Root Back Press) */}
+      {showExitConfirm && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setShowExitConfirm(false)}
+        >
+          <div
+            className="w-full max-w-sm bg-white rounded-2xl border border-slate-200 p-5 space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-3">
+              <img
+                src={STORE_BRAND.logoUrl}
+                alt={STORE_BRAND.nameBn}
+                className="w-11 h-11 rounded-xl object-contain bg-white border border-emerald-200 p-0.5 shrink-0"
+              />
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900">
+                  {lang === 'bn' ? 'আপনি কি অ্যাপটি বন্ধ করতে চান?' : 'Do you want to exit the app?'}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {lang === 'bn'
+                    ? 'হ্যাঁ চাপলে অ্যাপ থেকে বের হয়ে যাবেন।'
+                    : 'Tap Yes to close or exit the app.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowExitConfirm(false)}
+                className="min-h-[42px] rounded-xl border border-slate-200 hover:bg-slate-100 text-xs font-bold text-slate-700"
+              >
+                {lang === 'bn' ? 'না' : 'No'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  allowingExitRef.current = true;
+                  setShowExitConfirm(false);
+                  setAppExited(true);
+                  try {
+                    window.close();
+                    if (window.history.length > 2) {
+                      window.history.go(-2);
+                    }
+                  } catch {
+                    // Fallback UI handles browsers/iFrames that block programmatic tab close
+                  }
+                }}
+                className="min-h-[42px] rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold"
+              >
+                {lang === 'bn' ? 'হ্যাঁ' : 'Yes'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       <AppUpdateManager lang={lang} />

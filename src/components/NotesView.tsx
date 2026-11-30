@@ -4,6 +4,7 @@ import { CheckCircle2, Circle, Plus, StickyNote, Trash2 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { BusinessNote, Language, StoreConfig } from '../types';
 import { generateDocId, getTodayISO } from '../i18n';
+import { isSystemArchiveNote } from '../utils/customerArchive';
 import { PinConfirmModal } from './PinConfirmModal';
 
 interface Props {
@@ -70,7 +71,9 @@ export const NotesView: React.FC<Props> = ({ store, notes, lang, onToast }) => {
     }
   };
 
-  const sorted = [...notes].sort((a, b) => Number(a.done) - Number(b.done) || b.date.localeCompare(a.date));
+  const sorted = [...notes]
+    .filter((n) => !isSystemArchiveNote(n))
+    .sort((a, b) => Number(a.done) - Number(b.done) || b.date.localeCompare(a.date));
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

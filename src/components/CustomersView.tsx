@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import {
+  Archive,
   ArrowLeft,
   Bell,
   Camera,
@@ -8,19 +9,41 @@ import {
   Download,
   Edit2,
   FileText,
+  History,
   MapPin,
   Plus,
   Printer,
   Receipt,
   Search,
   Share2,
+  Trash2,
   Wallet,
+  X,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-import { Customer, CustomerPayment, Language, Sale, StoreConfig } from '../types';
-import { formatMoney, formatPhoneForWA, generateDocId, getTodayISO, maskPhone } from '../i18n';
-import { exportCustomerExcel, renderVoucherCanvasBlob } from '../utils/exportUtils';
+import {
+  BusinessNote,
+  Customer,
+  CustomerPayment,
+  Language,
+  Product,
+  Purchase,
+  Sale,
+  SaleItem,
+  StoreConfig,
+  UserRole,
+} from '../types';
+import { UNITS, formatMoney, formatPhoneForWA, generateDocId, getTodayISO, maskPhone } from '../i18n';
+import { exportCustomerExcel, renderVoucherCanvasBlob, shareVoucherImageOnWhatsApp } from '../utils/exportUtils';
 import { resolveCustomerIdentity, saveCustomerMetaOverride, suggestNextSerialNo } from '../utils/customerMeta';
+import {
+  ARCHIVE_NOTE_PREFIX,
+  CustomerArchiveCycle,
+  extractCustomerArchives,
+  getTxTimestamp,
+  saveLocalCustomerArchive,
+  serializeArchiveNoteContent,
+} from '../utils/customerArchive';
 import { CustomerPhotoModal } from './CustomerPhotoModal';
 import { PrintableVoucher } from './VoucherModal';
 import { StoreMemoHeader } from './StoreMemoHeader';
@@ -30,9 +53,14 @@ interface Props {
   customers: Customer[];
   sales: Sale[];
   payments: CustomerPayment[];
+  products?: Product[];
+  purchases?: Purchase[];
+  notes?: BusinessNote[];
+  userRole?: UserRole;
   currentUserEmail?: string;
   lang: Language;
   onOpenVoucher: (sale: Sale) => void;
+  onRegisterBackHandler?: (handler: (() => boolean) | null) => void;
   onToast: (msg: string, type?: 'success' | 'warning' | 'error') => void;
 }
 
@@ -49,14 +77,23 @@ interface RecordedReceipt {
   note: string;
 }
 
+type EditingTxTarget =
+  | { kind: 'sale'; sale: Sale }
+  | { kind: 'payment'; payment: CustomerPayment };
+
 export const CustomersView: React.FC<Props> = ({
   store,
   customers,
   sales,
   payments,
+  products = [],
+  purchases = [],
+  notes = [],
+  userRole = 'owner',
   currentUserEmail = '',
   lang,
   onOpenVoucher,
+  onRegisterBackHandler,
   onToast,
 }) => {
   const today = getTodayISO(0);
@@ -87,19 +124,122 @@ export const CustomersView: React.FC<Props> = ({
   const [dilamInput, setDilamInput] = useState('');
   const [pelamInput, setPelamInput] = useState('');
   const [entryNote, setEntryNote] = useState('');
+  const [noteFocused, setNoteFocused] = useState(false);
   const [entryDate, setEntryDate] = useState(today);
   const [entryMethod, setEntryMethod] = useState('Cash');
   const [tagadaToggle, setTagadaToggle] = useState(false);
   const [savingEntry, setSavingEntry] = useState(false);
   const [lastReceipt, setLastReceipt] = useState<RecordedReceipt | null>(null);
 
+  // Edit / Delete Transaction Modal State
+  const [editingTx, setEditingTx] = useState<EditingTxTarget | null>(null);
+  const [editTxDate, setEditTxDate] = useState('');
+  const [editSaleItems, setEditSaleItems] = useState<SaleItem[]>([]);
+  const [editSalePaid, setEditSalePaid] = useState('0');
+  const [editPayAmount, setEditPayAmount] = useState('0');
+  const [editPayMethod, setEditPayMethod] = useState('Cash');
+  const [editPayNote, setEditPayNote] = useState('');
+  const [savingTxEdit, setSavingTxEdit] = useState(false);
+  const [confirmDeleteTx, setConfirmDeleteTx] = useState(false);
+
+  // Close Account Cycle & Archive Modal State
+  const [showCloseCycleModal, setShowCloseCycleModal] = useState(false);
+  const [closeMode, setCloseMode] = useState<'full' | 'partial'>('full');
+  const [closePayInput, setClosePayInput] = useState('0');
+  const [closeDateInput, setCloseDateInput] = useState(today);
+  const [closeNoteInput, setCloseNoteInput] = useState('');
+  const [closingCycle, setClosingCycle] = useState(false);
+  const [showArchiveModal, setShowArchiveModal] = useState(false);
+  const [expandedArchiveId, setExpandedArchiveId] = useState<string | null>(null);
+  const [archiveRefreshVer, setArchiveRefreshVer] = useState(0);
+
+  const canModifyTx = userRole === 'owner' || userRole === 'manager';
+
   const activeCustomer = useMemo(
     () => (activeCustomerId ? customers.find((c) => c.id === activeCustomerId) || null : null),
     [activeCustomerId, customers]
   );
 
+  useEffect(() => {
+    if (!onRegisterBackHandler) return;
+    onRegisterBackHandler(() => {
+      if (photoModalMode) {
+        setPhotoModalMode(null);
+        return true;
+      }
+      if (reminderCustomer) {
+        setReminderCustomer(null);
+        return true;
+      }
+      if (showAddModal) {
+        setShowAddModal(false);
+        setEditingCustomer(null);
+        return true;
+      }
+      if (editingTx) {
+        setEditingTx(null);
+        return true;
+      }
+      if (showCloseCycleModal) {
+        setShowCloseCycleModal(false);
+        return true;
+      }
+      if (showArchiveModal) {
+        setShowArchiveModal(false);
+        return true;
+      }
+      if (activeCustomerId) {
+        setActiveCustomerId(null);
+        setLastReceipt(null);
+        return true;
+      }
+      return false;
+    });
+    return () => onRegisterBackHandler(null);
+  }, [
+    onRegisterBackHandler,
+    photoModalMode,
+    reminderCustomer,
+    showAddModal,
+    editingTx,
+    showCloseCycleModal,
+    showArchiveModal,
+    activeCustomerId,
+  ]);
+
   const totalDue = customers.reduce((acc, c) => acc + c.due, 0);
   const totalPelam = customers.reduce((acc, c) => acc + c.totalPaid, 0);
+
+  // Autocomplete catalog from stock products + unique purchased names
+  const noteSuggestions = useMemo(() => {
+    const q = entryNote.trim().toLowerCase();
+    const list: { key: string; name: string; price?: number; unit?: string; source: 'stock' | 'purchase' }[] = [];
+    const seen = new Set<string>();
+
+    products.forEach((p) => {
+      const k = p.name.trim().toLowerCase();
+      if (!q || k.includes(q)) {
+        seen.add(k);
+        list.push({ key: p.id, name: p.name, price: p.sellingPrice, unit: p.unit, source: 'stock' });
+      }
+    });
+
+    purchases.forEach((pur) => {
+      String(pur.items || '')
+        .split(/[,|\n;]+/)
+        .map((s) => s.replace(/\s*\([^)]*\)\s*/g, '').trim())
+        .filter((s) => s.length >= 2)
+        .forEach((rawName) => {
+          const k = rawName.toLowerCase();
+          if (!seen.has(k) && (!q || k.includes(q))) {
+            seen.add(k);
+            list.push({ key: `pur_${k}`, name: rawName, source: 'purchase' });
+          }
+        });
+    });
+
+    return list.slice(0, 8);
+  }, [products, purchases, entryNote]);
 
   const openCustomerAccount = (c: Customer, focusField?: 'dilam' | 'pelam') => {
     setActiveCustomerId(c.id);
@@ -535,9 +675,34 @@ export const CustomersView: React.FC<Props> = ({
     });
   };
 
-  // Combined Tally Ledger entries (লেনদেনের বিবরণ | দিলাম | পেলাম) for activeCustomer
+  // Customer Archived Cycles & Active Running Tally Ledger
+  const customerArchives = useMemo(() => {
+    if (!activeCustomer) return [] as CustomerArchiveCycle[];
+    return extractCustomerArchives(store.id, activeCustomer.id, notes);
+  }, [activeCustomer, store.id, notes, archiveRefreshVer]);
+
+  type LedgerTx = {
+    id: string;
+    date: string;
+    tsMs: number;
+    kind: 'sale' | 'payment' | 'opening';
+    description: string;
+    dilam: number;
+    pelam: number;
+    saleObj?: Sale;
+    paymentObj?: CustomerPayment;
+  };
+
   const activeLedgerData = useMemo(() => {
-    if (!activeCustomer) return { rows: [], totalDilam: 0, totalPelam: 0, custSales: [] as Sale[] };
+    if (!activeCustomer) {
+      return {
+        rows: [] as (LedgerTx & { runningBalance: number })[],
+        totalDilam: 0,
+        totalPelam: 0,
+        custSales: [] as Sale[],
+        archivedBuckets: [] as { cycle: CustomerArchiveCycle; txs: LedgerTx[] }[],
+      };
+    }
 
     const custSales = sales
       .filter((s) => s.customerId === activeCustomer.id)
@@ -546,22 +711,13 @@ export const CustomersView: React.FC<Props> = ({
       .filter((p) => p.customerId === activeCustomer.id)
       .sort((a, b) => a.date.localeCompare(b.date));
 
-    type RawTx = {
-      id: string;
-      date: string;
-      kind: 'sale' | 'payment';
-      description: string;
-      dilam: number;
-      pelam: number;
-      saleObj?: Sale;
-    };
-
-    const combined: RawTx[] = [];
+    const allCombined: LedgerTx[] = [];
     custSales.forEach((s) => {
       const desc = s.items.map((i) => `${i.name} (${i.qty} ${i.unit})`).join(', ');
-      combined.push({
+      allCombined.push({
         id: `s-${s.id}`,
         date: s.date,
+        tsMs: getTxTimestamp(s),
         kind: 'sale',
         description: `${s.invoiceNo} · ${desc}`,
         dilam: s.total,
@@ -571,35 +727,418 @@ export const CustomersView: React.FC<Props> = ({
     });
 
     custPayments.forEach((p) => {
-      combined.push({
+      allCombined.push({
         id: `p-${p.id}`,
         date: p.date,
+        tsMs: getTxTimestamp(p),
         kind: 'payment',
         description: p.note ? `${p.method} · ${p.note}` : `${lang === 'bn' ? 'নগদ / জমা' : 'Payment'} (${p.method})`,
         dilam: 0,
         pelam: p.amount,
+        paymentObj: p,
       });
     });
 
-    combined.sort((a, b) => a.date.localeCompare(b.date) || (a.kind === 'sale' ? -1 : 1));
+    allCombined.sort((a, b) => a.date.localeCompare(b.date) || a.tsMs - b.tsMs);
+
+    const latestArchive = customerArchives.length > 0 ? customerArchives[customerArchives.length - 1] : null;
+    const cutoffMs = latestArchive ? latestArchive.closedAtMs : 0;
+
+    // Partition archived transactions into each closed cycle
+    const archivedBuckets = customerArchives.map((cycle, idx) => {
+      const prevMs = idx > 0 ? customerArchives[idx - 1].closedAtMs : -1;
+      const txs = allCombined.filter((tx) => tx.tsMs > prevMs && tx.tsMs <= cycle.closedAtMs);
+      return { cycle, txs };
+    });
+
+    const activeRaw = allCombined.filter((tx) => tx.tsMs > cutoffMs);
+    const activeWithOpening: LedgerTx[] = [];
+    if (latestArchive && latestArchive.carriedDue > 0) {
+      activeWithOpening.push({
+        id: `open-${latestArchive.id}`,
+        date: latestArchive.closedDate || today,
+        tsMs: latestArchive.closedAtMs,
+        kind: 'opening',
+        description:
+          lang === 'bn'
+            ? `পূর্বের ক্লোজ করা হিসাব থেকে জের (তারিখ: ${latestArchive.closedDate})`
+            : `Carried forward from closed account (${latestArchive.closedDate})`,
+        dilam: latestArchive.carriedDue,
+        pelam: 0,
+      });
+    }
+    activeWithOpening.push(...activeRaw);
 
     let runningBalance = 0;
-    const withBalance = combined.map((tx) => {
+    const withBalance = activeWithOpening.map((tx) => {
       runningBalance = Number((runningBalance + tx.dilam - tx.pelam).toFixed(2));
       return { ...tx, runningBalance };
     });
 
-    const totalDilam = combined.reduce((sum, x) => sum + x.dilam, 0);
-    const totalPelamTx = combined.reduce((sum, x) => sum + x.pelam, 0);
+    const totalDilam = activeWithOpening.reduce((sum, x) => sum + x.dilam, 0);
+    const totalPelamTx = activeWithOpening.reduce((sum, x) => sum + x.pelam, 0);
 
-    // Display newest transactions at top like TallyKhata screenshot #2
     return {
       rows: [...withBalance].reverse(),
       totalDilam,
       totalPelam: totalPelamTx,
       custSales: [...custSales].reverse(),
+      archivedBuckets: [...archivedBuckets].reverse(),
     };
-  }, [activeCustomer, sales, payments, lang]);
+  }, [activeCustomer, sales, payments, customerArchives, today, lang]);
+
+  // Open Edit/Delete modal for a ledger row
+  const openEditTransactionModal = (row: LedgerTx) => {
+    if (row.kind === 'opening') return;
+    if (!canModifyTx) {
+      onToast(
+        lang === 'bn'
+          ? 'লেনদেন এডিট বা ডিলিট করতে মালিক বা ম্যানেজার অ্যাকাউন্ট ব্যবহার করুন।'
+          : 'Only Owner or Manager can edit or delete transactions.',
+        'warning'
+      );
+      return;
+    }
+    setConfirmDeleteTx(false);
+    if (row.kind === 'sale' && row.saleObj) {
+      setEditingTx({ kind: 'sale', sale: row.saleObj });
+      setEditTxDate(row.saleObj.date);
+      setEditSaleItems(row.saleObj.items.map((i) => ({ ...i })));
+      setEditSalePaid(String(row.saleObj.paid || 0));
+      setSelectedSaleId(row.saleObj.id);
+    } else if (row.kind === 'payment' && row.paymentObj) {
+      setEditingTx({ kind: 'payment', payment: row.paymentObj });
+      setEditTxDate(row.paymentObj.date);
+      setEditPayAmount(String(row.paymentObj.amount));
+      setEditPayMethod(row.paymentObj.method || 'Cash');
+      setEditPayNote(row.paymentObj.note || '');
+    }
+  };
+
+  const handleSaveEditedTransaction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeCustomer || !editingTx || savingTxEdit) return;
+    setSavingTxEdit(true);
+    const ts = serverTimestamp();
+    const batch = writeBatch(db);
+    const authEmails = store.authorizedEmails?.length ? store.authorizedEmails : [store.ownerEmail];
+
+    try {
+      if (editingTx.kind === 'sale') {
+        const oldSale = editingTx.sale;
+        const cleanItems = editSaleItems
+          .filter((i) => i.name.trim() && i.qty > 0 && i.price >= 0)
+          .map((i) => {
+            const gross = i.qty * i.price;
+            const disc = Math.max(0, Math.min(gross, i.itemDiscount || 0));
+            return {
+              ...i,
+              name: i.name.trim(),
+              itemDiscount: disc,
+              total: Math.max(0, Number((gross - disc).toFixed(2))),
+            };
+          });
+
+        if (cleanItems.length === 0) {
+          onToast(lang === 'bn' ? 'অন্তত একটি পণ্য লিখুন' : 'Keep at least one item', 'warning');
+          setSavingTxEdit(false);
+          return;
+        }
+
+        const newSubtotal = Number(cleanItems.reduce((s, i) => s + i.qty * i.price, 0).toFixed(2));
+        const newItemDiscTotal = Number(cleanItems.reduce((s, i) => s + (i.itemDiscount || 0), 0).toFixed(2));
+        const extraDisc = Math.max(0, Math.min(Math.max(0, newSubtotal - newItemDiscTotal), oldSale.extraDiscount || 0));
+        const newDiscount = Number((newItemDiscTotal + extraDisc).toFixed(2));
+        const newTotal = Math.max(0, Number((newSubtotal - newDiscount).toFixed(2)));
+        const newPaid = Math.max(0, Math.min(newTotal, parseFloat(editSalePaid) || 0));
+        const newDue = Math.max(0, Number((newTotal - newPaid).toFixed(2)));
+
+        const newSaleId = generateDocId('sale');
+        const nextDate = editTxDate || oldSale.date;
+
+        batch.set(doc(db, 'stores', store.id, 'sales', newSaleId), {
+          ownerUid: store.ownerUid,
+          invoiceNo: oldSale.invoiceNo,
+          date: nextDate,
+          voucherType: newDue > 0 ? 'credit' : oldSale.voucherType,
+          customerId: activeCustomer.id,
+          customerName: activeCustomer.name,
+          customerPhone: activeCustomer.phone,
+          paymentMethod: newDue > 0 ? 'due' : oldSale.paymentMethod || 'cash',
+          mobileInfo: oldSale.mobileInfo || '',
+          salesmanName: oldSale.salesmanName || '',
+          salesmanEmail: oldSale.salesmanEmail || currentUserEmail.toLowerCase(),
+          items: cleanItems,
+          subtotal: newSubtotal,
+          itemDiscountTotal: newItemDiscTotal,
+          extraDiscount: extraDisc,
+          discount: newDiscount,
+          total: newTotal,
+          paid: newPaid,
+          due: newDue,
+          authorizedEmails: authEmails,
+          createdAt: ts,
+          updatedAt: ts,
+        });
+
+        batch.set(doc(db, 'stores', store.id, 'publicVouchers', newSaleId), {
+          ownerUid: store.ownerUid,
+          invoiceNo: oldSale.invoiceNo,
+          date: nextDate,
+          voucherType: newDue > 0 ? 'credit' : oldSale.voucherType,
+          customerId: activeCustomer.id,
+          customerName: activeCustomer.name,
+          paymentMethod: newDue > 0 ? 'due' : oldSale.paymentMethod || 'cash',
+          items: cleanItems.map((i) => ({
+            name: i.name,
+            unit: i.unit,
+            qty: i.qty,
+            price: i.price,
+            itemDiscount: i.itemDiscount,
+            total: i.total,
+          })),
+          subtotal: newSubtotal,
+          discount: newDiscount,
+          total: newTotal,
+          paid: newPaid,
+          due: newDue,
+          portalPublic: Boolean(store.publicPortalEnabled),
+          authorizedEmails: authEmails,
+          createdAt: ts,
+          updatedAt: ts,
+        });
+
+        batch.delete(doc(db, 'stores', store.id, 'sales', oldSale.id));
+        batch.delete(doc(db, 'stores', store.id, 'publicVouchers', oldSale.id));
+
+        const nextPurchased = Math.max(0, Number((activeCustomer.totalPurchased - oldSale.total + newTotal).toFixed(2)));
+        const nextPaid = Math.max(0, Number((activeCustomer.totalPaid - oldSale.paid + newPaid).toFixed(2)));
+        const nextDue = Math.max(0, Number((activeCustomer.due - oldSale.due + newDue).toFixed(2)));
+
+        batch.update(doc(db, 'stores', store.id, 'customers', activeCustomer.id), {
+          totalPurchased: nextPurchased,
+          totalPaid: nextPaid,
+          due: nextDue,
+          updatedAt: ts,
+        });
+        batch.update(doc(db, 'stores', store.id, 'publicCustomers', activeCustomer.id), {
+          totalPurchased: nextPurchased,
+          totalPaid: nextPaid,
+          due: nextDue,
+          updatedAt: ts,
+        });
+
+        await batch.commit();
+        setSelectedSaleId(newSaleId);
+        setEditingTx(null);
+        onToast(lang === 'bn' ? 'ভাউচার / লেনদেন আপডেট হয়েছে' : 'Transaction updated');
+      } else {
+        const oldPay = editingTx.payment;
+        const newAmt = Math.max(0.01, parseFloat(editPayAmount) || 0);
+        const newPayId = generateDocId('cp');
+        const nextDate = editTxDate || oldPay.date;
+
+        batch.set(doc(db, 'stores', store.id, 'customerPayments', newPayId), {
+          ownerUid: store.ownerUid,
+          customerId: activeCustomer.id,
+          customerName: activeCustomer.name,
+          date: nextDate,
+          amount: newAmt,
+          paymentType: oldPay.paymentType || 'partial',
+          method: editPayMethod || 'Cash',
+          note: editPayNote.trim(),
+          authorizedEmails: authEmails,
+          createdAt: ts,
+          updatedAt: ts,
+        });
+        batch.delete(doc(db, 'stores', store.id, 'customerPayments', oldPay.id));
+
+        const nextPaid = Math.max(0, Number((activeCustomer.totalPaid - oldPay.amount + newAmt).toFixed(2)));
+        const nextDue = Math.max(0, Number((activeCustomer.due + oldPay.amount - newAmt).toFixed(2)));
+
+        batch.update(doc(db, 'stores', store.id, 'customers', activeCustomer.id), {
+          totalPaid: nextPaid,
+          due: nextDue,
+          updatedAt: ts,
+        });
+        batch.update(doc(db, 'stores', store.id, 'publicCustomers', activeCustomer.id), {
+          totalPaid: nextPaid,
+          due: nextDue,
+          updatedAt: ts,
+        });
+
+        await batch.commit();
+        setEditingTx(null);
+        onToast(lang === 'bn' ? 'জমা / পেলাম লেনদেন আপডেট হয়েছে' : 'Payment updated');
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `stores/${store.id}/customers/${activeCustomer.id}`);
+    } finally {
+      setSavingTxEdit(false);
+    }
+  };
+
+  const handleDeleteTransaction = async () => {
+    if (!activeCustomer || !editingTx || savingTxEdit) return;
+    setSavingTxEdit(true);
+    const ts = serverTimestamp();
+    const batch = writeBatch(db);
+
+    try {
+      if (editingTx.kind === 'sale') {
+        const oldSale = editingTx.sale;
+        batch.delete(doc(db, 'stores', store.id, 'sales', oldSale.id));
+        batch.delete(doc(db, 'stores', store.id, 'publicVouchers', oldSale.id));
+
+        const nextPurchased = Math.max(0, Number((activeCustomer.totalPurchased - oldSale.total).toFixed(2)));
+        const nextPaid = Math.max(0, Number((activeCustomer.totalPaid - oldSale.paid).toFixed(2)));
+        const nextDue = Math.max(0, Number((activeCustomer.due - oldSale.due).toFixed(2)));
+
+        batch.update(doc(db, 'stores', store.id, 'customers', activeCustomer.id), {
+          totalPurchased: nextPurchased,
+          totalPaid: nextPaid,
+          due: nextDue,
+          updatedAt: ts,
+        });
+        batch.update(doc(db, 'stores', store.id, 'publicCustomers', activeCustomer.id), {
+          totalPurchased: nextPurchased,
+          totalPaid: nextPaid,
+          due: nextDue,
+          updatedAt: ts,
+        });
+      } else {
+        const oldPay = editingTx.payment;
+        batch.delete(doc(db, 'stores', store.id, 'customerPayments', oldPay.id));
+
+        const nextPaid = Math.max(0, Number((activeCustomer.totalPaid - oldPay.amount).toFixed(2)));
+        const nextDue = Math.max(0, Number((activeCustomer.due + oldPay.amount).toFixed(2)));
+
+        batch.update(doc(db, 'stores', store.id, 'customers', activeCustomer.id), {
+          totalPaid: nextPaid,
+          due: nextDue,
+          updatedAt: ts,
+        });
+        batch.update(doc(db, 'stores', store.id, 'publicCustomers', activeCustomer.id), {
+          totalPaid: nextPaid,
+          due: nextDue,
+          updatedAt: ts,
+        });
+      }
+
+      await batch.commit();
+      setEditingTx(null);
+      onToast(lang === 'bn' ? 'লেনদেনটি মুছে ফেলা হয়েছে' : 'Transaction deleted');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `stores/${store.id}/customers/${activeCustomer.id}`);
+    } finally {
+      setSavingTxEdit(false);
+    }
+  };
+
+  // Close Account Cycle & Move Previous Transactions to Archive
+  const openCloseAccountModal = () => {
+    if (!activeCustomer) return;
+    setCloseMode(activeCustomer.due > 0 ? 'full' : 'full');
+    setClosePayInput(String(Math.max(0, activeCustomer.due)));
+    setCloseDateInput(today);
+    setCloseNoteInput('');
+    setShowCloseCycleModal(true);
+  };
+
+  const handleConfirmCloseAccountCycle = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeCustomer || closingCycle) return;
+    setClosingCycle(true);
+
+    const ts = serverTimestamp();
+    const batch = writeBatch(db);
+    const authEmails = store.authorizedEmails?.length ? store.authorizedEmails : [store.ownerEmail];
+
+    const payNow =
+      closeMode === 'full'
+        ? Math.max(0, activeCustomer.due)
+        : Math.max(0, Math.min(activeCustomer.due, parseFloat(closePayInput) || 0));
+    const carriedDue = Math.max(0, Number((activeCustomer.due - payNow).toFixed(2)));
+    const closeDate = closeDateInput || today;
+    const nowMs = Date.now();
+    const closedAtMs = nowMs + 10;
+
+    if (payNow > 0) {
+      const cpId = `cp_${nowMs}_${Math.random().toString(36).slice(2, 7)}`;
+      batch.set(doc(db, 'stores', store.id, 'customerPayments', cpId), {
+        ownerUid: store.ownerUid,
+        customerId: activeCustomer.id,
+        customerName: activeCustomer.name,
+        date: closeDate,
+        amount: payNow,
+        paymentType: carriedDue === 0 ? 'lump' : 'partial',
+        method: 'Cash',
+        note: closeNoteInput.trim() || (lang === 'bn' ? 'হিসাব ক্লোজ ও চূড়ান্ত পরিশোধ' : 'Account closing settlement'),
+        authorizedEmails: authEmails,
+        createdAt: ts,
+        updatedAt: ts,
+      });
+
+      const nextPaid = Number((activeCustomer.totalPaid + payNow).toFixed(2));
+      batch.update(doc(db, 'stores', store.id, 'customers', activeCustomer.id), {
+        totalPaid: nextPaid,
+        due: carriedDue,
+        updatedAt: ts,
+      });
+      batch.update(doc(db, 'stores', store.id, 'publicCustomers', activeCustomer.id), {
+        totalPaid: nextPaid,
+        due: carriedDue,
+        updatedAt: ts,
+      });
+    }
+
+    const archId = `arch_${nowMs}_${Math.random().toString(36).slice(2, 6)}`;
+    const archivePayload: CustomerArchiveCycle = {
+      id: archId,
+      customerId: activeCustomer.id,
+      closedAtMs,
+      closedDate: closeDate,
+      closeType: carriedDue === 0 ? 'full' : 'partial',
+      prevDilam: activeLedgerData.totalDilam,
+      prevPelam: Number((activeLedgerData.totalPelam + payNow).toFixed(2)),
+      settlementPaid: payNow,
+      carriedDue,
+      txCount: activeLedgerData.rows.length + (payNow > 0 ? 1 : 0),
+      note: closeNoteInput.trim(),
+    };
+
+    batch.set(doc(db, 'stores', store.id, 'notes', archId), {
+      ownerUid: store.ownerUid,
+      title: `${ARCHIVE_NOTE_PREFIX}${activeCustomer.id}`,
+      content: serializeArchiveNoteContent(archivePayload),
+      date: closeDate,
+      done: true,
+      authorizedEmails: authEmails,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+
+    try {
+      await batch.commit();
+      saveLocalCustomerArchive(store.id, archivePayload);
+      setArchiveRefreshVer((v) => v + 1);
+      setShowCloseCycleModal(false);
+      setLastReceipt(null);
+      onToast(
+        carriedDue === 0
+          ? lang === 'bn'
+            ? 'হিসাব পূর্ণ পরিশোধ করে আর্কাইভে সংরক্ষণ করা হয়েছে!'
+            : 'Account settled & archived!'
+          : lang === 'bn'
+          ? `আগের লেনদেন আর্কাইভ হয়েছে (${formatMoney(carriedDue)} জের নিয়ে নতুন হিসাব শুরু)`
+          : `Archived & new cycle started with ${formatMoney(carriedDue)} carried due`
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `stores/${store.id}/notes/${archId}`);
+    } finally {
+      setClosingCycle(false);
+    }
+  };
 
   // Inline Voucher Helpers for Always-Visible Voucher Card inside Customer Account View
   const activeInlineSale = useMemo(() => {
@@ -616,8 +1155,12 @@ export const CustomersView: React.FC<Props> = ({
   );
 
   const handleDownloadInlineVoucherPng = async () => {
-    if (!inlineVoucher) return;
-    const blob = await renderVoucherCanvasBlob(inlineVoucher, store, lang);
+    if (!inlineVoucher || !activeCustomer) return;
+    const blob = await renderVoucherCanvasBlob(
+      { ...inlineVoucher, totalLedgerDue: activeCustomer.due },
+      store,
+      lang
+    );
     if (!blob) return;
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -630,25 +1173,12 @@ export const CustomersView: React.FC<Props> = ({
 
   const handleShareInlineVoucherWA = async () => {
     if (!inlineVoucher || !activeCustomer) return;
-    const storeTitle = lang === 'bn' ? store.name : store.nameEn || store.name;
-    const text = [
-      `*${storeTitle}*`,
-      `${lang === 'bn' ? 'বাকি হিসাব ভাউচার' : 'Credit Voucher'}`,
-      `${lang === 'bn' ? 'ভাউচার নং' : 'Invoice'}: ${inlineVoucher.invoiceNo} | ${lang === 'bn' ? 'তারিখ' : 'Date'}: ${inlineVoucher.date}`,
-      `${lang === 'bn' ? 'কাস্টমার' : 'Customer'}: ${activeCustomer.name} (${activeCustomer.phone})`,
-      `----------------`,
-      ...inlineVoucher.items.map((i) => `${i.name} (${i.qty} ${i.unit}) = ${formatMoney(i.total)}`),
-      `----------------`,
-      `*${lang === 'bn' ? 'সর্বমোট বিল' : 'Total'}: ${formatMoney(inlineVoucher.total)}*`,
-      `${lang === 'bn' ? 'জমা' : 'Paid'}: ${formatMoney(inlineVoucher.paid)}`,
-      `*${lang === 'bn' ? 'মোট বাকি (পাবো)' : 'Total Due'}: ${formatMoney(activeCustomer.due)}*`,
-    ].join('\n');
-
-    const waPhone = formatPhoneForWA(activeCustomer.phone);
-    const waHref = waPhone
-      ? `https://wa.me/${waPhone}?text=${encodeURIComponent(text)}`
-      : `https://wa.me/?text=${encodeURIComponent(text)}`;
-    window.open(waHref, '_blank', 'noopener,noreferrer');
+    await shareVoucherImageOnWhatsApp(
+      { ...inlineVoucher, totalLedgerDue: activeCustomer.due },
+      store,
+      lang,
+      onToast
+    );
   };
 
   const storeTitle = lang === 'bn' ? store.name : store.nameEn || store.name;
@@ -725,6 +1255,26 @@ export const CustomersView: React.FC<Props> = ({
             </button>
             <button
               type="button"
+              onClick={openCloseAccountModal}
+              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-300 hover:bg-amber-100 text-amber-900 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Archive className="w-3.5 h-3.5" />
+              <span>{lang === 'bn' ? 'হিসাব ক্লোজ ও আর্কাইভ' : 'Close & Archive'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowArchiveModal(true)}
+              className="min-h-[36px] px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>
+                {lang === 'bn'
+                  ? `আর্কাইভ খাতা (${customerArchives.length})`
+                  : `Archive (${customerArchives.length})`}
+              </span>
+            </button>
+            <button
+              type="button"
               onClick={() =>
                 exportCustomerExcel(
                   activeCustomer,
@@ -740,6 +1290,42 @@ export const CustomersView: React.FC<Props> = ({
               <Download className="w-3.5 h-3.5" />
               <span>{lang === 'bn' ? 'ডাউনলোড' : 'Download'}</span>
             </button>
+          </div>
+        </div>
+
+        {/* Customer Lifetime Summary Card */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <div className="bg-white border border-rose-200 rounded-2xl p-3 shadow-xs">
+            <div className="text-[11px] font-semibold text-slate-500">
+              {lang === 'bn' ? 'মোট বাকি ক্রয় (দিলাম)' : 'Total Purchased'}
+            </div>
+            <div className="mt-1 text-base font-extrabold text-rose-700 tabular-nums">
+              {formatMoney(activeCustomer.totalPurchased)}
+            </div>
+          </div>
+          <div className="bg-white border border-emerald-200 rounded-2xl p-3 shadow-xs">
+            <div className="text-[11px] font-semibold text-slate-500">
+              {lang === 'bn' ? 'মোট জমা (পেলাম)' : 'Total Paid'}
+            </div>
+            <div className="mt-1 text-base font-extrabold text-emerald-700 tabular-nums">
+              {formatMoney(activeCustomer.totalPaid)}
+            </div>
+          </div>
+          <div className="bg-white border border-red-200 rounded-2xl p-3 shadow-xs">
+            <div className="text-[11px] font-semibold text-slate-500">
+              {lang === 'bn' ? 'বর্তমান বাকি (পাবো)' : 'Current Due'}
+            </div>
+            <div className={`mt-1 text-base font-extrabold tabular-nums ${activeCustomer.due > 0 ? 'text-red-700' : 'text-emerald-700'}`}>
+              {formatMoney(activeCustomer.due)}
+            </div>
+          </div>
+          <div className="bg-white border border-slate-200 rounded-2xl p-3 shadow-xs">
+            <div className="text-[11px] font-semibold text-slate-500">
+              {lang === 'bn' ? 'চলতি খাতার লেনদেন' : 'Active Cycle Entries'}
+            </div>
+            <div className="mt-1 text-base font-extrabold text-slate-800 tabular-nums">
+              {activeLedgerData.rows.length} {lang === 'bn' ? 'টি' : ''}
+            </div>
           </div>
         </div>
 
@@ -790,19 +1376,52 @@ export const CustomersView: React.FC<Props> = ({
                 </div>
               </div>
 
-              {/* বিবরণ */}
+              {/* বিবরণ (With Autocomplete from Stock + Purchases) */}
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-                <div className={parseFloat(pelamInput) > 0 ? 'sm:col-span-8' : 'sm:col-span-12'}>
+                <div className={`relative ${parseFloat(pelamInput) > 0 ? 'sm:col-span-8' : 'sm:col-span-12'}`}>
                   <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                     {lang === 'bn' ? 'বিবরণ (পণ্য বা লেনদেনের নোট)' : 'Description / Items'}
                   </label>
                   <input
                     type="text"
                     value={entryNote}
-                    onChange={(e) => setEntryNote(e.target.value)}
+                    onFocus={() => setNoteFocused(true)}
+                    onBlur={() => setTimeout(() => setNoteFocused(false), 180)}
+                    onChange={(e) => {
+                      setEntryNote(e.target.value);
+                      setNoteFocused(true);
+                    }}
                     placeholder={lang === 'bn' ? 'যেমন: চাল, তেল, অথবা বাকি পরিশোধ...' : 'e.g. Rice, oil, or payment note...'}
                     className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm"
                   />
+                  {noteFocused && noteSuggestions.length > 0 && (
+                    <div className="absolute left-0 right-0 top-full mt-1 z-30 bg-white border border-slate-200 rounded-xl shadow-lg max-h-52 overflow-y-auto divide-y divide-slate-100">
+                      {noteSuggestions.map((item) => (
+                        <button
+                          key={item.key}
+                          type="button"
+                          onMouseDown={(ev) => ev.preventDefault()}
+                          onClick={() => {
+                            setEntryNote(item.name);
+                            if (!dilamInput && item.price && item.price > 0) {
+                              setDilamInput(String(item.price));
+                            }
+                            setNoteFocused(false);
+                          }}
+                          className="w-full px-3 py-2 text-left hover:bg-emerald-50 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <span className="font-semibold text-slate-900 truncate">{item.name}</span>
+                          <span className="text-[11px] text-slate-500 shrink-0 tabular-nums">
+                            {item.source === 'stock' && item.price
+                              ? `${formatMoney(item.price)}/${item.unit || 'pcs'}`
+                              : lang === 'bn'
+                              ? 'ক্রয় তালিকা'
+                              : 'Purchased'}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 {parseFloat(pelamInput) > 0 && (
                   <div className="sm:col-span-4">
@@ -992,37 +1611,56 @@ export const CustomersView: React.FC<Props> = ({
                         </td>
                       </tr>
                     ) : (
-                      activeLedgerData.rows.map((row) => (
-                        <tr
-                          key={row.id}
-                          onClick={() => {
-                            if (row.saleObj) setSelectedSaleId(row.saleObj.id);
-                          }}
-                          className={`${row.saleObj ? 'cursor-pointer hover:bg-slate-50' : ''} transition-colors`}
-                        >
-                          <td className="py-3 px-3 align-top">
-                            <div className="font-bold text-slate-900">{formatDisplayDate(row.date)}</div>
-                            <div className="text-[11px] text-slate-600 mt-0.5 break-words">{row.description}</div>
-                            <span
-                              className={`inline-block mt-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold tabular-nums ${
-                                row.runningBalance > 0
-                                  ? 'bg-slate-100 text-rose-700'
-                                  : 'bg-emerald-50 text-emerald-700'
-                              }`}
-                            >
-                              {row.runningBalance >= 0
-                                ? `${lang === 'bn' ? 'পাবো' : 'Due'} ${formatMoney(row.runningBalance)}`
-                                : `${lang === 'bn' ? 'জমা' : 'Adv'} ${formatMoney(Math.abs(row.runningBalance))}`}
-                            </span>
-                          </td>
-                          <td className="py-3 px-3 text-right align-middle bg-rose-50/40 font-bold text-rose-700 tabular-nums whitespace-nowrap">
-                            {row.dilam > 0 ? formatMoney(row.dilam) : ''}
-                          </td>
-                          <td className="py-3 px-3 text-right align-middle font-bold text-emerald-600 tabular-nums whitespace-nowrap">
-                            {row.pelam > 0 ? formatMoney(row.pelam) : ''}
-                          </td>
-                        </tr>
-                      ))
+                      activeLedgerData.rows.map((row) => {
+                        const editable = row.kind !== 'opening';
+                        return (
+                          <tr
+                            key={row.id}
+                            onClick={() => {
+                              if (editable) openEditTransactionModal(row);
+                            }}
+                            className={`${
+                              row.kind === 'opening'
+                                ? 'bg-amber-50/50'
+                                : 'cursor-pointer hover:bg-slate-50 active:bg-slate-100'
+                            } transition-colors`}
+                          >
+                            <td className="py-3 px-3 align-top">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-bold text-slate-900">{formatDisplayDate(row.date)}</span>
+                                {editable ? (
+                                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold">
+                                    <Edit2 className="w-2.5 h-2.5" />
+                                    <span>{lang === 'bn' ? 'এডিট' : 'Edit'}</span>
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">
+                                    {lang === 'bn' ? 'পূর্বের জের' : 'Opening'}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-600 mt-0.5 break-words">{row.description}</div>
+                              <span
+                                className={`inline-block mt-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold tabular-nums ${
+                                  row.runningBalance > 0
+                                    ? 'bg-slate-100 text-rose-700'
+                                    : 'bg-emerald-50 text-emerald-700'
+                                }`}
+                              >
+                                {row.runningBalance >= 0
+                                  ? `${lang === 'bn' ? 'পাবো' : 'Due'} ${formatMoney(row.runningBalance)}`
+                                  : `${lang === 'bn' ? 'জমা' : 'Adv'} ${formatMoney(Math.abs(row.runningBalance))}`}
+                              </span>
+                            </td>
+                            <td className="py-3 px-3 text-right align-middle bg-rose-50/40 font-bold text-rose-700 tabular-nums whitespace-nowrap">
+                              {row.dilam > 0 ? formatMoney(row.dilam) : ''}
+                            </td>
+                            <td className="py-3 px-3 text-right align-middle font-bold text-emerald-600 tabular-nums whitespace-nowrap">
+                              {row.pelam > 0 ? formatMoney(row.pelam) : ''}
+                            </td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                   <tfoot>
@@ -1067,8 +1705,11 @@ export const CustomersView: React.FC<Props> = ({
               </div>
 
               <div className="p-3.5 sm:p-4 space-y-3">
-                {/* Printable Credit Voucher Area */}
-                <div id="voucher-print-area" className="bg-white border border-slate-200 rounded-xl overflow-hidden text-xs text-slate-900">
+                {/* Printable Credit Voucher Area (80mm Thermal POS proportion matching PNG & Print 1:1) */}
+                <div
+                  id="voucher-print-area"
+                  className="w-full max-w-[340px] mx-auto bg-white border border-slate-300 rounded-xl overflow-hidden text-[11px] text-slate-900 shadow-xs"
+                >
                   <div className="h-2 w-full bg-red-600" />
                   <div className="p-4 space-y-3">
                     <StoreMemoHeader
@@ -1299,6 +1940,657 @@ export const CustomersView: React.FC<Props> = ({
             }}
             onClose={() => setPhotoModalMode(null)}
           />
+        )}
+
+        {/* Edit / Delete Ledger Transaction Modal */}
+        {editingTx && (() => {
+          const previewSaleTotal =
+            editingTx.kind === 'sale'
+              ? Number(
+                  editSaleItems
+                    .reduce((sum, item) => {
+                      const gross = (Number(item.qty) || 0) * (Number(item.price) || 0);
+                      const disc = Math.max(0, Math.min(gross, Number(item.itemDiscount) || 0));
+                      return sum + Math.max(0, gross - disc);
+                    }, 0)
+                    .toFixed(2)
+                )
+              : 0;
+          const previewSalePaid =
+            editingTx.kind === 'sale'
+              ? Math.max(0, Math.min(previewSaleTotal, parseFloat(editSalePaid) || 0))
+              : 0;
+          const previewSaleDue = Math.max(0, Number((previewSaleTotal - previewSalePaid).toFixed(2)));
+
+          return (
+            <div
+              className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+              onClick={() => {
+                if (!savingTxEdit) setEditingTx(null);
+              }}
+            >
+              <div
+                className="w-full sm:max-w-lg max-h-[92vh] bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 overflow-hidden flex flex-col"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between shrink-0">
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900">
+                      {editingTx.kind === 'sale'
+                        ? lang === 'bn'
+                          ? `লেনদেন / ভাউচার এডিট (${editingTx.sale.invoiceNo})`
+                          : `Edit Sale (${editingTx.sale.invoiceNo})`
+                        : lang === 'bn'
+                        ? 'জমা (পেলাম) লেনদেন এডিট'
+                        : 'Edit Payment Entry'}
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      {lang === 'bn'
+                        ? 'তারিখ, পণ্যের পরিমাণ/দর বা টাকার অঙ্ক পরিবর্তন অথবা মুছুন'
+                        : 'Modify date, items, amount or delete this transaction'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEditingTx(null)}
+                    className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-600"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <form onSubmit={handleSaveEditedTransaction} className="p-5 space-y-4 overflow-y-auto">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      {lang === 'bn' ? 'লেনদেনের তারিখ *' : 'Transaction Date *'}
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={editTxDate}
+                      onChange={(e) => setEditTxDate(e.target.value)}
+                      className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums"
+                    />
+                  </div>
+
+                  {editingTx.kind === 'sale' ? (
+                    <>
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-slate-800">
+                            {lang === 'bn' ? 'পণ্য ও পরিমাণ তালিকা' : 'Items List'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditSaleItems((prev) => [
+                                ...prev,
+                                {
+                                  productId: 'manual',
+                                  name: '',
+                                  unit: 'pcs',
+                                  qty: 1,
+                                  price: 0,
+                                  purchasePrice: 0,
+                                  itemDiscount: 0,
+                                  total: 0,
+                                },
+                              ])
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold flex items-center gap-1"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>{lang === 'bn' ? 'পণ্য যোগ' : 'Add Item'}</span>
+                          </button>
+                        </div>
+
+                        <div className="space-y-2">
+                          {editSaleItems.map((item, idx) => (
+                            <div key={idx} className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="text"
+                                  value={item.name}
+                                  placeholder={lang === 'bn' ? 'পণ্যের নাম লিখুন' : 'Item name'}
+                                  onChange={(e) =>
+                                    setEditSaleItems((prev) =>
+                                      prev.map((row, i) => (i === idx ? { ...row, name: e.target.value } : row))
+                                    )
+                                  }
+                                  className="flex-1 min-h-[36px] px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold"
+                                />
+                                {products.length > 0 && (
+                                  <select
+                                    value=""
+                                    onChange={(e) => {
+                                      const picked = products.find((p) => p.id === e.target.value);
+                                      if (!picked) return;
+                                      setEditSaleItems((prev) =>
+                                        prev.map((row, i) =>
+                                          i === idx
+                                            ? {
+                                                ...row,
+                                                productId: picked.id,
+                                                name: picked.name,
+                                                unit: picked.unit,
+                                                price: picked.sellingPrice,
+                                                purchasePrice: picked.purchasePrice,
+                                              }
+                                            : row
+                                        )
+                                      );
+                                    }}
+                                    className="min-h-[36px] max-w-[110px] px-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                                  >
+                                    <option value="">{lang === 'bn' ? 'স্টক থেকে' : 'Pick'}</option>
+                                    {products.map((p) => (
+                                      <option key={p.id} value={p.id}>
+                                        {p.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                )}
+                                {editSaleItems.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditSaleItems((prev) => prev.filter((_, i) => i !== idx))}
+                                    className="w-8 h-8 rounded-lg hover:bg-red-50 text-red-600 flex items-center justify-center shrink-0"
+                                    title={lang === 'bn' ? 'সারি মুছুন' : 'Remove'}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+
+                              <div className="grid grid-cols-4 gap-1.5">
+                                <div>
+                                  <span className="block text-[10px] text-slate-500">{lang === 'bn' ? 'পরিমাণ' : 'Qty'}</span>
+                                  <input
+                                    type="number"
+                                    min="0.01"
+                                    step="any"
+                                    value={item.qty}
+                                    onChange={(e) =>
+                                      setEditSaleItems((prev) =>
+                                        prev.map((row, i) =>
+                                          i === idx ? { ...row, qty: Math.max(0, parseFloat(e.target.value) || 0) } : row
+                                        )
+                                      )
+                                    }
+                                    className="w-full min-h-[34px] px-2 rounded-lg border border-slate-200 bg-white text-xs tabular-nums"
+                                  />
+                                </div>
+                                <div>
+                                  <span className="block text-[10px] text-slate-500">{lang === 'bn' ? 'একক' : 'Unit'}</span>
+                                  <select
+                                    value={item.unit}
+                                    onChange={(e) =>
+                                      setEditSaleItems((prev) =>
+                                        prev.map((row, i) => (i === idx ? { ...row, unit: e.target.value } : row))
+                                      )
+                                    }
+                                    className="w-full min-h-[34px] px-1 rounded-lg border border-slate-200 bg-white text-xs"
+                                  >
+                                    {UNITS.map((u) => (
+                                      <option key={u} value={u}>
+                                        {u}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <div>
+                                  <span className="block text-[10px] text-slate-500">{lang === 'bn' ? 'দর (৳)' : 'Price'}</span>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    step="any"
+                                    value={item.price}
+                                    onChange={(e) =>
+                                      setEditSaleItems((prev) =>
+                                        prev.map((row, i) =>
+                                          i === idx ? { ...row, price: Math.max(0, parseFloat(e.target.value) || 0) } : row
+                                        )
+                                      )
+                                    }
+                                    className="w-full min-h-[34px] px-2 rounded-lg border border-slate-200 bg-white text-xs tabular-nums"
+                                  />
+                                </div>
+                                <div>
+                                  <span className="block text-[10px] text-slate-500">{lang === 'bn' ? 'ছাড় (৳)' : 'Disc'}</span>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    step="any"
+                                    value={item.itemDiscount || 0}
+                                    onChange={(e) =>
+                                      setEditSaleItems((prev) =>
+                                        prev.map((row, i) =>
+                                          i === idx
+                                            ? { ...row, itemDiscount: Math.max(0, parseFloat(e.target.value) || 0) }
+                                            : row
+                                        )
+                                      )
+                                    }
+                                    className="w-full min-h-[34px] px-2 rounded-lg border border-slate-200 bg-white text-xs tabular-nums"
+                                  />
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3 pt-1">
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            {lang === 'bn' ? 'জমা / পরিশোধ (৳)' : 'Paid Amount'}
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            value={editSalePaid}
+                            onChange={(e) => setEditSalePaid(e.target.value)}
+                            className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 text-sm font-bold text-emerald-700 tabular-nums"
+                          />
+                        </div>
+                        <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs flex flex-col justify-center">
+                          <div className="flex justify-between">
+                            <span className="text-slate-500">{lang === 'bn' ? 'নতুন বিল:' : 'New Total:'}</span>
+                            <span className="font-bold text-slate-900 tabular-nums">{formatMoney(previewSaleTotal)}</span>
+                          </div>
+                          <div className="flex justify-between mt-0.5">
+                            <span className="text-slate-500">{lang === 'bn' ? 'নতুন বাকি:' : 'New Due:'}</span>
+                            <span className="font-bold text-rose-700 tabular-nums">{formatMoney(previewSaleDue)}</span>
+                          </div>
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            {lang === 'bn' ? 'জমার পরিমাণ (৳) *' : 'Amount *'}
+                          </label>
+                          <input
+                            type="number"
+                            min="0.01"
+                            step="any"
+                            required
+                            value={editPayAmount}
+                            onChange={(e) => setEditPayAmount(e.target.value)}
+                            className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 text-sm font-bold text-emerald-700 tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            {lang === 'bn' ? 'মাধ্যম' : 'Method'}
+                          </label>
+                          <select
+                            value={editPayMethod}
+                            onChange={(e) => setEditPayMethod(e.target.value)}
+                            className="w-full min-h-[40px] px-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold"
+                          >
+                            <option value="Cash">Cash</option>
+                            <option value="bKash">bKash</option>
+                            <option value="Nagad">Nagad</option>
+                          </select>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          {lang === 'bn' ? 'বিবরণ / নোট' : 'Note'}
+                        </label>
+                        <input
+                          type="text"
+                          value={editPayNote}
+                          onChange={(e) => setEditPayNote(e.target.value)}
+                          className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 text-sm"
+                        />
+                      </div>
+                    </>
+                  )}
+
+                  <div className="pt-3 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    {!confirmDeleteTx ? (
+                      <button
+                        type="button"
+                        disabled={savingTxEdit}
+                        onClick={() => setConfirmDeleteTx(true)}
+                        className="min-h-[40px] px-3.5 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold flex items-center justify-center gap-1.5"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{lang === 'bn' ? 'লেনদেন মুছুন' : 'Delete Entry'}</span>
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={savingTxEdit}
+                          onClick={handleDeleteTransaction}
+                          className="min-h-[40px] px-3 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold"
+                        >
+                          {lang === 'bn' ? 'নিশ্চিত মুছুন' : 'Confirm Delete'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingTxEdit}
+                          onClick={() => setConfirmDeleteTx(false)}
+                          className="min-h-[40px] px-3 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700"
+                        >
+                          {lang === 'bn' ? 'থাক' : 'Cancel'}
+                        </button>
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={savingTxEdit}
+                      className="min-h-[42px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white text-xs font-bold"
+                    >
+                      {savingTxEdit
+                        ? '...'
+                        : lang === 'bn'
+                        ? 'আপডেট সেভ করুন'
+                        : 'Save Changes'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Close Account Cycle & Archive Modal */}
+        {showCloseCycleModal && (() => {
+          const payNow =
+            closeMode === 'full'
+              ? Math.max(0, activeCustomer.due)
+              : Math.max(0, Math.min(activeCustomer.due, parseFloat(closePayInput) || 0));
+          const carriedPreview = Math.max(0, Number((activeCustomer.due - payNow).toFixed(2)));
+          return (
+            <div
+              className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+              onClick={() => {
+                if (!closingCycle) setShowCloseCycleModal(false);
+              }}
+            >
+              <div
+                className="w-full sm:max-w-md bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 overflow-hidden"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900">
+                      {lang === 'bn' ? 'হিসাব ক্লোজ ও আর্কাইভ' : 'Close & Archive Account'}
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      {lang === 'bn'
+                        ? 'পূর্বের সকল লেনদেন আর্কাইভ খাতায় সংরক্ষিত থাকবে এবং নতুন হিসাব শুরু হবে'
+                        : 'Past entries move to Archive and a fresh cycle begins'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowCloseCycleModal(false)}
+                    className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-600"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <form onSubmit={handleConfirmCloseAccountCycle} className="p-5 space-y-4">
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between text-xs">
+                    <span className="text-slate-600 font-semibold">
+                      {lang === 'bn' ? 'বর্তমান মোট বাকি:' : 'Current Due:'}
+                    </span>
+                    <span className="text-base font-extrabold text-rose-700 tabular-nums">
+                      {formatMoney(activeCustomer.due)}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCloseMode('full');
+                        setClosePayInput(String(Math.max(0, activeCustomer.due)));
+                      }}
+                      className={`min-h-[42px] px-2.5 rounded-xl border text-xs font-bold transition-colors ${
+                        closeMode === 'full'
+                          ? 'bg-emerald-600 border-emerald-600 text-white'
+                          : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {lang === 'bn' ? 'পূর্ণ পরিশোধ (৳0)' : 'Full Settle (৳0)'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCloseMode('partial');
+                        setClosePayInput('0');
+                      }}
+                      className={`min-h-[42px] px-2.5 rounded-xl border text-xs font-bold transition-colors ${
+                        closeMode === 'partial'
+                          ? 'bg-amber-600 border-amber-600 text-white'
+                          : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {lang === 'bn' ? 'বাকি জের রেখে ক্লোজ' : 'Carry Due Forward'}
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        {lang === 'bn' ? 'এখন জমা নিলেন (৳)' : 'Settlement Paid'}
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        max={Math.max(0, activeCustomer.due)}
+                        step="any"
+                        disabled={closeMode === 'full'}
+                        value={closePayInput}
+                        onChange={(e) => setClosePayInput(e.target.value)}
+                        className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 text-sm font-bold text-emerald-700 disabled:bg-slate-100 tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        {lang === 'bn' ? 'ক্লোজ তারিখ' : 'Close Date'}
+                      </label>
+                      <input
+                        type="date"
+                        value={closeDateInput}
+                        onChange={(e) => setCloseDateInput(e.target.value)}
+                        className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      {lang === 'bn' ? 'নোট (ঐচ্ছিক)' : 'Note (optional)'}
+                    </label>
+                    <input
+                      type="text"
+                      value={closeNoteInput}
+                      onChange={(e) => setCloseNoteInput(e.target.value)}
+                      placeholder={lang === 'bn' ? 'যেমন: মাসিক হিসাব ক্লোজ' : 'e.g. Monthly closing'}
+                      className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 text-sm"
+                    />
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between text-xs">
+                    <span className="font-semibold text-amber-900">
+                      {lang === 'bn' ? 'নতুন হিসাবে জের বাকি:' : 'New Cycle Opening Due:'}
+                    </span>
+                    <span className="text-sm font-extrabold text-rose-700 tabular-nums">
+                      {formatMoney(carriedPreview)}
+                    </span>
+                  </div>
+
+                  <div className="flex justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowCloseCycleModal(false)}
+                      className="min-h-[42px] px-4 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700"
+                    >
+                      {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={closingCycle}
+                      className="min-h-[42px] px-5 rounded-xl bg-rose-700 hover:bg-rose-800 disabled:bg-slate-400 text-white text-xs font-bold"
+                    >
+                      {closingCycle
+                        ? '...'
+                        : lang === 'bn'
+                        ? 'ক্লোজ ও আর্কাইভ করুন'
+                        : 'Confirm Close'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Archive History Modal */}
+        {showArchiveModal && (
+          <div
+            className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+            onClick={() => setShowArchiveModal(false)}
+          >
+            <div
+              className="w-full sm:max-w-lg max-h-[90vh] bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 overflow-hidden flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between shrink-0">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    {lang === 'bn' ? 'আর্কাইভ খাতা (পুরাতন হিসাব)' : 'Archived Ledger Cycles'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {activeCustomer.name} · {customerArchives.length} {lang === 'bn' ? 'টি ক্লোজ করা হিসাব' : 'archived cycles'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowArchiveModal(false)}
+                  className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-600"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-4 sm:p-5 space-y-3 overflow-y-auto">
+                {activeLedgerData.archivedBuckets.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-slate-500">
+                    {lang === 'bn'
+                      ? 'এখনো কোনো হিসাব ক্লোজ বা আর্কাইভ করা হয়নি।'
+                      : 'No archived account cycles yet.'}
+                  </div>
+                ) : (
+                  activeLedgerData.archivedBuckets.map(({ cycle, txs }) => {
+                    const isExpanded = expandedArchiveId === cycle.id;
+                    return (
+                      <div key={cycle.id} className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50/50">
+                        <div className="p-3.5 space-y-2 bg-white">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-slate-900 tabular-nums">
+                              {lang === 'bn' ? 'ক্লোজ তারিখ:' : 'Closed:'} {formatDisplayDate(cycle.closedDate)}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                cycle.closeType === 'full'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-amber-100 text-amber-800'
+                              }`}
+                            >
+                              {cycle.closeType === 'full'
+                                ? lang === 'bn'
+                                  ? 'পূর্ণ পরিশোধ'
+                                  : 'Settled'
+                                : lang === 'bn'
+                                ? 'জের বাকি রাখা'
+                                : 'Carried Forward'}
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] pt-1">
+                            <div>
+                              <span className="text-slate-500 block">{lang === 'bn' ? 'দিলাম' : 'Given'}</span>
+                              <span className="font-bold text-rose-700 tabular-nums">{formatMoney(cycle.prevDilam)}</span>
+                            </div>
+                            <div>
+                              <span className="text-slate-500 block">{lang === 'bn' ? 'পেলাম' : 'Received'}</span>
+                              <span className="font-bold text-emerald-700 tabular-nums">{formatMoney(cycle.prevPelam)}</span>
+                            </div>
+                            <div>
+                              <span className="text-slate-500 block">{lang === 'bn' ? 'ক্লোজ জমা' : 'Settled Paid'}</span>
+                              <span className="font-bold text-slate-900 tabular-nums">{formatMoney(cycle.settlementPaid)}</span>
+                            </div>
+                            <div>
+                              <span className="text-slate-500 block">{lang === 'bn' ? 'জের বাকি' : 'Carried Due'}</span>
+                              <span className="font-bold text-red-700 tabular-nums">{formatMoney(cycle.carriedDue)}</span>
+                            </div>
+                          </div>
+
+                          {cycle.note && (
+                            <div className="text-[11px] text-slate-600 italic">“{cycle.note}”</div>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => setExpandedArchiveId(isExpanded ? null : cycle.id)}
+                            className="w-full min-h-[34px] px-3 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-indigo-700"
+                          >
+                            {isExpanded
+                              ? lang === 'bn'
+                                ? 'লেনদেন লুকান'
+                                : 'Hide Transactions'
+                              : lang === 'bn'
+                              ? `আর্কাইভের লেনদেন দেখুন (${txs.length})`
+                              : `View Transactions (${txs.length})`}
+                          </button>
+                        </div>
+
+                        {isExpanded && (
+                          <div className="border-t border-slate-200 divide-y divide-slate-200 bg-slate-50 max-h-60 overflow-y-auto">
+                            {txs.length === 0 ? (
+                              <div className="p-3 text-center text-[11px] text-slate-500">
+                                {lang === 'bn' ? 'কোনো আলাদা লেনদেন পাওয়া যায়নি' : 'No transactions in bucket'}
+                              </div>
+                            ) : (
+                              txs.map((tx) => (
+                                <div key={tx.id} className="p-2.5 px-3.5 flex items-center justify-between gap-2 text-[11px]">
+                                  <div className="min-w-0">
+                                    <div className="font-bold text-slate-800">{formatDisplayDate(tx.date)}</div>
+                                    <div className="text-slate-600 break-words">{tx.description}</div>
+                                  </div>
+                                  <div className="text-right shrink-0 tabular-nums">
+                                    {tx.dilam > 0 && (
+                                      <div className="font-bold text-rose-700">+{formatMoney(tx.dilam)}</div>
+                                    )}
+                                    {tx.pelam > 0 && (
+                                      <div className="font-bold text-emerald-700">-{formatMoney(tx.pelam)}</div>
+                                    )}
+                                  </div>
+                                </div>
+                              ))
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </div>
         )}
       </div>
     );

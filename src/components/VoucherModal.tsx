@@ -1,10 +1,9 @@
 import React from 'react';
 import { Download, Printer, Share2, X } from 'lucide-react';
 import { Language, StoreConfig } from '../types';
-import { formatMoney, formatPhoneForWA } from '../i18n';
-import { renderVoucherCanvasBlob } from '../utils/exportUtils';
+import { formatMoney } from '../i18n';
+import { renderVoucherCanvasBlob, shareVoucherImageOnWhatsApp } from '../utils/exportUtils';
 import { StoreMemoHeader } from './StoreMemoHeader';
-import { formatMemoPhones, STORE_BRAND } from '../constants/storeBranding';
 
 export interface PrintableVoucher {
   invoiceNo: string;
@@ -41,7 +40,6 @@ interface Props {
 }
 
 export const VoucherModal: React.FC<Props> = ({ voucher, store, lang, onClose, onToast }) => {
-  const storeTitle = lang === 'bn' ? store.name : store.nameEn || store.name;
   const isCredit = voucher.voucherType === 'credit';
 
   const handleDownloadPng = async () => {
@@ -56,83 +54,8 @@ export const VoucherModal: React.FC<Props> = ({ voucher, store, lang, onClose, o
     onToast(lang === 'bn' ? 'ভাউচার ছবি (PNG) ডাউনলোড হয়েছে' : 'Voucher PNG downloaded');
   };
 
-  const buildWhatsappText = () => {
-    const lines = [
-      `*${storeTitle}* (${lang === 'bn' ? STORE_BRAND.proprietorBn : STORE_BRAND.proprietorEn})`,
-      `${store.address || STORE_BRAND.addressBn}`,
-      `${formatMemoPhones(store.phone, lang)}`,
-      `${isCredit ? (lang === 'bn' ? 'বাকি ভাউচার' : 'Credit Voucher') : lang === 'bn' ? 'নগদ ক্যাশ মেমো' : 'Cash Memo'}`,
-      `${lang === 'bn' ? 'ভাউচার নং' : 'Invoice'}: ${voucher.invoiceNo}`,
-      `${lang === 'bn' ? 'তারিখ' : 'Date'}: ${voucher.date}`,
-      voucher.customerSerialNo
-        ? `${lang === 'bn' ? 'ট্র্যাকিং/সিরিয়াল নং' : 'Serial No'}: ${voucher.customerSerialNo}`
-        : null,
-      `${lang === 'bn' ? 'কাস্টমার' : 'Customer'}: ${voucher.customerName}`,
-      voucher.customerPhone ? `${lang === 'bn' ? 'মোবাইল' : 'Mobile'}: ${voucher.customerPhone}` : null,
-      voucher.customerAddress ? `${lang === 'bn' ? 'ঠিকানা' : 'Address'}: ${voucher.customerAddress}` : null,
-      `----------------`,
-      ...voucher.items.map(
-        (i) =>
-          `${i.name} (${i.qty} ${i.unit} x ${i.price}${i.itemDiscount ? ` - ছাড় ${i.itemDiscount}` : ''}) = ${formatMoney(i.total)}`
-      ),
-      `----------------`,
-      `${lang === 'bn' ? 'উপ-মোট' : 'Subtotal'}: ${formatMoney(voucher.subtotal)}`,
-      voucher.discount > 0 ? `${lang === 'bn' ? 'মোট ছাড়' : 'Discount'}: -${formatMoney(voucher.discount)}` : null,
-      `*${lang === 'bn' ? 'সর্বমোট' : 'Grand Total'}: ${formatMoney(voucher.total)}*`,
-      `${lang === 'bn' ? 'জমা' : 'Paid'}: ${formatMoney(voucher.paid)}`,
-      voucher.due > 0 ? `*${lang === 'bn' ? 'বাকি' : 'Due'}: ${formatMoney(voucher.due)}*` : null,
-      '',
-      lang === 'bn' ? 'ধন্যবাদ!' : 'Thank you!',
-    ].filter(Boolean);
-    return lines.join('\n');
-  };
-
   const handleShareWhatsapp = async () => {
-    const blob = await renderVoucherCanvasBlob(voucher, store, lang);
-    const text = buildWhatsappText();
-
-    // If browser supports native Web Share with image files (most mobile browsers), share the PNG directly to WhatsApp
-    if (blob && typeof navigator !== 'undefined' && 'share' in navigator && 'canShare' in navigator) {
-      const file = new File([blob], `voucher-${voucher.invoiceNo}.png`, { type: 'image/png' });
-      try {
-        if (navigator.canShare({ files: [file] })) {
-          await navigator.share({
-            title: `${storeTitle} - ${voucher.invoiceNo}`,
-            text,
-            files: [file],
-          });
-          return;
-        }
-      } catch {
-        // Fallback to download + WhatsApp link below
-      }
-    }
-
-    // Desktop fallback: download PNG image and open WhatsApp text message
-    if (blob) {
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `voucher-${voucher.invoiceNo}.png`;
-      a.click();
-      URL.revokeObjectURL(url);
-    }
-
-    const waPhone = formatPhoneForWA(voucher.customerPhone);
-    const waHref = waPhone
-      ? `https://wa.me/${waPhone}?text=${encodeURIComponent(text)}`
-      : `https://wa.me/?text=${encodeURIComponent(text)}`;
-    const link = document.createElement('a');
-    link.href = waHref;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    link.click();
-
-    onToast(
-      lang === 'bn'
-        ? 'ভাউচার ছবি ডাউনলোড হয়েছে এবং WhatsApp খোলা হচ্ছে (ছবিটি অ্যাটাচ করুন)'
-        : 'Voucher PNG downloaded & opening WhatsApp'
-    );
+    await shareVoucherImageOnWhatsApp(voucher, store, lang, onToast);
   };
 
   return (
@@ -141,7 +64,7 @@ export const VoucherModal: React.FC<Props> = ({ voucher, store, lang, onClose, o
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-lg max-h-[92vh] bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-2xl flex flex-col overflow-hidden"
+        className="w-full sm:max-w-md max-h-[92vh] bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
@@ -167,12 +90,13 @@ export const VoucherModal: React.FC<Props> = ({ voucher, store, lang, onClose, o
         </div>
 
         <div className="p-4 sm:p-5 overflow-y-auto space-y-4">
-          <div id="voucher-print-area" className="bg-white border border-slate-200 rounded-xl overflow-hidden text-xs text-slate-900">
+          <div id="voucher-print-area" className="w-full max-w-[340px] mx-auto bg-white border border-slate-300 rounded-xl overflow-hidden text-[11px] text-slate-900 shadow-xs">
             <div className={`h-2 w-full ${isCredit ? 'bg-red-600' : 'bg-emerald-600'}`} />
-            <div className="p-5 space-y-3">
+            <div className="p-4 space-y-2.5">
               <StoreMemoHeader
                 store={store}
                 lang={lang}
+                compact
                 accentTone={isCredit ? 'red' : 'emerald'}
                 memoLabel={
                   isCredit
