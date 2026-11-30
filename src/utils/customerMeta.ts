@@ -37,10 +37,8 @@ export function saveCustomerMetaOverride(
 }
 
 function extractCustomerOrderKey(id: string): number {
-  // Matches generated IDs like cust_1732700000000_abcde
   const match = /^cust_(\d+)_/.exec(id);
   if (match) return Number(match[1]);
-  // Seeded IDs like seed_cust_1 -> small deterministic order
   const seedMatch = /(\d+)$/.exec(id);
   if (seedMatch) return Number(seedMatch[1]);
   return 0;
@@ -55,29 +53,37 @@ export function sortCustomersChronologically(customers: Customer[]): Customer[] 
   });
 }
 
-export function formatSerialCode(prefix: 'BK' | 'NG', indexOneBased: number): string {
-  return `${prefix}-${String(Math.max(1, indexOneBased)).padStart(3, '0')}`;
+function parseNumericSerial(raw?: string): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  const pure = /^(\d+)\.?$/.exec(trimmed);
+  if (pure) return parseInt(pure[1], 10);
+  const legacy = /^(?:BK|NG)-0*(\d+)$/i.exec(trimmed);
+  if (legacy) return parseInt(legacy[1], 10);
+  return null;
+}
+
+export function formatSerialCode(indexOneBased: number): string {
+  return `${Math.max(1, indexOneBased)}`;
 }
 
 export function suggestNextSerialNo(
   storeId: string,
-  customerType: 'cash' | 'credit',
+  _customerType: 'cash' | 'credit',
   customers: Customer[]
 ): string {
-  const prefix = customerType === 'credit' ? 'BK' : 'NG';
   const metaMap = getStoreCustomerMetaMap(storeId);
-  const sameType = customers.filter((c) => c.customerType === customerType);
-  let maxNum = sameType.length;
+  let maxNum = customers.length;
 
-  sameType.forEach((c) => {
+  customers.forEach((c) => {
     const custom = metaMap[c.id]?.serialNo || c.serialNo || '';
-    const m = new RegExp(`^${prefix}-(\\d+)$`, 'i').exec(custom.trim());
-    if (m) {
-      maxNum = Math.max(maxNum, parseInt(m[1], 10));
+    const parsed = parseNumericSerial(custom);
+    if (parsed !== null) {
+      maxNum = Math.max(maxNum, parsed);
     }
   });
 
-  return formatSerialCode(prefix, maxNum + 1);
+  return formatSerialCode(maxNum + 1);
 }
 
 export interface ResolvedCustomerIdentity {
@@ -104,14 +110,19 @@ export function resolveCustomerIdentity(
   const metaMap = getStoreCustomerMetaMap(storeId);
   const override = metaMap[customer.id];
 
-  let serialNo = override?.serialNo?.trim() || customer.serialNo?.trim() || '';
+  const rawOverride = override?.serialNo?.trim() || customer.serialNo?.trim() || '';
+  let serialNo = '';
+
+  if (rawOverride) {
+    // Convert legacy BK-001/NG-001 overrides cleanly to numeric serials (1, 2, 3...)
+    const legacy = /^(?:BK|NG)-0*(\d+)$/i.exec(rawOverride);
+    serialNo = legacy ? String(parseInt(legacy[1], 10)) : rawOverride.replace(/\.$/, '');
+  }
+
   if (!serialNo) {
-    const prefix = customer.customerType === 'credit' ? 'BK' : 'NG';
-    const orderedSameType = sortCustomersChronologically(
-      allCustomers.filter((c) => c.customerType === customer.customerType)
-    );
-    const idx = orderedSameType.findIndex((c) => c.id === customer.id);
-    serialNo = formatSerialCode(prefix, idx >= 0 ? idx + 1 : 1);
+    const ordered = sortCustomersChronologically(allCustomers);
+    const idx = ordered.findIndex((c) => c.id === customer.id);
+    serialNo = formatSerialCode(idx >= 0 ? idx + 1 : 1);
   }
 
   return {

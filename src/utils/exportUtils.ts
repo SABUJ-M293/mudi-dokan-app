@@ -1,5 +1,6 @@
 import { CashboxEntry, Customer, CustomerPayment, Language, Purchase, Sale, StoreConfig } from '../types';
 import { formatMoney, getTodayISO } from '../i18n';
+import { formatMemoPhones, STORE_BRAND } from '../constants/storeBranding';
 
 function csvCell(val: unknown): string {
   const s = String(val ?? '').replace(/"/g, '""');
@@ -206,7 +207,7 @@ export async function renderVoucherCanvasBlob(
   const width = 720;
   const lineHeight = 36;
   const extraCustLines = (sale.customerAddress ? 24 : 0) + (sale.customerSerialNo ? 22 : 0);
-  const headerH = 228 + extraCustLines;
+  const headerH = 290 + extraCustLines;
   const tableHeaderH = 42;
   const itemsH = sale.items.length * lineHeight + 20;
   const summaryH = 190 + (sale.discount > 0 ? 30 : 0) + (sale.due > 0 ? 30 : 0);
@@ -227,21 +228,59 @@ export async function renderVoucherCanvasBlob(
   ctx.lineWidth = 2;
   ctx.strokeRect(12, 24, width - 24, totalHeight - 36);
 
-  const storeTitle = lang === 'bn' ? store.name : store.nameEn || store.name;
-  let y = 70;
+  try {
+    const logoImg = await new Promise<HTMLImageElement | null>((resolve) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = STORE_BRAND.logoUrl;
+    });
+    if (logoImg) {
+      ctx.drawImage(logoImg, 44, 54, 72, 72);
+    }
+  } catch {
+    // Ignore logo load error
+  }
+
+  const storeTitle = lang === 'bn' ? STORE_BRAND.nameBn : STORE_BRAND.nameEn;
+  let y = 52;
+
+  ctx.fillStyle = '#475569';
+  ctx.font = '13px "Hind Siliguri", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(lang === 'bn' ? STORE_BRAND.bismillahBn : STORE_BRAND.bismillahEn, width / 2, y);
+  y += 28;
 
   ctx.fillStyle = '#0F172A';
   ctx.font = 'bold 28px "Hind Siliguri", "Plus Jakarta Sans", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(storeTitle, width / 2, y);
-  y += 28;
+  ctx.fillText(storeTitle, width / 2 + 24, y);
+  y += 24;
+
+  ctx.fillStyle = '#1E293B';
+  ctx.font = 'bold 15px "Hind Siliguri", sans-serif';
+  ctx.fillText(lang === 'bn' ? STORE_BRAND.proprietorBn : STORE_BRAND.proprietorEn, width / 2 + 24, y);
+  y += 24;
 
   ctx.fillStyle = '#475569';
-  ctx.font = '16px "Hind Siliguri", sans-serif';
-  ctx.fillText(store.address, width / 2, y);
+  ctx.font = '13px "Hind Siliguri", sans-serif';
+  const tagline = lang === 'bn' ? STORE_BRAND.taglineBn : STORE_BRAND.taglineEn;
+  const tagSplitIdx = tagline.lastIndexOf(' ', 66);
+  if (tagline.length > 68 && tagSplitIdx > 20) {
+    ctx.fillText(tagline.slice(0, tagSplitIdx), width / 2, y);
+    y += 18;
+    ctx.fillText(tagline.slice(tagSplitIdx + 1), width / 2, y);
+  } else {
+    ctx.fillText(tagline, width / 2, y);
+  }
+  y += 22;
+
+  ctx.fillStyle = '#334155';
+  ctx.font = 'bold 14px "Hind Siliguri", sans-serif';
+  ctx.fillText(store.address || STORE_BRAND.addressBn, width / 2, y);
+  y += 20;
+  ctx.fillStyle = '#0F172A';
+  ctx.fillText(formatMemoPhones(store.phone, lang), width / 2, y);
   y += 24;
-  ctx.fillText(`${lang === 'bn' ? 'মোবাইল' : 'Phone'}: ${store.phone}`, width / 2, y);
-  y += 26;
 
   // Voucher badge text
   ctx.fillStyle = sale.voucherType === 'credit' ? '#DC2626' : '#059669';
@@ -249,13 +288,13 @@ export async function renderVoucherCanvasBlob(
   const badgeText =
     sale.voucherType === 'credit'
       ? lang === 'bn'
-        ? '— বাকি ভাউচার (Credit Memo) —'
+        ? '— বাকি হিসাব ভাউচার (Credit Memo) —'
         : '— CREDIT VOUCHER —'
       : lang === 'bn'
       ? '— নগদ ক্যাশ মেমো (Cash Memo) —'
       : '— CASH MEMO —';
   ctx.fillText(badgeText, width / 2, y);
-  y += 22;
+  y += 20;
 
   ctx.setLineDash([6, 6]);
   ctx.strokeStyle = '#CBD5E1';

@@ -19,6 +19,7 @@ import { db, handleFirestoreError, OperationType } from '../firebase';
 import { ApprovalRequest, BranchSnapshot, Language, StaffMember } from '../types';
 import { formatMoney, formatPhoneForWA, generateDocId } from '../i18n';
 import { syncBranchAccessLists } from '../data/seedStore';
+import { PinConfirmModal } from './PinConfirmModal';
 
 interface Props {
   branches: BranchSnapshot[];
@@ -49,6 +50,7 @@ export const StaffAndBranchesView: React.FC<Props> = ({
   const [sRole, setSRole] = useState<'manager' | 'salesman'>('salesman');
   const [saving, setSaving] = useState(false);
   const [processingReqId, setProcessingReqId] = useState<string | null>(null);
+  const [deleteStaffTarget, setDeleteStaffTarget] = useState<StaffMember | null>(null);
 
   const twoBranches = branches.slice(0, 2);
   const activeBranch = twoBranches.find((b) => b.store.id === selectedBranchId) || twoBranches[0];
@@ -273,12 +275,14 @@ export const StaffAndBranchesView: React.FC<Props> = ({
     }
   };
 
-  const handleDeleteStaff = async (staff: StaffMember) => {
-    if (!activeBranch) return;
+  const executeDeleteStaff = async () => {
+    if (!activeBranch || !deleteStaffTarget) return;
+    const staff = deleteStaffTarget;
     try {
       await deleteDoc(doc(db, 'stores', activeBranch.store.id, 'staff', staff.id));
       const nextList = activeBranch.staff.filter((s) => s.id !== staff.id);
       await syncBranchAccessLists(activeBranch.store.id, activeBranch.store.ownerUid, ownerEmail, nextList);
+      setDeleteStaffTarget(null);
       onToast(lang === 'bn' ? 'স্টাফ তালিকা থেকে সরানো হয়েছে' : 'Staff removed');
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `stores/${activeBranch.store.id}/staff/${staff.id}`);
@@ -356,7 +360,7 @@ export const StaffAndBranchesView: React.FC<Props> = ({
               {approvedRequests.map((req) => {
                 const waNum = formatPhoneForWA(req.phone);
                 const waMsg = encodeURIComponent(
-                  `মোস্তফা মুদি স্টোর — আপনার ${req.role === 'manager' ? 'ম্যানেজার' : 'সেলসম্যান'} (শাখা ${req.branchNumber}) একাউন্ট অনুমোদিত হয়েছে। লগইন ইউজার আইডি: ${req.email} | অ্যাপ্রুভাল কোড: ${req.approvalCode}`
+                  `মা-বাবার দোয়া জেনারেল স্টোর — আপনার ${req.role === 'manager' ? 'ম্যানেজার' : 'সেলসম্যান'} (শাখা ${req.branchNumber}) একাউন্ট অনুমোদিত হয়েছে। লগইন ইউজার আইডি: ${req.email} | অ্যাপ্রুভাল কোড: ${req.approvalCode}`
                 );
                 return (
                   <div key={req.id} className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -517,7 +521,7 @@ export const StaffAndBranchesView: React.FC<Props> = ({
                         <span>{lang === 'bn' ? 'সম্পাদনা / ইমেইল' : 'Edit Email'}</span>
                       </button>
                       <button
-                        onClick={() => handleDeleteStaff(st)}
+                        onClick={() => setDeleteStaffTarget(st)}
                         className="min-h-[34px] p-2 rounded-lg hover:bg-red-50 text-red-600"
                         aria-label="Remove"
                       >
@@ -635,6 +639,22 @@ export const StaffAndBranchesView: React.FC<Props> = ({
           </div>
         </div>
       )}
+
+      <PinConfirmModal
+        open={Boolean(deleteStaffTarget)}
+        expectedPin={activeBranch?.store.ownerPin || '1234'}
+        lang={lang}
+        title={lang === 'bn' ? 'স্টাফ ডিলিট যাচাই' : 'Delete Staff Verification'}
+        description={
+          deleteStaffTarget
+            ? lang === 'bn'
+              ? `"${deleteStaffTarget.name}" (${deleteStaffTarget.email}) স্টাফকে মুছতে মালিকের পুঁজি ও লাভ পিন কোড দিন।`
+              : `Enter Owner PIN to remove "${deleteStaffTarget.name}".`
+            : undefined
+        }
+        onConfirm={executeDeleteStaff}
+        onCancel={() => setDeleteStaffTarget(null)}
+      />
     </div>
   );
 };

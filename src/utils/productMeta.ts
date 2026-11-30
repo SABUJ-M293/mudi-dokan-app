@@ -10,6 +10,7 @@ export interface ProductMetaOverride {
   company?: string;
   barcode?: string;
   imageUrl?: string;
+  defaultDiscount?: number;
 }
 
 const storageKey = (storeId: string) => `mudi_product_meta_${storeId}`;
@@ -36,6 +37,10 @@ export function saveProductMetaOverride(
       company: meta.company?.trim() || prev.company,
       barcode: meta.barcode?.trim() || prev.barcode,
       imageUrl: meta.imageUrl?.trim() || prev.imageUrl,
+      defaultDiscount:
+        meta.defaultDiscount !== undefined && Number.isFinite(meta.defaultDiscount)
+          ? Math.max(0, meta.defaultDiscount)
+          : prev.defaultDiscount,
     };
     localStorage.setItem(storageKey(storeId), JSON.stringify(curr));
   } catch {
@@ -61,6 +66,7 @@ export interface ResolvedProductDisplay {
   packBadge: string;
   accentBg: string;
   isCustomImage: boolean;
+  defaultDiscount: number;
 }
 
 export function resolveProductDisplay(
@@ -76,6 +82,12 @@ export function resolveProductDisplay(
   const defaultImage = CATEGORY_IMAGES[imageGroup];
 
   const customImg = overrideById?.imageUrl || overrideByName?.imageUrl;
+  const resolvedDiscount =
+    overrideById?.defaultDiscount !== undefined
+      ? overrideById.defaultDiscount
+      : overrideByName?.defaultDiscount !== undefined
+      ? overrideByName.defaultDiscount
+      : 0;
 
   return {
     company:
@@ -92,6 +104,7 @@ export function resolveProductDisplay(
     packBadge: catalogMatch?.packBadge || product.name.slice(0, 6),
     accentBg: catalogMatch?.accentBg || 'bg-emerald-100 text-emerald-900',
     isCustomImage: Boolean(customImg),
+    defaultDiscount: Math.max(0, Number(resolvedDiscount) || 0),
   };
 }
 
@@ -106,6 +119,7 @@ export interface BarcodeOrSearchMatch {
   unit: string;
   purchasePrice: number;
   sellingPrice: number;
+  defaultDiscount: number;
   imageUrl: string;
   stock?: number;
 }
@@ -136,6 +150,7 @@ export function findMatchByBarcode(
         unit: prod.unit,
         purchasePrice: prod.purchasePrice,
         sellingPrice: prod.sellingPrice,
+        defaultDiscount: resolved.defaultDiscount,
         imageUrl: resolved.imageUrl,
         stock: prod.stock,
       };
@@ -148,18 +163,21 @@ export function findMatchByBarcode(
     const existingInStore = storeProducts.find(
       (p) => p.id === catItem.id || p.name.trim().toLowerCase() === catItem.name.trim().toLowerCase()
     );
+    const existingResolved = existingInStore ? resolveProductDisplay(storeId, existingInStore) : null;
+    const catMeta = metaMap[catItem.id] || metaMap[catItem.name.trim().toLowerCase()];
     return {
       source: existingInStore ? 'inventory' : 'catalog',
       productId: existingInStore?.id,
       catalogItem: catItem,
       name: existingInStore?.name || catItem.name,
-      company: catItem.company,
+      company: existingResolved?.company || catItem.company,
       barcode: catItem.barcode,
       category: existingInStore?.category || catItem.category,
       unit: existingInStore?.unit || catItem.unit,
       purchasePrice: existingInStore?.purchasePrice ?? catItem.purchasePrice,
       sellingPrice: existingInStore?.sellingPrice ?? catItem.sellingPrice,
-      imageUrl: CATEGORY_IMAGES[catItem.imageGroup],
+      defaultDiscount: existingResolved?.defaultDiscount ?? (catMeta?.defaultDiscount || 0),
+      imageUrl: existingResolved?.imageUrl || CATEGORY_IMAGES[catItem.imageGroup],
       stock: existingInStore?.stock,
     };
   }

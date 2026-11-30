@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { collection, doc, getDoc, onSnapshot, query, where } from 'firebase/firestore';
-import { ArrowLeft, Calendar, Search, Store, Receipt } from 'lucide-react';
+import { ArrowLeft, Calendar, Search, Receipt } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { Language, PublicCustomer, PublicProfile, PublicVoucher } from '../types';
 import { formatMoney } from '../i18n';
@@ -108,10 +108,14 @@ export const CustomerPortalView: React.FC<Props> = ({ shopId, lang, onSetLang, o
             <ArrowLeft className="w-4 h-4" />
             <span>{lang === 'bn' ? 'ফিরে যান' : 'Back'}</span>
           </button>
+          <img
+            src="/assets/aistudio/image_0fb7add2.png"
+            alt="মা-বাবার দোয়া জেনারেল স্টোর"
+            className="w-9 h-9 rounded-xl bg-white p-0.5 object-contain border border-slate-200 shrink-0"
+          />
           <div className="min-w-0">
             <div className="text-sm font-bold text-slate-900 truncate flex items-center gap-1.5">
-              <Store className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>{profile ? (lang === 'bn' ? profile.name : profile.nameEn || profile.name) : 'Customer Portal'}</span>
+              <span>{profile ? (lang === 'bn' ? profile.name : profile.nameEn || profile.name) : 'মা-বাবার দোয়া জেনারেল স্টোর'}</span>
             </div>
             {profile?.area && <div className="text-[11px] text-slate-500 truncate">{profile.area}</div>}
           </div>

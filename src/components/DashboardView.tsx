@@ -122,9 +122,24 @@ export const DashboardView: React.FC<Props> = ({
 
   return (
     <div className="space-y-6">
-      {/* Top 5 Vibrant Bordered KPI Cards (Blue, Red, Yellow, Green, Yellow) */}
+      {/* Top 5 Vibrant Bordered KPI Cards (Baki Maroon/Red First, then Today's Sales, Today's Credit, Cash, Low Stock) */}
       <section className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
-        {/* 1. আজকের বিক্রি -> নীল কালার (Blue) */}
+        {/* 1. মোট পাওনা (বাকি) -> লাল/খয়েরী কালার (Maroon / Red) — সবার আগে */}
+        <button
+          type="button"
+          onClick={() => onNavigate('customers')}
+          className="text-left bg-gradient-to-br from-rose-900 via-red-800 to-red-900 text-white border-2 border-rose-400 hover:border-rose-300 rounded-2xl p-4 flex flex-col justify-between shadow-sm transition-colors"
+        >
+          <div className="text-xs font-extrabold text-rose-100">
+            {lang === 'bn' ? 'বাকি (মোট পাওনা)' : 'Total Due (Baki)'}
+          </div>
+          <div className="mt-2 text-2xl font-extrabold tabular-nums text-white">{formatMoney(totalCustomerDue)}</div>
+          <div className="mt-1 text-[11px] font-semibold text-rose-100 tabular-nums">
+            {customers.filter((c) => c.due > 0).length} {lang === 'bn' ? 'জন কাস্টমার · বিস্তারিত →' : 'customers · View →'}
+          </div>
+        </button>
+
+        {/* 2. আজকের বিক্রি -> নীল কালার (Blue) */}
         <button
           type="button"
           onClick={() => onNavigate('pos')}
@@ -139,33 +154,18 @@ export const DashboardView: React.FC<Props> = ({
           </div>
         </button>
 
-        {/* 2. আজকের বাকি বিক্রি -> লাল কালার (Red) */}
+        {/* 3. আজকের বাকি বিক্রি -> কমলা কালার (Orange) */}
         <button
           type="button"
           onClick={() => onNavigate('customers')}
-          className="text-left bg-gradient-to-br from-red-600 to-rose-700 text-white border-2 border-red-400 hover:border-red-300 rounded-2xl p-4 flex flex-col justify-between shadow-sm transition-colors"
+          className="text-left bg-gradient-to-br from-orange-600 to-amber-700 text-white border-2 border-orange-400 hover:border-orange-300 rounded-2xl p-4 flex flex-col justify-between shadow-sm transition-colors"
         >
-          <div className="text-xs font-bold text-red-100">
+          <div className="text-xs font-bold text-orange-100">
             {lang === 'bn' ? 'আজকের বাকি বিক্রি' : "Today's Credit Sales"}
           </div>
           <div className="mt-2 text-2xl font-extrabold tabular-nums">{formatMoney(todayCreditSales)}</div>
-          <div className="mt-1 text-[11px] font-semibold text-red-100">
+          <div className="mt-1 text-[11px] font-semibold text-orange-100">
             {lang === 'bn' ? 'আজ নতুন বাকি' : 'Added today'}
-          </div>
-        </button>
-
-        {/* 3. মোট বাকি পাওনা -> ইয়েলো কালার (Yellow) */}
-        <button
-          type="button"
-          onClick={() => onNavigate('customers')}
-          className="text-left bg-gradient-to-br from-yellow-300 via-yellow-400 to-amber-300 text-yellow-950 border-2 border-yellow-500 hover:border-yellow-600 rounded-2xl p-4 flex flex-col justify-between shadow-sm transition-colors"
-        >
-          <div className="text-xs font-extrabold text-yellow-950">
-            {lang === 'bn' ? 'মোট পাওনা (বাকি)' : 'Total Due Receivable'}
-          </div>
-          <div className="mt-2 text-2xl font-extrabold tabular-nums text-yellow-950">{formatMoney(totalCustomerDue)}</div>
-          <div className="mt-1 text-[11px] font-bold text-yellow-900 tabular-nums">
-            {customers.filter((c) => c.due > 0).length} {lang === 'bn' ? 'জন কাস্টমার' : 'customers'}
           </div>
         </button>
 
@@ -184,7 +184,7 @@ export const DashboardView: React.FC<Props> = ({
           </div>
         </button>
 
-        {/* 5. কম স্টক -> ইয়েলো কালার (Yellow) */}
+        {/* 5. কম স্টক -> হলুদ কালার (Yellow) */}
         <button
           type="button"
           onClick={() => onNavigate('inventory')}

@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
 import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
-import { Camera, MapPin, Plus, ScanBarcode, Search, ShoppingBag, Tag, Trash2, UserPlus, X } from 'lucide-react';
+import { Camera, MapPin, Plus, ScanBarcode, Search, ShoppingBag, Trash2, UserCheck, UserPlus, X } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { Customer, Language, Product, Sale, SaleItem, StaffMember, StoreConfig, UserRole } from '../types';
-import { CATEGORIES, UNITS, formatMoney, generateDocId, getCategoryLabel, getTodayISO, maskPhone } from '../i18n';
+import { UNITS, formatMoney, generateDocId, getCategoryLabel, getTodayISO, maskPhone } from '../i18n';
 import { findMatchByBarcode, resolveProductDisplay } from '../utils/productMeta';
 import { resolveCustomerIdentity, saveCustomerMetaOverride, suggestNextSerialNo } from '../utils/customerMeta';
 import { ProductThumb } from './ProductThumb';
@@ -36,7 +36,6 @@ export const PosView: React.FC<Props> = ({
   onToast,
 }) => {
   const [search, setSearch] = useState('');
-  const [catFilter, setCatFilter] = useState('all');
   const [showScanner, setShowScanner] = useState(false);
   const [cart, setCart] = useState<SaleItem[]>([]);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('cash_walkin');
@@ -56,7 +55,7 @@ export const PosView: React.FC<Props> = ({
     () => loggedInStaff?.id || activeSalesStaff.find((s) => s.role === 'salesman')?.id || ''
   );
 
-  // Add Customer Modal state (with Cash vs Credit type, Serial, Address & Photo)
+  // Add Customer Modal state (Cash, Temporary Credit, Monthly/Permanent Credit)
   const [showAddCustomer, setShowAddCustomer] = useState(false);
   const [showQuickCustPhotoModal, setShowQuickCustPhotoModal] = useState(false);
   const [newCustName, setNewCustName] = useState('');
@@ -64,12 +63,12 @@ export const PosView: React.FC<Props> = ({
   const [newCustAddr, setNewCustAddr] = useState('');
   const [newCustSerial, setNewCustSerial] = useState('');
   const [newCustPhoto, setNewCustPhoto] = useState('');
-  const [newCustType, setNewCustType] = useState<'cash' | 'credit'>('credit');
+  const [newCustMode, setNewCustMode] = useState<'cash' | 'temp_credit' | 'monthly_credit'>('monthly_credit');
   const [newCustDueDate, setNewCustDueDate] = useState(getTodayISO(7));
 
-  const openQuickAddCustomer = (defaultType: 'cash' | 'credit' = 'credit') => {
-    setNewCustType(defaultType);
-    setNewCustSerial(suggestNextSerialNo(store.id, defaultType, customers));
+  const openQuickAddCustomer = (defaultMode: 'cash' | 'temp_credit' | 'monthly_credit' = 'monthly_credit') => {
+    setNewCustMode(defaultMode);
+    setNewCustSerial(suggestNextSerialNo(store.id, defaultMode === 'cash' ? 'cash' : 'credit', customers));
     setNewCustName('');
     setNewCustPhone('');
     setNewCustAddr('');
@@ -78,25 +77,24 @@ export const PosView: React.FC<Props> = ({
     setShowAddCustomer(true);
   };
 
-  // Inline "+ Add Item" inside Cart drawer/modal
+  // Inline "+ Add Item" inside Cart (Select from Stock OR Type Any Custom Item not in Stock)
   const [showCartItemAdder, setShowCartItemAdder] = useState(false);
+  const [selectedStockPickId, setSelectedStockPickId] = useState('');
   const [customItemName, setCustomItemName] = useState('');
   const [customItemUnit, setCustomItemUnit] = useState('pcs');
   const [customItemQty, setCustomItemQty] = useState('1');
   const [customItemPrice, setCustomItemPrice] = useState('');
   const [customItemDiscount, setCustomItemDiscount] = useState('0');
-  const [quickPickSearch, setQuickPickSearch] = useState('');
 
   const filteredProducts = products.filter((p) => {
     const meta = resolveProductDisplay(store.id, p);
     const q = search.trim().toLowerCase();
-    const matchSearch =
+    return (
       !q ||
       p.name.toLowerCase().includes(q) ||
       meta.company.toLowerCase().includes(q) ||
-      (meta.barcode && meta.barcode.includes(q));
-    const matchCat = catFilter === 'all' || p.category === catFilter;
-    return matchSearch && matchCat;
+      (meta.barcode && meta.barcode.includes(q))
+    );
   });
 
   const addProductToCart = (p: Product) => {
@@ -104,6 +102,9 @@ export const PosView: React.FC<Props> = ({
       onToast(lang === 'bn' ? 'স্টক শেষ!' : 'Out of stock!', 'warning');
       return;
     }
+    const meta = resolveProductDisplay(store.id, p);
+    const unitDefDiscount = Math.max(0, meta.defaultDiscount || 0);
+
     setCart((prev) => {
       const existingIdx = prev.findIndex((i) => i.productId === p.id);
       if (existingIdx >= 0) {
@@ -114,10 +115,13 @@ export const PosView: React.FC<Props> = ({
           onToast(lang === 'bn' ? 'স্টকে এর বেশি নেই' : 'Max stock reached', 'warning');
           return prev;
         }
-        const lineTotal = Math.max(0, Number((nextQty * curr.price - curr.itemDiscount).toFixed(2)));
-        copy[existingIdx] = { ...curr, qty: nextQty, total: lineTotal };
+        const gross = nextQty * curr.price;
+        const nextDisc = Math.min(gross, Number(((curr.itemDiscount || 0) + unitDefDiscount).toFixed(2)));
+        const lineTotal = Math.max(0, Number((gross - nextDisc).toFixed(2)));
+        copy[existingIdx] = { ...curr, qty: nextQty, itemDiscount: nextDisc, total: lineTotal };
         return copy;
       }
+      const safeDisc = Math.min(p.sellingPrice, unitDefDiscount);
       return [
         ...prev,
         {
@@ -127,8 +131,8 @@ export const PosView: React.FC<Props> = ({
           qty: 1,
           price: p.sellingPrice,
           purchasePrice: p.purchasePrice,
-          itemDiscount: 0,
-          total: p.sellingPrice,
+          itemDiscount: safeDisc,
+          total: Math.max(0, Number((p.sellingPrice - safeDisc).toFixed(2))),
         },
       ];
     });
@@ -141,17 +145,47 @@ export const PosView: React.FC<Props> = ({
       const storeProd = products.find((p) => p.id === matched.productId);
       if (storeProd) {
         addProductToCart(storeProd);
-        onToast(`${storeProd.name} (${matched.company}) — ঝুড়িতে যোগ হয়েছে`);
+        const discText = matched.defaultDiscount > 0 ? ` · ছাড়: ${formatMoney(matched.defaultDiscount)}` : '';
+        onToast(`${storeProd.name} (${formatMoney(storeProd.sellingPrice)}${discText}) — ঝুড়িতে যোগ হয়েছে`);
         return;
       }
+    }
+    if (matched) {
+      // Matched in catalog / metadata even if not in inventory stock -> populate Add Item form with price & discount
+      setSelectedStockPickId('');
+      setCustomItemName(matched.name);
+      setCustomItemUnit(matched.unit || 'pcs');
+      setCustomItemQty('1');
+      setCustomItemPrice(String(matched.sellingPrice));
+      setCustomItemDiscount(String(matched.defaultDiscount || 0));
+      setShowCartItemAdder(true);
+      onToast(
+        lang === 'bn'
+          ? `স্ক্যান সফল: ${matched.name} — দাম ও ছাড় বসানো হয়েছে`
+          : `Scanned: ${matched.name}`
+      );
+      return;
     }
     setSearch(code);
     onToast(
       lang === 'bn'
-        ? `বারকোড (${code}) স্টকে পাওয়া যায়নি। স্টক বা ক্রয় থেকে যোগ করুন।`
+        ? `বারকোড (${code}) স্টকে পাওয়া যায়নি। "+ পণ্য যোগ" থেকে হাতে লিখে বিক্রি করতে পারেন।`
         : `Barcode (${code}) not found in stock.`,
       'warning'
     );
+  };
+
+  const handleSelectStockOption = (prodId: string) => {
+    setSelectedStockPickId(prodId);
+    if (!prodId) return;
+    const found = products.find((p) => p.id === prodId);
+    if (!found) return;
+    const meta = resolveProductDisplay(store.id, found);
+    setCustomItemName(found.name);
+    setCustomItemUnit(found.unit || 'pcs');
+    setCustomItemQty('1');
+    setCustomItemPrice(String(found.sellingPrice));
+    setCustomItemDiscount(String(meta.defaultDiscount || 0));
   };
 
   const addCustomItemToCart = (e: React.FormEvent) => {
@@ -161,20 +195,29 @@ export const PosView: React.FC<Props> = ({
     const disc = Math.max(0, parseFloat(customItemDiscount) || 0);
     if (!customItemName.trim() || price < 0) return;
 
-    const lineTotal = Math.max(0, Number((qty * price - disc).toFixed(2)));
+    const pickedProd = selectedStockPickId
+      ? products.find(
+          (p) => p.id === selectedStockPickId && p.name.trim().toLowerCase() === customItemName.trim().toLowerCase()
+        )
+      : undefined;
+
+    const gross = qty * price;
+    const safeDisc = Math.min(gross, disc);
+    const lineTotal = Math.max(0, Number((gross - safeDisc).toFixed(2)));
     setCart((prev) => [
       ...prev,
       {
-        productId: generateDocId('custom'),
+        productId: pickedProd ? pickedProd.id : generateDocId('custom'),
         name: customItemName.trim(),
         unit: customItemUnit,
         qty,
         price,
-        purchasePrice: price * 0.85,
-        itemDiscount: disc,
+        purchasePrice: pickedProd ? pickedProd.purchasePrice : price * 0.85,
+        itemDiscount: safeDisc,
         total: lineTotal,
       },
     ]);
+    setSelectedStockPickId('');
     setCustomItemName('');
     setCustomItemPrice('');
     setCustomItemQty('1');
@@ -220,7 +263,8 @@ export const PosView: React.FC<Props> = ({
     e.preventDefault();
     if (!newCustName.trim()) return;
     const custId = generateDocId('cust');
-    const isTemp = newCustType === 'cash';
+    const resolvedType: 'cash' | 'credit' = newCustMode === 'cash' ? 'cash' : 'credit';
+    const isTemp = newCustMode === 'cash' || newCustMode === 'temp_credit';
     const ts = serverTimestamp();
 
     const authEmails = store.authorizedEmails?.length ? store.authorizedEmails : [store.ownerEmail];
@@ -230,9 +274,9 @@ export const PosView: React.FC<Props> = ({
       name: newCustName.trim(),
       phone: newCustPhone.trim() || '01700000000',
       address: newCustAddr.trim(),
-      customerType: newCustType,
+      customerType: resolvedType,
       isTemporary: isTemp,
-      dueDate: newCustType === 'credit' ? newCustDueDate : '',
+      dueDate: resolvedType === 'credit' ? newCustDueDate : '',
       totalPurchased: 0,
       totalPaid: 0,
       due: 0,
@@ -244,8 +288,8 @@ export const PosView: React.FC<Props> = ({
       ownerUid: store.ownerUid,
       name: newCustName.trim(),
       maskedPhone: maskPhone(newCustPhone.trim()),
-      customerType: newCustType,
-      dueDate: newCustType === 'credit' ? newCustDueDate : '',
+      customerType: resolvedType,
+      dueDate: resolvedType === 'credit' ? newCustDueDate : '',
       totalPurchased: 0,
       totalPaid: 0,
       due: 0,
@@ -258,11 +302,11 @@ export const PosView: React.FC<Props> = ({
     try {
       await batch.commit();
       saveCustomerMetaOverride(store.id, custId, {
-        serialNo: newCustSerial.trim() || suggestNextSerialNo(store.id, newCustType, customers),
+        serialNo: newCustSerial.trim() || suggestNextSerialNo(store.id, resolvedType, customers),
         photoUrl: newCustPhoto || undefined,
       });
       setSelectedCustomerId(custId);
-      if (newCustType === 'credit') {
+      if (resolvedType === 'credit') {
         setPaymentMethod('due');
         setPaidInput('0');
       } else {
@@ -276,13 +320,17 @@ export const PosView: React.FC<Props> = ({
       setNewCustSerial('');
       setNewCustPhoto('');
       onToast(
-        newCustType === 'cash'
+        resolvedType === 'cash'
           ? lang === 'bn'
             ? 'নগদ কাস্টমার যুক্ত হয়েছে'
             : 'Cash customer added'
+          : newCustMode === 'temp_credit'
+          ? lang === 'bn'
+            ? 'সাময়িক বাকি কাস্টমার যুক্ত হয়েছে'
+            : 'Temporary credit customer saved'
           : lang === 'bn'
-          ? 'বাকি কাস্টমার ট্র্যাকিং নং ও ছবিসহ স্থায়ী খাতায় যুক্ত হয়েছে'
-          : 'Credit customer saved with tracking serial'
+          ? 'মাসিক/স্থায়ী বাকি কাস্টমার ট্র্যাকিং নং ও ছবিসহ যুক্ত হয়েছে'
+          : 'Monthly/Permanent credit customer saved'
       );
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `stores/${store.id}/customers/${custId}`);
@@ -445,7 +493,7 @@ export const PosView: React.FC<Props> = ({
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-      {/* Left: Category List + Vertical Product List (6 cols) */}
+      {/* Left: Product List Directly (No Category Box) */}
       <div className="lg:col-span-6 space-y-3.5">
         {/* Search & Barcode Scan Bar */}
         <div className="bg-white border border-slate-200 rounded-2xl p-3 flex items-center gap-2">
@@ -483,59 +531,17 @@ export const PosView: React.FC<Props> = ({
           </button>
         </div>
 
-        {/* Category List & Product List Layout (No Grid Boxes) */}
+        {/* Product List (Click to add to Cart) */}
         <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
           <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-              <Tag className="w-3.5 h-3.5 text-emerald-600" />
-              <span>{lang === 'bn' ? 'প্রোডাক্ট ক্যাটাগরি লিস্ট' : 'Product Categories'}</span>
+            <span className="text-xs font-bold text-slate-800">
+              {lang === 'bn' ? 'প্রোডাক্ট লিস্ট (ক্লিক করে ঝুড়িতে যোগ করুন)' : 'Product List (Click to Add to Cart)'}
             </span>
             <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
               {filteredProducts.length} {lang === 'bn' ? 'টি পণ্য' : 'items'}
             </span>
           </div>
-
-          {/* Vertical Scrollable Category List */}
-          <div className="max-h-40 overflow-y-auto divide-y divide-slate-100 border-b border-slate-200">
-            <button
-              type="button"
-              onClick={() => setCatFilter('all')}
-              className={`w-full px-4 py-2 text-left text-xs flex items-center justify-between transition-colors ${
-                catFilter === 'all'
-                  ? 'bg-emerald-600 text-white font-bold'
-                  : 'text-slate-700 hover:bg-slate-50 font-medium'
-              }`}
-            >
-              <span>{lang === 'bn' ? 'সকল ক্যাটাগরি (সব পণ্য)' : 'All Categories'}</span>
-              <span className="tabular-nums opacity-90">{products.length}</span>
-            </button>
-            {CATEGORIES.map((c) => {
-              const count = products.filter((p) => p.category === c.id).length;
-              if (count === 0 && catFilter !== c.id) return null;
-              const active = catFilter === c.id;
-              return (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => setCatFilter(c.id)}
-                  className={`w-full px-4 py-2 text-left text-xs flex items-center justify-between transition-colors ${
-                    active
-                      ? 'bg-emerald-600 text-white font-bold'
-                      : 'text-slate-700 hover:bg-emerald-50/70 font-medium'
-                  }`}
-                >
-                  <span>{lang === 'bn' ? c.bn : c.en}</span>
-                  <span className="tabular-nums opacity-90">{count}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Vertical Product List (With Image, Name, Company & Barcode) */}
-          <div className="px-4 py-2 bg-slate-50/70 border-b border-slate-200 text-xs font-bold text-slate-700">
-            {lang === 'bn' ? 'প্রোডাক্ট লিস্ট (ক্লিক করে ঝুড়িতে যোগ করুন)' : 'Product List (Tap to add)'}
-          </div>
-          <div className="max-h-[480px] overflow-y-auto divide-y divide-slate-100">
+          <div className="max-h-[580px] overflow-y-auto divide-y divide-slate-100">
             {filteredProducts.length === 0 ? (
               <div className="p-8 text-center text-xs text-slate-500">
                 {lang === 'bn' ? 'কোনো পণ্য পাওয়া যায়নি' : 'No products found'}
@@ -568,6 +574,11 @@ export const PosView: React.FC<Props> = ({
                           <span className="font-semibold text-indigo-700">{meta.company}</span>
                           <span aria-hidden="true"> · </span>
                           <span>{getCategoryLabel(p.category, lang)}</span>
+                          {meta.defaultDiscount > 0 && (
+                            <span className="ml-1.5 text-amber-700 font-bold tabular-nums">
+                              · {lang === 'bn' ? 'ছাড়' : 'Disc'}: {formatMoney(meta.defaultDiscount)}
+                            </span>
+                          )}
                         </div>
                         {meta.barcode && (
                           <div className="text-[10px] font-mono text-slate-400 tabular-nums mt-0.5">
@@ -603,8 +614,8 @@ export const PosView: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Right: Flexible Cart & Billing (6 cols) */}
-      <div className="lg:col-span-6 bg-white border border-slate-200 rounded-2xl overflow-hidden lg:sticky lg:top-20 shadow-xs">
+      {/* Right: Sales Cart Ordered Strictly: Header -> Add Item (Opt) -> 1st Customer/Date -> 2nd Salesman/Role -> 3rd Product List & Sale Details */}
+      <div className="lg:col-span-6 bg-white border border-slate-200 rounded-2xl overflow-hidden lg:sticky lg:top-32 shadow-xs">
         <div className="px-4 py-3 border-b border-slate-200 bg-emerald-50/60 flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2">
             <ShoppingBag className="w-4 h-4 text-emerald-700" />
@@ -637,114 +648,239 @@ export const PosView: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Inline "+ Add Item" Drawer inside Cart */}
+        {/* Inline "+ পণ্য যোগ" Drawer: Product Select Option + Free Text Typing even if not in stock */}
         {showCartItemAdder && (
-          <div className="p-3.5 bg-indigo-50/70 border-b border-indigo-200 space-y-3">
+          <div className="p-3.5 bg-indigo-50/70 border-b border-indigo-200 space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-indigo-900">
-                {lang === 'bn' ? 'ঝুড়িতে মনমতো বা স্টকের পণ্য যোগ করুন' : 'Quick-Add Catalog or Custom Item'}
+                {lang === 'bn'
+                  ? 'স্টক থেকে পণ্য সিলেক্ট করুন অথবা স্টকে না থাকলে নিচে নিজে লিখুন'
+                  : 'Select a product or type any item (even if not in stock)'}
               </span>
               <button onClick={() => setShowCartItemAdder(false)} className="text-slate-500 hover:text-slate-800">
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div>
-              <input
-                type="text"
-                value={quickPickSearch}
-                onChange={(e) => setQuickPickSearch(e.target.value)}
-                placeholder={lang === 'bn' ? 'স্টক থেকে দ্রুত সিলেক্ট করতে নাম লিখুন...' : 'Type to pick from inventory...'}
-                className="w-full min-h-[36px] px-2.5 py-1 rounded-lg border border-indigo-200 bg-white text-xs"
-              />
-              {quickPickSearch.trim() && (
-                <div className="mt-1 max-h-28 overflow-y-auto bg-white border border-indigo-200 rounded-lg divide-y divide-slate-100">
-                  {products
-                    .filter((p) => p.name.toLowerCase().includes(quickPickSearch.toLowerCase()))
-                    .slice(0, 6)
-                    .map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => {
-                          addProductToCart(p);
-                          setQuickPickSearch('');
-                        }}
-                        className="w-full px-3 py-1.5 text-left text-xs flex justify-between hover:bg-emerald-50"
-                      >
-                        <span className="font-medium text-slate-900">{p.name}</span>
-                        <span className="font-bold text-emerald-700 tabular-nums">
-                          {formatMoney(p.sellingPrice)}/{p.unit}
-                        </span>
-                      </button>
+            <form onSubmit={addCustomItemToCart} className="grid grid-cols-12 gap-2">
+              <div className="col-span-12 space-y-1.5">
+                <label className="block text-[11px] font-bold text-indigo-950">
+                  {lang === 'bn' ? 'নতুন পণ্যের নাম (পণ্য সিলেক্ট করুন অথবা হাতে লিখুন) *' : 'Item Name (Pick or Type) *'}
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  <select
+                    value={selectedStockPickId}
+                    onChange={(e) => handleSelectStockOption(e.target.value)}
+                    className="min-h-[36px] px-2.5 rounded-lg border border-indigo-200 bg-white text-xs font-medium text-slate-800"
+                  >
+                    <option value="">
+                      {lang === 'bn' ? '-- স্টক থেকে পণ্য সিলেক্ট করুন --' : '-- Select from stock --'}
+                    </option>
+                    {products.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({formatMoney(p.sellingPrice)}/{p.unit})
+                      </option>
                     ))}
+                  </select>
+                  <input
+                    type="text"
+                    required
+                    value={customItemName}
+                    onChange={(e) => {
+                      setCustomItemName(e.target.value);
+                      if (selectedStockPickId) setSelectedStockPickId('');
+                    }}
+                    placeholder={lang === 'bn' ? 'স্টকে না থাকলে এখানে নাম লিখুন *' : 'Or type item name *'}
+                    className="min-h-[36px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs"
+                  />
                 </div>
-              )}
-            </div>
+              </div>
 
-            <form onSubmit={addCustomItemToCart} className="grid grid-cols-12 gap-2 pt-1 border-t border-indigo-200/70">
-              <input
-                type="text"
-                required
-                value={customItemName}
-                onChange={(e) => setCustomItemName(e.target.value)}
-                placeholder={lang === 'bn' ? 'নতুন পণ্যের নাম' : 'Custom item name'}
-                className="col-span-12 sm:col-span-5 min-h-[36px] px-2.5 rounded-lg border border-slate-200 bg-white text-xs"
-              />
-              <input
-                type="number"
-                step="any"
-                min="0.05"
-                required
-                value={customItemQty}
-                onChange={(e) => setCustomItemQty(e.target.value)}
-                placeholder={lang === 'bn' ? 'পরিমাণ' : 'Qty'}
-                className="col-span-4 sm:col-span-2 min-h-[36px] px-2 rounded-lg border border-slate-200 bg-white text-xs tabular-nums"
-              />
-              <select
-                value={customItemUnit}
-                onChange={(e) => setCustomItemUnit(e.target.value)}
-                className="col-span-4 sm:col-span-2 min-h-[36px] px-1.5 rounded-lg border border-slate-200 bg-white text-xs"
-              >
-                {UNITS.map((u) => (
-                  <option key={u} value={u}>
-                    {u}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="number"
-                step="any"
-                min="0"
-                required
-                value={customItemPrice}
-                onChange={(e) => setCustomItemPrice(e.target.value)}
-                placeholder={lang === 'bn' ? 'দর ৳' : 'Price ৳'}
-                className="col-span-4 sm:col-span-3 min-h-[36px] px-2 rounded-lg border border-slate-200 bg-white text-xs tabular-nums"
-              />
-              <div className="col-span-6 sm:col-span-6 flex items-center gap-1.5">
-                <span className="text-[11px] text-slate-600 whitespace-nowrap">{lang === 'bn' ? 'ছাড় ৳:' : 'Disc:'}</span>
+              <div className="col-span-4 sm:col-span-3">
+                <label className="block text-[10px] text-slate-600 mb-0.5">{lang === 'bn' ? 'পরিমাণ *' : 'Qty *'}</label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0.05"
+                  required
+                  value={customItemQty}
+                  onChange={(e) => setCustomItemQty(e.target.value)}
+                  className="w-full min-h-[36px] px-2 rounded-lg border border-slate-200 bg-white text-xs tabular-nums"
+                />
+              </div>
+              <div className="col-span-4 sm:col-span-3">
+                <label className="block text-[10px] text-slate-600 mb-0.5">{lang === 'bn' ? 'একক' : 'Unit'}</label>
+                <select
+                  value={customItemUnit}
+                  onChange={(e) => setCustomItemUnit(e.target.value)}
+                  className="w-full min-h-[36px] px-1.5 rounded-lg border border-slate-200 bg-white text-xs"
+                >
+                  {UNITS.map((u) => (
+                    <option key={u} value={u}>
+                      {u}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="col-span-4 sm:col-span-3">
+                <label className="block text-[10px] text-slate-600 mb-0.5">{lang === 'bn' ? 'দর (৳) *' : 'Price (৳) *'}</label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  required
+                  value={customItemPrice}
+                  onChange={(e) => setCustomItemPrice(e.target.value)}
+                  placeholder="0"
+                  className="w-full min-h-[36px] px-2 rounded-lg border border-slate-200 bg-white text-xs tabular-nums"
+                />
+              </div>
+              <div className="col-span-6 sm:col-span-3">
+                <label className="block text-[10px] text-slate-600 mb-0.5">{lang === 'bn' ? 'ছাড় (৳)' : 'Disc (৳)'}</label>
                 <input
                   type="number"
                   min="0"
                   step="any"
                   value={customItemDiscount}
                   onChange={(e) => setCustomItemDiscount(e.target.value)}
-                  className="w-full min-h-[34px] px-2 rounded-lg border border-slate-200 bg-white text-xs tabular-nums"
+                  className="w-full min-h-[36px] px-2 rounded-lg border border-slate-200 bg-white text-xs tabular-nums"
                 />
               </div>
               <button
                 type="submit"
-                className="col-span-6 sm:col-span-6 min-h-[34px] px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold"
+                className="col-span-6 sm:col-span-12 min-h-[36px] px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold self-end"
               >
-                {lang === 'bn' ? 'ঝুড়িতে বসান' : 'Insert Item'}
+                {lang === 'bn' ? '+ ঝুড়িতে বসান' : '+ Insert Item'}
               </button>
             </form>
           </div>
         )}
 
-        {/* Cart Items List */}
-        <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+        {/* ১ম ধাপ: কাস্টমার ইনফরমেশন ও তারিখ */}
+        <div className="p-4 border-b border-slate-200 bg-slate-50/70 space-y-3">
+          <div className="text-[11px] font-extrabold uppercase tracking-wide text-emerald-800">
+            {lang === 'bn' ? '১. কাস্টমার ইনফরমেশন ও তারিখ' : '1. Customer Information & Date'}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-semibold text-slate-700">
+                  {lang === 'bn' ? 'কাস্টমার' : 'Customer'}
+                </label>
+                <button
+                  type="button"
+                  onClick={() => openQuickAddCustomer('monthly_credit')}
+                  className="text-[11px] font-bold text-emerald-700 hover:underline flex items-center gap-0.5"
+                >
+                  <UserPlus className="w-3 h-3" />
+                  <span>{lang === 'bn' ? 'নতুন কাস্টমার যোগ' : 'Add Customer'}</span>
+                </button>
+              </div>
+              <select
+                value={selectedCustomerId}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  setSelectedCustomerId(id);
+                  const found = customers.find((c) => c.id === id);
+                  if (found && found.customerType === 'credit') {
+                    setPaymentMethod('due');
+                    setPaidInput('0');
+                  } else {
+                    setPaymentMethod('cash');
+                    setPaidInput('');
+                  }
+                }}
+                className="w-full min-h-[40px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-medium"
+              >
+                <option value="cash_walkin">{lang === 'bn' ? 'নগদ কাস্টমার (অস্থায়ী)' : 'Cash Customer'}</option>
+                {customers.map((c) => {
+                  const ident = resolveCustomerIdentity(store.id, c, customers);
+                  return (
+                    <option key={c.id} value={c.id}>
+                      {ident.serialNo}. {c.name} — {c.phone} ({c.customerType === 'credit' ? (c.isTemporary ? (lang === 'bn' ? 'সাময়িক বাকি' : 'Temp Due') : (lang === 'bn' ? 'মাসিক/স্থায়ী বাকি' : 'Monthly Due')) : (lang === 'bn' ? 'নগদ' : 'Cash')})
+                      {c.due > 0 ? ` · ${formatMoney(c.due)}` : ''}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                {lang === 'bn' ? 'তারিখ (ভাউচারের তারিখ)' : 'Date (Voucher Date)'}
+              </label>
+              <input
+                type="date"
+                value={saleDate}
+                onChange={(e) => setSaleDate(e.target.value)}
+                className="w-full min-h-[40px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs tabular-nums"
+              />
+            </div>
+          </div>
+
+          {(() => {
+            const activeCust = customers.find((c) => c.id === selectedCustomerId);
+            if (!activeCust) return null;
+            const ident = resolveCustomerIdentity(store.id, activeCust, customers);
+            return (
+              <div className="p-2.5 rounded-xl bg-white border border-emerald-200 flex items-center gap-3">
+                <div className="w-11 h-11 rounded-xl overflow-hidden bg-emerald-100 border border-emerald-200 shrink-0 flex items-center justify-center">
+                  {ident.photoUrl ? (
+                    <img src={ident.photoUrl} alt={activeCust.name} className="w-full h-full object-cover" />
+                  ) : (
+                    <span className="text-xs font-extrabold text-emerald-800">{ident.initials}</span>
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="px-1.5 py-0.5 rounded bg-slate-900 text-white font-mono text-[10px] font-bold">
+                      {ident.serialNo}.
+                    </span>
+                    <span className="text-xs font-bold text-slate-900 truncate">{activeCust.name}</span>
+                  </div>
+                  <div className="text-[11px] text-slate-600 tabular-nums truncate mt-0.5">
+                    {activeCust.phone}
+                    {activeCust.address ? ` · ${activeCust.address}` : ''}
+                  </div>
+                </div>
+                {activeCust.due > 0 && (
+                  <div className="text-right shrink-0">
+                    <div className="text-[10px] text-slate-500">{lang === 'bn' ? 'পূর্বের বাকি' : 'Due'}</div>
+                    <div className="text-xs font-bold text-red-600 tabular-nums">{formatMoney(activeCust.due)}</div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* ২য় ধাপ: বিক্রয়কারী (সেলসম্যান / ম্যানেজার / মালিক) ও নাম */}
+          <div className="pt-2 border-t border-slate-200/80">
+            <label className="block text-[11px] font-extrabold text-indigo-900 mb-1.5 flex items-center gap-1.5">
+              <UserCheck className="w-3.5 h-3.5 text-indigo-600" />
+              <span>{lang === 'bn' ? '২. বিক্রয়কারী (সেলসম্যান / ম্যানেজার / মালিক) ও নাম' : '2. Seller (Salesman / Manager / Owner)'}</span>
+            </label>
+            <select
+              value={userRole === 'salesman' && loggedInStaff ? loggedInStaff.id : selectedSalesmanId}
+              disabled={userRole === 'salesman' && Boolean(loggedInStaff)}
+              onChange={(e) => setSelectedSalesmanId(e.target.value)}
+              className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 disabled:bg-slate-100"
+            >
+              {userRole !== 'salesman' && (
+                <option value="">{lang === 'bn' ? 'মালিক (সরাসরি কাউন্টার)' : 'Owner (Direct Counter)'}</option>
+              )}
+              {activeSalesStaff.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} ({s.role === 'manager' ? (lang === 'bn' ? 'ম্যানেজার' : 'Manager') : lang === 'bn' ? 'সেলসম্যান' : 'Salesman'})
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {/* ৩য় ধাপ: প্রোডাক্ট লিস্ট (ঝুড়ির পণ্য) */}
+        <div className="px-4 py-2 bg-slate-100/80 border-b border-slate-200 text-[11px] font-extrabold text-slate-800">
+          {lang === 'bn' ? `৩. প্রোডাক্ট লিস্ট ও বিক্রয়ের বিস্তারিত (${cart.length}টি পণ্য)` : `3. Cart Product List & Sale Details (${cart.length})`}
+        </div>
+        <div className="max-h-64 overflow-y-auto divide-y divide-slate-100">
           {cart.length === 0 ? (
             <div className="p-6 text-center text-xs text-slate-500">
               {lang === 'bn'
@@ -755,7 +891,9 @@ export const PosView: React.FC<Props> = ({
             cart.map((item, idx) => (
               <div key={`${item.productId}-${idx}`} className="p-3 space-y-2 hover:bg-slate-50/70">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-slate-900 truncate">{item.name}</span>
+                  <span className="text-xs font-bold text-slate-900 truncate">
+                    {idx + 1}. {item.name}
+                  </span>
                   <div className="flex items-center gap-2 shrink-0">
                     <span className="text-xs font-bold text-emerald-700 tabular-nums">{formatMoney(item.total)}</span>
                     <button
@@ -823,120 +961,8 @@ export const PosView: React.FC<Props> = ({
           )}
         </div>
 
-        {/* Customer, Date & Billing Controls */}
+        {/* বিক্রয়ের বিস্তারিত (Payment & Totals) */}
         <div className="p-4 border-t border-slate-200 bg-slate-50/70 space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-xs font-semibold text-slate-700">
-                  {lang === 'bn' ? 'কাস্টমার' : 'Customer'}
-                </label>
-                <button
-                  type="button"
-                  onClick={() => openQuickAddCustomer('credit')}
-                  className="text-[11px] font-bold text-emerald-700 hover:underline flex items-center gap-0.5"
-                >
-                  <UserPlus className="w-3 h-3" />
-                  <span>{lang === 'bn' ? 'নতুন কাস্টমার যোগ' : 'Add Customer'}</span>
-                </button>
-              </div>
-              <select
-                value={selectedCustomerId}
-                onChange={(e) => {
-                  const id = e.target.value;
-                  setSelectedCustomerId(id);
-                  const found = customers.find((c) => c.id === id);
-                  if (found && found.customerType === 'credit') {
-                    setPaymentMethod('due');
-                    setPaidInput('0');
-                  } else {
-                    setPaymentMethod('cash');
-                    setPaidInput('');
-                  }
-                }}
-                className="w-full min-h-[40px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-medium"
-              >
-                <option value="cash_walkin">{lang === 'bn' ? 'নগদ কাস্টমার (অস্থায়ী)' : 'Cash Customer'}</option>
-                {customers.map((c) => {
-                  const ident = resolveCustomerIdentity(store.id, c, customers);
-                  return (
-                    <option key={c.id} value={c.id}>
-                      [{ident.serialNo}] {c.name} — {c.phone} ({c.customerType === 'credit' ? (lang === 'bn' ? 'বাকি' : 'Credit') : (lang === 'bn' ? 'নগদ' : 'Cash')})
-                      {c.due > 0 ? ` · ${formatMoney(c.due)}` : ''}
-                    </option>
-                  );
-                })}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                {lang === 'bn' ? 'ভাউচারের তারিখ' : 'Voucher Date'}
-              </label>
-              <input
-                type="date"
-                value={saleDate}
-                onChange={(e) => setSaleDate(e.target.value)}
-                className="w-full min-h-[40px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs tabular-nums"
-              />
-            </div>
-          </div>
-
-          {(() => {
-            const activeCust = customers.find((c) => c.id === selectedCustomerId);
-            if (!activeCust) return null;
-            const ident = resolveCustomerIdentity(store.id, activeCust, customers);
-            return (
-              <div className="p-2.5 rounded-xl bg-white border border-emerald-200 flex items-center gap-3">
-                <div className="w-11 h-11 rounded-xl overflow-hidden bg-emerald-100 border border-emerald-200 shrink-0 flex items-center justify-center">
-                  {ident.photoUrl ? (
-                    <img src={ident.photoUrl} alt={activeCust.name} className="w-full h-full object-cover" />
-                  ) : (
-                    <span className="text-xs font-extrabold text-emerald-800">{ident.initials}</span>
-                  )}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="px-1.5 py-0.5 rounded bg-slate-900 text-white font-mono text-[10px] font-bold">
-                      {ident.serialNo}
-                    </span>
-                    <span className="text-xs font-bold text-slate-900 truncate">{activeCust.name}</span>
-                  </div>
-                  <div className="text-[11px] text-slate-600 tabular-nums truncate mt-0.5">
-                    {activeCust.phone}
-                    {activeCust.address ? ` · ${activeCust.address}` : ''}
-                  </div>
-                </div>
-                {activeCust.due > 0 && (
-                  <div className="text-right shrink-0">
-                    <div className="text-[10px] text-slate-500">{lang === 'bn' ? 'পূর্বের বাকি' : 'Due'}</div>
-                    <div className="text-xs font-bold text-red-600 tabular-nums">{formatMoney(activeCust.due)}</div>
-                  </div>
-                )}
-              </div>
-            );
-          })()}
-
-          {activeSalesStaff.length > 0 && (
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                {lang === 'bn' ? 'বিক্রয়কারী (সেলসম্যান / ম্যানেজার)' : 'Served By (Salesman / Manager)'}
-              </label>
-              <select
-                value={userRole === 'salesman' && loggedInStaff ? loggedInStaff.id : selectedSalesmanId}
-                disabled={userRole === 'salesman' && Boolean(loggedInStaff)}
-                onChange={(e) => setSelectedSalesmanId(e.target.value)}
-                className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-medium disabled:bg-slate-100"
-              >
-                {userRole === 'owner' && <option value="">{lang === 'bn' ? 'মালিক (সরাসরি কাউন্টার)' : 'Owner (Direct)'}</option>}
-                {activeSalesStaff.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.role === 'manager' ? (lang === 'bn' ? 'ম্যানেজার' : 'Manager') : lang === 'bn' ? 'সেলসম্যান' : 'Salesman'})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
           <div className="grid grid-cols-3 gap-1.5">
             <button
               type="button"
@@ -1088,34 +1114,48 @@ export const PosView: React.FC<Props> = ({
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                   {lang === 'bn' ? 'কাস্টমারের ধরন নির্বাচন করুন' : 'Customer Type'}
                 </label>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-3 gap-1.5">
                   <button
                     type="button"
                     onClick={() => {
-                      setNewCustType('cash');
+                      setNewCustMode('cash');
                       setNewCustSerial(suggestNextSerialNo(store.id, 'cash', customers));
                     }}
-                    className={`min-h-[40px] px-3 py-2 rounded-xl border text-xs font-bold ${
-                      newCustType === 'cash'
+                    className={`min-h-[40px] px-2 py-2 rounded-xl border text-[11px] font-bold ${
+                      newCustMode === 'cash'
                         ? 'bg-emerald-600 border-emerald-600 text-white'
                         : 'bg-white border-slate-200 text-slate-700'
                     }`}
                   >
-                    {lang === 'bn' ? 'নগদ (অস্থায়ী/ভাউচার)' : 'Cash (Temp/Cash)'}
+                    {lang === 'bn' ? 'নগদ' : 'Cash'}
                   </button>
                   <button
                     type="button"
                     onClick={() => {
-                      setNewCustType('credit');
+                      setNewCustMode('temp_credit');
                       setNewCustSerial(suggestNextSerialNo(store.id, 'credit', customers));
                     }}
-                    className={`min-h-[40px] px-3 py-2 rounded-xl border text-xs font-bold ${
-                      newCustType === 'credit'
-                        ? 'bg-red-600 border-red-600 text-white'
+                    className={`min-h-[40px] px-2 py-2 rounded-xl border text-[11px] font-bold ${
+                      newCustMode === 'temp_credit'
+                        ? 'bg-amber-600 border-amber-600 text-white'
                         : 'bg-white border-slate-200 text-slate-700'
                     }`}
                   >
-                    {lang === 'bn' ? 'বাকি (স্থায়ী খাতা)' : 'Credit (Permanent)'}
+                    {lang === 'bn' ? 'সাময়িক বাকি' : 'Temp Due'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewCustMode('monthly_credit');
+                      setNewCustSerial(suggestNextSerialNo(store.id, 'credit', customers));
+                    }}
+                    className={`min-h-[40px] px-2 py-2 rounded-xl border text-[11px] font-bold ${
+                      newCustMode === 'monthly_credit'
+                        ? 'bg-red-700 border-red-700 text-white'
+                        : 'bg-white border-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {lang === 'bn' ? 'মাসিক/স্থায়ী বাকি' : 'Monthly Due'}
                   </button>
                 </div>
               </div>
@@ -1151,14 +1191,14 @@ export const PosView: React.FC<Props> = ({
                   </div>
                   <div className="flex items-center gap-1.5">
                     <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">
-                      {lang === 'bn' ? 'ট্র্যাকিং সিরিয়াল:' : 'Serial:'}
+                      {lang === 'bn' ? 'ক্রমিক নং:' : 'Serial:'}
                     </span>
                     <input
                       type="text"
                       value={newCustSerial}
-                      onChange={(e) => setNewCustSerial(e.target.value.toUpperCase())}
-                      placeholder="BK-001"
-                      className="w-28 min-h-[30px] px-2 rounded-lg border border-slate-300 bg-white font-mono text-xs font-bold text-slate-900"
+                      onChange={(e) => setNewCustSerial(e.target.value)}
+                      placeholder="1"
+                      className="w-24 min-h-[30px] px-2 rounded-lg border border-slate-300 bg-white font-mono text-xs font-bold text-slate-900"
                     />
                   </div>
                 </div>
@@ -1182,7 +1222,7 @@ export const PosView: React.FC<Props> = ({
                 </label>
                 <input
                   type="tel"
-                  required={newCustType === 'credit'}
+                  required={newCustMode !== 'cash'}
                   value={newCustPhone}
                   onChange={(e) => setNewCustPhone(e.target.value)}
                   placeholder="017XXXXXXXX"
@@ -1202,7 +1242,7 @@ export const PosView: React.FC<Props> = ({
                   className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 text-sm"
                 />
               </div>
-              {newCustType === 'credit' && (
+              {newCustMode !== 'cash' && (
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     {lang === 'bn' ? 'পরিশোধের সম্ভাব্য তারিখ' : 'Payment Due Date'}

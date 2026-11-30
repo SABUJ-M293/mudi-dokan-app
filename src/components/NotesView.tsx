@@ -4,6 +4,7 @@ import { CheckCircle2, Circle, Plus, StickyNote, Trash2 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { BusinessNote, Language, StoreConfig } from '../types';
 import { generateDocId, getTodayISO } from '../i18n';
+import { PinConfirmModal } from './PinConfirmModal';
 
 interface Props {
   store: StoreConfig;
@@ -17,6 +18,7 @@ export const NotesView: React.FC<Props> = ({ store, notes, lang, onToast }) => {
   const [content, setContent] = useState('');
   const [date, setDate] = useState(getTodayISO(0));
   const [saving, setSaving] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<BusinessNote | null>(null);
 
   const handleCreateNote = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -56,9 +58,12 @@ export const NotesView: React.FC<Props> = ({ store, notes, lang, onToast }) => {
     }
   };
 
-  const deleteNote = async (id: string) => {
+  const executeDeleteNote = async () => {
+    if (!deleteTarget) return;
+    const id = deleteTarget.id;
     try {
       await deleteDoc(doc(db, 'stores', store.id, 'notes', id));
+      setDeleteTarget(null);
       onToast(lang === 'bn' ? 'নোট মুছে ফেলা হয়েছে' : 'Note deleted');
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `stores/${store.id}/notes/${id}`);
@@ -139,13 +144,29 @@ export const NotesView: React.FC<Props> = ({ store, notes, lang, onToast }) => {
                 {note.content && <p className="text-xs text-slate-600 mt-1 whitespace-pre-wrap leading-relaxed">{note.content}</p>}
                 <div className="text-[11px] text-slate-400 tabular-nums mt-1.5">{note.date}</div>
               </div>
-              <button onClick={() => deleteNote(note.id)} className="text-slate-400 hover:text-red-600 p-1">
+              <button onClick={() => setDeleteTarget(note)} className="text-slate-400 hover:text-red-600 p-1">
                 <Trash2 className="w-4 h-4" />
               </button>
             </div>
           ))
         )}
       </div>
+
+      <PinConfirmModal
+        open={Boolean(deleteTarget)}
+        expectedPin={store.ownerPin || '1234'}
+        lang={lang}
+        title={lang === 'bn' ? 'নোট ডিলিট যাচাই' : 'Delete Note Verification'}
+        description={
+          deleteTarget
+            ? lang === 'bn'
+              ? `"${deleteTarget.title}" নোটটি ডিলিট করতে মালিকের পুঁজি ও লাভ পিন কোড দিন।`
+              : `Enter Owner PIN to delete note "${deleteTarget.title}".`
+            : undefined
+        }
+        onConfirm={executeDeleteNote}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 };

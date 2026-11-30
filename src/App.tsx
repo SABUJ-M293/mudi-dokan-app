@@ -4,6 +4,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   query,
   serverTimestamp,
@@ -92,6 +93,7 @@ import { OfflineIndicator } from './components/PWAInstallBanner';
 import { AppUpdateManager } from './components/AppUpdateManager';
 import { AppFooter } from './components/AppFooter';
 import { APP_VERSION, COPYRIGHT_YEAR } from './version';
+import { STORE_BRAND } from './constants/storeBranding';
 
 interface ToastItem {
   id: number;
@@ -206,11 +208,40 @@ export default function App() {
     }, 3000);
   };
 
+  const [slowSyncNotice, setSlowSyncNotice] = useState(false);
+
+  const hydrateStoresNow = async (targetUser: User): Promise<StoreConfig[]> => {
+    const uid = targetUser.uid;
+    const emailLower = (targetUser.email || '').trim().toLowerCase();
+    const queries = [getDocs(query(collection(db, 'stores'), where('ownerUid', '==', uid)))];
+    if (emailLower) {
+      queries.push(getDocs(query(collection(db, 'stores'), where('authorizedEmails', 'array-contains', emailLower))));
+    }
+    const snaps = await Promise.all(queries);
+    const mergedMap = new Map<string, StoreConfig>();
+    snaps.forEach((snap) => {
+      snap.docs.forEach((d) => {
+        const data = { id: d.id, ...(d.data() as Omit<StoreConfig, 'id'>) };
+        if (typeof data.branchNumber === 'number' && data.branchNumber >= 1) {
+          mergedMap.set(data.id, data);
+        }
+      });
+    });
+    const sorted = Array.from(mergedMap.values())
+      .sort((a, b) => (a.branchNumber || 1) - (b.branchNumber || 1))
+      .slice(0, 2);
+    if (sorted.length > 0) {
+      setStores(sorted);
+    }
+    return sorted;
+  };
+
   const runSeedForUser = async (targetUser: User) => {
     setSeeding(true);
     setSeedError(null);
     try {
       await ensureMultiBranchSeeded(targetUser.uid, targetUser.email || '');
+      await hydrateStoresNow(targetUser);
     } catch (err) {
       console.error(err);
       setSeedError(err instanceof Error ? err.message : 'Database initialization failed');
@@ -239,6 +270,7 @@ export default function App() {
       if (shouldSeedAsOwner) {
         await runSeedForUser(targetUser);
       } else {
+        await hydrateStoresNow(targetUser);
         setSeeding(false);
       }
     } catch (err) {
@@ -251,14 +283,18 @@ export default function App() {
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
       if (nextUser) {
+        setSeeding(true);
+        setUser(nextUser);
+        setAuthReady(true);
         testFirestoreConnection();
         if (!registrationInProgressRef.current) {
           await syncSignedInUser(nextUser);
         }
       } else {
+        setUser(null);
+        setAuthReady(true);
+        setSeeding(false);
         setStores([]);
         setBranchDataMap({});
         setSeedError(null);
@@ -272,6 +308,15 @@ export default function App() {
     });
     return () => unsub();
   }, []);
+
+  useEffect(() => {
+    if (!user || (!seeding && stores.length > 0)) {
+      setSlowSyncNotice(false);
+      return;
+    }
+    const timer = setTimeout(() => setSlowSyncNotice(true), 8000);
+    return () => clearTimeout(timer);
+  }, [user, seeding, stores.length]);
 
   // Watch live changes to own user profile and own approval request (for real-time approval updates)
   useEffect(() => {
@@ -801,12 +846,14 @@ export default function App() {
       <div className="min-h-screen bg-gradient-to-br from-emerald-100/70 via-white to-amber-100/60 flex items-center justify-center p-4">
         <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 max-w-md w-full space-y-5 shadow-xs">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center">
-                <Store className="w-5 h-5" />
-              </div>
-              <span className="text-sm font-bold text-slate-900">
-                {lang === 'bn' ? 'মোস্তফা মুদি স্টোর' : 'Mostofa Mudi Store'}
+            <div className="flex items-center gap-2.5 min-w-0">
+              <img
+                src={STORE_BRAND.logoUrl}
+                alt={STORE_BRAND.nameBn}
+                className="w-9 h-9 rounded-xl bg-white p-0.5 object-contain border border-emerald-200 shrink-0"
+              />
+              <span className="text-sm font-bold text-slate-900 truncate">
+                {lang === 'bn' ? STORE_BRAND.nameBn : STORE_BRAND.nameEn}
               </span>
             </div>
             <button
@@ -924,7 +971,7 @@ export default function App() {
 
   if (seeding || stores.length === 0) {
     const isUnassignedStaff =
-      profileLoaded && userProfile && userProfile.role !== 'owner' && stores.length === 0;
+      profileLoaded && userProfile && userProfile.role !== 'owner' && stores.length === 0 && !seeding;
     const isPermissionError = Boolean(
       seedError &&
         (seedError.toLowerCase().includes('permission') ||
@@ -947,11 +994,11 @@ export default function App() {
               <div className="text-xs text-slate-600 leading-relaxed break-words">
                 {isPermissionError
                   ? lang === 'bn'
-                    ? 'আপনার mostofa-mudi-dokan-app প্রজেক্টের Firestore Rules-এ নতুন firestore.rules ফাইলটি এখনো Publish করা হয়নি (অথবা পুরাতন Rules চলছে)। Firebase Console → Firestore → Rules ট্যাবে নতুন firestore.rules কপি-পেস্ট করে Publish দিয়ে "আবার চেষ্টা করুন" চাপুন।'
-                    : 'Please publish the updated firestore.rules in Firebase Console → Firestore → Rules, then click Retry.'
+                    ? 'আপনার mostofa-mudi-dokan-app প্রজেক্টের Firestore Rules-এ নতুন firestore.rules ফাইলটি এখনো Publish করা হয়নি। Firebase Console → Firestore → Rules ট্যাবে নতুন firestore.rules Publish করুন।'
+                    : 'Please publish the updated firestore.rules in Firebase Console → Firestore → Rules.'
                   : lang === 'bn'
-                  ? 'অনুগ্রহ করে আবার চেষ্টা করুন বা লগআউট করে পুনরায় লগইন করুন।'
-                  : 'Please retry or sign out and sign in again.'}
+                  ? 'দয়া করে আপনার ইন্টারনেট সংযোগ দেখে আবার লগইন করুন।'
+                  : 'Please check your connection and sign in again.'}
               </div>
               {isPermissionError && (
                 <div className="pt-1">
@@ -999,28 +1046,30 @@ export default function App() {
               </button>
             </>
           ) : (
-            <>
+            <div className="py-2 space-y-3">
+              <img
+                src={STORE_BRAND.logoUrl}
+                alt={STORE_BRAND.nameBn}
+                className="w-14 h-14 mx-auto rounded-2xl object-contain bg-white border border-emerald-200 p-1 shadow-xs"
+              />
               <div className="text-sm font-bold text-slate-900">
-                {lang === 'bn' ? 'আপনার দোকানসমূহ লোড হচ্ছে...' : 'Loading your branches...'}
+                {lang === 'bn' ? STORE_BRAND.nameBn : STORE_BRAND.nameEn}
               </div>
-              <div className="text-xs text-slate-500">
-                {lang === 'bn' ? 'রিয়েল-টাইম ক্লাউড ডাটাবেস সিঙ্ক হচ্ছে' : 'Syncing real-time multi-branch database'}
+              <div className="flex items-center justify-center gap-2 text-xs text-emerald-700 font-semibold">
+                <span className="w-4 h-4 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin" />
+                <span>{lang === 'bn' ? 'অ্যাকাউন্টে প্রবেশ করা হচ্ছে...' : 'Entering your store...'}</span>
               </div>
-              <div className="flex items-center justify-center gap-2 pt-3">
-                <button
-                  onClick={() => syncSignedInUser(user)}
-                  className="min-h-[34px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
-                >
-                  {lang === 'bn' ? 'রিলোড করুন' : 'Reload'}
-                </button>
-                <button
-                  onClick={handleSignOut}
-                  className="min-h-[34px] px-3.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700"
-                >
-                  {lang === 'bn' ? 'লগআউট' : 'Sign Out'}
-                </button>
-              </div>
-            </>
+              {slowSyncNotice && (
+                <div className="pt-2">
+                  <button
+                    onClick={handleSignOut}
+                    className="min-h-[34px] px-3.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700"
+                  >
+                    {lang === 'bn' ? 'লগআউট' : 'Sign Out'}
+                  </button>
+                </div>
+              )}
+            </div>
           )}
         </div>
         <AppUpdateManager lang={lang} />
@@ -1101,15 +1150,17 @@ export default function App() {
             onClick={() => (currentRole === 'owner' ? setShowSettings(true) : undefined)}
             className="flex items-center gap-2.5 text-left min-w-0 group"
           >
-            <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
-              <Store className="w-5 h-5" />
-            </div>
+            <img
+              src={STORE_BRAND.logoUrl}
+              alt={STORE_BRAND.nameBn}
+              className="w-10 h-10 rounded-xl bg-white p-0.5 object-contain border border-emerald-200 shrink-0"
+            />
             <div className="min-w-0">
               <div className="text-sm font-bold text-slate-900 truncate group-hover:text-emerald-700">
                 {selectedStoreId === 'ALL'
                   ? lang === 'bn'
-                    ? 'মোস্তফা মুদি স্টোর (সব শাখা)'
-                    : 'Mostofa Mudi Store (All)'
+                    ? `${STORE_BRAND.nameBn} (সব শাখা)`
+                    : `${STORE_BRAND.nameEn} (All)`
                   : lang === 'bn'
                   ? store.name
                   : store.nameEn || store.name}
@@ -1192,15 +1243,17 @@ export default function App() {
                 }}
                 className="flex items-center gap-2.5 text-left min-w-0"
               >
-                <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
-                  <Store className="w-5 h-5" />
-                </div>
+                <img
+                  src={STORE_BRAND.logoUrl}
+                  alt={STORE_BRAND.nameBn}
+                  className="w-10 h-10 rounded-xl bg-white p-0.5 object-contain border border-emerald-200 shrink-0"
+                />
                 <div className="min-w-0">
                   <div className="text-sm font-bold text-slate-900 truncate">
                     {selectedStoreId === 'ALL'
                       ? lang === 'bn'
-                        ? 'মোস্তফা মুদি স্টোর (সব শাখা)'
-                        : 'Mostofa Mudi Store (All)'
+                        ? `${STORE_BRAND.nameBn} (সব শাখা)`
+                        : `${STORE_BRAND.nameEn} (All)`
                       : lang === 'bn'
                       ? store.name
                       : store.nameEn || store.name}
@@ -1280,9 +1333,10 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 lg:pl-64 flex flex-col min-h-screen">
-        {/* Sticky Top Header (with Mobile Quick Nav Bar Inside Header) */}
-        <header className="sticky top-0 z-20 shadow-md">
-          <div className="h-14 lg:h-16 bg-gradient-to-r from-indigo-700 via-emerald-700 to-teal-700 text-white border-b-2 border-emerald-400 px-4 lg:px-8 flex items-center justify-between gap-2">
+        {/* Sticky Top Header: Row 1 (Menu + Page Title + Lang) -> Row 2 (All Stores / Branch 1 / Branch 2) -> Row 3 (Mobile Quick Tabs) */}
+        <header className="sticky top-0 z-20 shadow-md bg-white">
+          {/* 1st Bar: Three-line Menu + Store Icon + Page Title + Language Toggle */}
+          <div className="h-14 lg:h-16 bg-gradient-to-r from-indigo-700 via-emerald-700 to-teal-700 text-white border-b border-emerald-400/60 px-3 sm:px-4 lg:px-8 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <button
                 type="button"
@@ -1294,10 +1348,14 @@ export default function App() {
               </button>
               <button
                 onClick={() => (currentRole === 'owner' && selectedStoreId !== 'ALL' ? setShowSettings(true) : undefined)}
-                className="lg:hidden w-8 h-8 rounded-lg bg-white/15 border border-white/25 text-white flex items-center justify-center shrink-0"
-                aria-label="Store"
+                className="lg:hidden w-8 h-8 rounded-lg bg-white p-0.5 border border-white/40 flex items-center justify-center shrink-0 shadow-xs"
+                aria-label="Store Logo"
               >
-                <Store className="w-4 h-4" />
+                <img
+                  src={STORE_BRAND.logoUrl}
+                  alt={STORE_BRAND.nameBn}
+                  className="w-full h-full object-contain"
+                />
               </button>
               <div className="min-w-0">
                 <h1 className="text-sm lg:text-lg font-extrabold text-white tracking-tight truncate drop-shadow-xs">
@@ -1345,80 +1403,82 @@ export default function App() {
             </div>
           </div>
 
-          {/* Mobile Quick Navigation in Header (Home, Sales, Due, Branch/Staff, Reports) */}
-          <nav className="lg:hidden h-[52px] bg-white/95 backdrop-blur-md border-b border-slate-200 grid grid-cols-5 items-center px-1">
+          {/* 2nd Bar: All Stores / Branch 1 / Branch 2 Switcher */}
+          <div className="bg-gradient-to-r from-slate-100 via-emerald-50/90 to-indigo-50/90 border-b border-slate-200 px-3 sm:px-4 lg:px-8 py-2 flex items-center justify-between gap-2 overflow-x-auto">
+            {isOwnerAny ? (
+              <div className="flex items-center gap-1.5 sm:gap-2 min-w-max">
+                <button
+                  onClick={() => {
+                    setSelectedStoreId('ALL');
+                    setActiveTab('dashboard');
+                  }}
+                  className={`min-h-[32px] px-2.5 sm:px-3 py-1 rounded-xl text-[11px] sm:text-xs font-bold flex items-center gap-1.5 border transition-colors ${
+                    selectedStoreId === 'ALL'
+                      ? 'bg-indigo-700 border-indigo-500 text-white shadow-xs'
+                      : 'bg-white border-slate-300 text-slate-800 hover:border-indigo-400'
+                  }`}
+                >
+                  <Building2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>{lang === 'bn' ? `সকল দোকান (${stores.length})` : `All Stores (${stores.length})`}</span>
+                </button>
+
+                {stores.map((s) => (
+                  <button
+                    key={s.id}
+                    onClick={() => setSelectedStoreId(s.id)}
+                    className={`min-h-[32px] px-2.5 sm:px-3 py-1 rounded-xl text-[11px] sm:text-xs font-bold flex items-center gap-1.5 border transition-colors ${
+                      selectedStoreId === s.id
+                        ? 'bg-emerald-600 border-emerald-500 text-white shadow-xs'
+                        : 'bg-white text-emerald-900 hover:bg-emerald-50 border-emerald-300'
+                    }`}
+                  >
+                    <Store className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {lang === 'bn' ? `শাখা ${s.branchNumber}: ${s.name.split('—')[1] || s.name}` : s.nameEn || s.name}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                <Store className="w-4 h-4 text-emerald-600" />
+                <span>{lang === 'bn' ? store.name : store.nameEn || store.name}</span>
+                <span className="text-slate-400">·</span>
+                <span className="text-emerald-700 font-bold">{roleBadgeLabel}</span>
+              </div>
+            )}
+
+            <div className="text-[11px] font-medium text-slate-600 hidden md:block whitespace-nowrap">
+              {user.email}
+            </div>
+          </div>
+
+          {/* 3rd Bar (Mobile): Home, Sales, Due, Branch/Staff, Reports */}
+          <nav className="lg:hidden bg-white border-b border-slate-200 grid grid-cols-5 items-stretch">
             {mobileTabs.map((item) => {
               const active = activeTab === item.id;
               return (
                 <button
                   key={item.id}
                   onClick={() => handleNavClick(item.id)}
-                  className={`flex flex-col items-center justify-center h-full min-w-[44px] border-b-2 transition-colors ${
+                  className={`flex flex-col items-center justify-center py-2 px-0.5 min-h-[54px] border-b-2 transition-colors ${
                     active
-                      ? 'text-emerald-700 border-emerald-600 bg-emerald-50/60'
+                      ? 'text-emerald-700 border-emerald-600 bg-emerald-50/70'
                       : 'text-slate-500 border-transparent hover:text-slate-800'
                   }`}
                 >
                   {item.icon}
-                  <span className="text-[10px] font-semibold mt-0.5 truncate max-w-[64px]">{item.label}</span>
+                  <span className="text-[10px] font-semibold mt-0.5 leading-tight text-center whitespace-nowrap">
+                    {item.label}
+                  </span>
                 </button>
               );
             })}
           </nav>
         </header>
 
-        {/* Branch Switcher Bar (Visible to Owner across 2 stores, or info bar for Staff) */}
-        <div className="bg-gradient-to-r from-slate-100 via-emerald-50/80 to-indigo-50/80 border-b-2 border-slate-200 px-4 lg:px-8 py-2.5 flex items-center justify-between gap-3 overflow-x-auto">
-          {isOwnerAny ? (
-            <div className="flex items-center gap-2 min-w-max">
-              <button
-                onClick={() => {
-                  setSelectedStoreId('ALL');
-                  setActiveTab('dashboard');
-                }}
-                className={`min-h-[34px] px-3 py-1 rounded-xl text-xs font-bold flex items-center gap-1.5 border-2 transition-colors ${
-                  selectedStoreId === 'ALL'
-                    ? 'bg-indigo-700 border-indigo-400 text-white shadow-xs'
-                    : 'bg-white border-slate-300 text-slate-800 hover:border-indigo-400'
-                }`}
-              >
-                <Building2 className="w-3.5 h-3.5" />
-                <span>{lang === 'bn' ? `সকল দোকান (${stores.length})` : `All Stores (${stores.length})`}</span>
-              </button>
-
-              {stores.map((s) => (
-                <button
-                  key={s.id}
-                  onClick={() => setSelectedStoreId(s.id)}
-                  className={`min-h-[34px] px-3 py-1 rounded-xl text-xs font-bold flex items-center gap-1.5 border-2 transition-colors ${
-                    selectedStoreId === s.id
-                      ? 'bg-emerald-600 border-emerald-400 text-white shadow-xs'
-                      : 'bg-white text-emerald-900 hover:bg-emerald-50 border-emerald-300'
-                  }`}
-                >
-                  <Store className="w-3.5 h-3.5" />
-                  <span>
-                    {lang === 'bn' ? `শাখা ${s.branchNumber}: ${s.name.split('—')[1] || s.name}` : s.nameEn || s.name}
-                  </span>
-                </button>
-              ))}
-            </div>
-          ) : (
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-              <Store className="w-4 h-4 text-emerald-600" />
-              <span>{lang === 'bn' ? store.name : store.nameEn || store.name}</span>
-              <span className="text-slate-400">·</span>
-              <span className="text-emerald-700 font-bold">{roleBadgeLabel}</span>
-            </div>
-          )}
-
-          <div className="text-[11px] font-medium text-slate-600 hidden md:block whitespace-nowrap">
-            {user.email}
-          </div>
-        </div>
-
         {/* Workspace View */}
-        <main className="flex-1 p-4 lg:p-8 pb-8 lg:pb-10 max-w-7xl w-full mx-auto">
+        <main className="flex-1 p-4 lg:p-8 pb-6 lg:pb-10 max-w-7xl w-full mx-auto">
           {activeTab === 'dashboard' && selectedStoreId === 'ALL' && isOwnerAny ? (
             <MultiBranchOverview
               branches={branches}
@@ -1466,6 +1526,7 @@ export default function App() {
                   customers={activeBranchSnapshot.customers}
                   sales={activeBranchSnapshot.sales}
                   payments={activeBranchSnapshot.payments}
+                  currentUserEmail={user.email || ''}
                   lang={lang}
                   onOpenVoucher={(s) => setActiveVoucher(s)}
                   onToast={addToast}
@@ -1593,8 +1654,8 @@ export default function App() {
       <AppUpdateManager lang={lang} />
       <OfflineIndicator lang={lang} />
 
-      {/* Toasts */}
-      <div className="fixed top-14 lg:top-20 right-4 z-50 flex flex-col gap-2 pointer-events-none max-w-xs w-full">
+      {/* Toasts (positioned below multi-row sticky header so never overlapping) */}
+      <div className="fixed bottom-4 sm:bottom-auto sm:top-32 right-3 sm:right-4 left-3 sm:left-auto z-50 flex flex-col gap-2 pointer-events-none sm:max-w-xs w-auto">
         {toasts.map((toast) => (
           <div
             key={toast.id}

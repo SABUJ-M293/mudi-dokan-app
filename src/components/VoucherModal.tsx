@@ -3,6 +3,8 @@ import { Download, Printer, Share2, X } from 'lucide-react';
 import { Language, StoreConfig } from '../types';
 import { formatMoney, formatPhoneForWA } from '../i18n';
 import { renderVoucherCanvasBlob } from '../utils/exportUtils';
+import { StoreMemoHeader } from './StoreMemoHeader';
+import { formatMemoPhones, STORE_BRAND } from '../constants/storeBranding';
 
 export interface PrintableVoucher {
   invoiceNo: string;
@@ -56,7 +58,9 @@ export const VoucherModal: React.FC<Props> = ({ voucher, store, lang, onClose, o
 
   const buildWhatsappText = () => {
     const lines = [
-      `*${storeTitle}*`,
+      `*${storeTitle}* (${lang === 'bn' ? STORE_BRAND.proprietorBn : STORE_BRAND.proprietorEn})`,
+      `${store.address || STORE_BRAND.addressBn}`,
+      `${formatMemoPhones(store.phone, lang)}`,
       `${isCredit ? (lang === 'bn' ? 'বাকি ভাউচার' : 'Credit Voucher') : lang === 'bn' ? 'নগদ ক্যাশ মেমো' : 'Cash Memo'}`,
       `${lang === 'bn' ? 'ভাউচার নং' : 'Invoice'}: ${voucher.invoiceNo}`,
       `${lang === 'bn' ? 'তারিখ' : 'Date'}: ${voucher.date}`,
@@ -166,23 +170,23 @@ export const VoucherModal: React.FC<Props> = ({ voucher, store, lang, onClose, o
           <div id="voucher-print-area" className="bg-white border border-slate-200 rounded-xl overflow-hidden text-xs text-slate-900">
             <div className={`h-2 w-full ${isCredit ? 'bg-red-600' : 'bg-emerald-600'}`} />
             <div className="p-5 space-y-3">
-              <div className="text-center border-b border-dashed border-slate-300 pb-3">
-                <div className="text-base font-bold text-slate-900">{storeTitle}</div>
-                <div className="text-slate-600 mt-0.5">{store.address}</div>
-                {store.phone && <div className="text-slate-600 tabular-nums">{lang === 'bn' ? 'মোবাইল' : 'Phone'}: {store.phone}</div>}
-                <div className={`mt-1.5 text-[11px] font-bold ${isCredit ? 'text-red-600' : 'text-emerald-700'}`}>
-                  {isCredit
+              <StoreMemoHeader
+                store={store}
+                lang={lang}
+                accentTone={isCredit ? 'red' : 'emerald'}
+                memoLabel={
+                  isCredit
                     ? lang === 'bn'
                       ? 'বাকি হিসাব ভাউচার'
                       : 'CREDIT INVOICE'
                     : lang === 'bn'
                     ? 'নগদ ক্যাশ মেমো'
-                    : 'CASH MEMO'}
-                </div>
-              </div>
+                    : 'CASH MEMO'
+                }
+              />
 
-              <div className="flex justify-between gap-3 text-[11px] text-slate-600">
-                <div className="space-y-0.5 min-w-0">
+              <div className="flex flex-wrap justify-between gap-3 text-[11px] text-slate-600">
+                <div className="space-y-0.5 min-w-0 flex-1">
                   <div>
                     <span className="font-semibold text-slate-800">{lang === 'bn' ? 'ভাউচার নং' : 'Invoice'}:</span>{' '}
                     <span className="font-mono font-bold text-slate-900">{voucher.invoiceNo}</span>
@@ -197,7 +201,7 @@ export const VoucherModal: React.FC<Props> = ({ voucher, store, lang, onClose, o
                       </span>
                     </div>
                   )}
-                  <div>
+                  <div className="break-words">
                     <span className="font-semibold text-slate-800">{lang === 'bn' ? 'কাস্টমার' : 'Customer'}:</span>{' '}
                     <span className="font-bold text-slate-900">{voucher.customerName}</span>
                   </div>
@@ -215,7 +219,7 @@ export const VoucherModal: React.FC<Props> = ({ voucher, store, lang, onClose, o
                   )}
                 </div>
                 <div className="text-right shrink-0">
-                  <div className="tabular-nums">
+                  <div className="tabular-nums whitespace-nowrap">
                     <span className="font-semibold text-slate-800">{lang === 'bn' ? 'তারিখ' : 'Date'}:</span> {voucher.date}
                   </div>
                   <div>
@@ -237,32 +241,34 @@ export const VoucherModal: React.FC<Props> = ({ voucher, store, lang, onClose, o
                 </div>
               </div>
 
-              <table className="w-full border-collapse border-t border-b border-dashed border-slate-300">
-                <thead>
-                  <tr className="text-[11px] font-semibold text-slate-700 border-b border-slate-200">
-                    <th className="py-1.5 text-left">{lang === 'bn' ? 'পণ্য' : 'Item'}</th>
-                    <th className="py-1.5 text-right">{lang === 'bn' ? 'পরিমাণ' : 'Qty'}</th>
-                    <th className="py-1.5 text-right">{lang === 'bn' ? 'দর' : 'Price'}</th>
-                    <th className="py-1.5 text-right">{lang === 'bn' ? 'ছাড়' : 'Disc'}</th>
-                    <th className="py-1.5 text-right">{lang === 'bn' ? 'মোট' : 'Total'}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {voucher.items.map((item, idx) => (
-                    <tr key={idx}>
-                      <td className="py-1.5 pr-2 font-medium text-slate-900">{item.name}</td>
-                      <td className="py-1.5 text-right tabular-nums whitespace-nowrap">
-                        {item.qty} {item.unit}
-                      </td>
-                      <td className="py-1.5 text-right tabular-nums">{formatMoney(item.price)}</td>
-                      <td className="py-1.5 text-right tabular-nums text-slate-500">
-                        {item.itemDiscount ? formatMoney(item.itemDiscount) : '—'}
-                      </td>
-                      <td className="py-1.5 text-right font-semibold tabular-nums">{formatMoney(item.total)}</td>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse border-t border-b border-dashed border-slate-300">
+                  <thead>
+                    <tr className="text-[11px] font-semibold text-slate-700 border-b border-slate-200">
+                      <th className="py-1.5 pr-2 text-left">{lang === 'bn' ? 'পণ্য' : 'Item'}</th>
+                      <th className="py-1.5 px-1.5 text-right whitespace-nowrap">{lang === 'bn' ? 'পরিমাণ' : 'Qty'}</th>
+                      <th className="py-1.5 px-1.5 text-right whitespace-nowrap">{lang === 'bn' ? 'দর' : 'Price'}</th>
+                      <th className="py-1.5 px-1.5 text-right whitespace-nowrap">{lang === 'bn' ? 'ছাড়' : 'Disc'}</th>
+                      <th className="py-1.5 pl-1.5 text-right whitespace-nowrap">{lang === 'bn' ? 'মোট' : 'Total'}</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {voucher.items.map((item, idx) => (
+                      <tr key={idx}>
+                        <td className="py-1.5 pr-2 font-medium text-slate-900 break-words">{item.name}</td>
+                        <td className="py-1.5 px-1.5 text-right tabular-nums whitespace-nowrap">
+                          {item.qty} {item.unit}
+                        </td>
+                        <td className="py-1.5 px-1.5 text-right tabular-nums whitespace-nowrap">{formatMoney(item.price)}</td>
+                        <td className="py-1.5 px-1.5 text-right tabular-nums whitespace-nowrap text-slate-500">
+                          {item.itemDiscount ? formatMoney(item.itemDiscount) : '—'}
+                        </td>
+                        <td className="py-1.5 pl-1.5 text-right font-semibold tabular-nums whitespace-nowrap">{formatMoney(item.total)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
 
               <div className="space-y-1 pt-1">
                 <div className="flex justify-between text-slate-600">

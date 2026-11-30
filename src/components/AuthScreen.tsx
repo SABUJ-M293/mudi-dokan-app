@@ -8,11 +8,11 @@ import {
   Lock,
   LogIn,
   ShieldCheck,
-  Store,
   UserPlus,
 } from 'lucide-react';
 import { Language, UserRole } from '../types';
 import { AppFooter } from './AppFooter';
+import { STORE_BRAND } from '../constants/storeBranding';
 
 export type AuthMode = 'login' | 'register' | 'approve_admin';
 
@@ -112,12 +112,19 @@ export const AuthScreen: React.FC<Props> = ({
       {/* Full-Width Top Header (Light Gray + Green Mixed Shaded Bar) */}
       <header className="w-full px-5 sm:px-8 lg:px-12 py-3.5 flex items-center justify-between border-b border-emerald-300/70 bg-gradient-to-r from-slate-200/90 via-emerald-100/85 to-slate-200/90 shadow-md shadow-slate-900/10 backdrop-blur-sm sticky top-0 z-20">
         <div className="flex items-center gap-2.5">
-          <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-sm">
-            <Store className="w-5 h-5" />
+          <img
+            src={STORE_BRAND.logoUrl}
+            alt={STORE_BRAND.nameBn}
+            className="w-10 h-10 rounded-xl bg-white p-0.5 object-contain border border-emerald-300 shadow-xs shrink-0"
+          />
+          <div className="min-w-0">
+            <span className="block text-base sm:text-lg font-extrabold text-slate-900 tracking-tight truncate">
+              {lang === 'bn' ? STORE_BRAND.nameBn : STORE_BRAND.nameEn}
+            </span>
+            <span className="block text-[11px] font-semibold text-emerald-800 truncate">
+              {lang === 'bn' ? STORE_BRAND.proprietorBn : STORE_BRAND.proprietorEn}
+            </span>
           </div>
-          <span className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">
-            {lang === 'bn' ? 'মোস্তফা মুদি স্টোর' : 'Mostofa Mudi Store'}
-          </span>
         </div>
 
         <div className="inline-flex items-center p-0.5 rounded-lg bg-white/80 border border-emerald-200/80 shadow-xs">
@@ -148,22 +155,38 @@ export const AuthScreen: React.FC<Props> = ({
         <section className="lg:col-span-7 bg-gradient-to-br from-emerald-200/90 via-teal-100 to-amber-100 px-6 sm:px-10 lg:px-14 xl:px-20 py-10 lg:py-16 flex flex-col justify-center border-b lg:border-b-0 lg:border-r border-emerald-200">
           <div className="max-w-2xl space-y-6">
             <div className="space-y-4">
-              <div className="space-y-2">
-                <p className="font-stylish-display text-2xl sm:text-3xl xl:text-[34px] font-extrabold text-purple-700 leading-snug tracking-tight drop-shadow-[0_1px_1px_rgba(126,34,206,0.18)]">
-                  {lang === 'bn' ? 'মোস্তফা মুদি স্টোরে আপনাকে স্বাগতম' : 'Welcome to Mostofa Mudi Store'}
-                </p>
-                <div className="w-24 h-1 rounded-full bg-gradient-to-r from-purple-700 via-purple-500 to-fuchsia-500" />
+              <div className="flex items-center gap-3.5">
+                <img
+                  src={STORE_BRAND.logoUrl}
+                  alt={STORE_BRAND.nameBn}
+                  className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-white p-1 object-contain border border-emerald-300 shadow-sm shrink-0"
+                />
+                <div className="space-y-1 min-w-0">
+                  <p className="font-stylish-display text-2xl sm:text-3xl xl:text-[32px] font-extrabold text-purple-800 leading-snug tracking-tight drop-shadow-[0_1px_1px_rgba(126,34,206,0.16)]">
+                    {lang === 'bn'
+                      ? `${STORE_BRAND.nameBn}-এ আপনাকে স্বাগতম`
+                      : `Welcome to ${STORE_BRAND.nameEn}`}
+                  </p>
+                  <div className="text-xs sm:text-sm font-bold text-slate-800">
+                    {lang === 'bn' ? STORE_BRAND.proprietorBn : STORE_BRAND.proprietorEn} ·{' '}
+                    <span className="text-emerald-900 tabular-nums">
+                      {lang === 'bn' ? STORE_BRAND.phonesDisplayBn : STORE_BRAND.phonesDisplayEn}
+                    </span>
+                  </div>
+                </div>
               </div>
-              <h1 className="text-2xl sm:text-3xl xl:text-[38px] font-bold text-slate-900 leading-[1.22] text-balance">
+              <div className="w-24 h-1 rounded-full bg-gradient-to-r from-purple-700 via-purple-500 to-fuchsia-500" />
+              <h1 className="text-2xl sm:text-3xl xl:text-[36px] font-bold text-slate-900 leading-[1.22] text-balance">
                 {lang === 'bn'
-                  ? 'আপনার মুদি দোকানের বাকি, স্টক, ক্যাশ বক্স ও লাভ-ক্ষতি এক জায়গায়'
+                  ? 'আপনার মুদি, মনোহারী ও স্টেশনারী দোকানের বাকি, স্টক, ক্যাশ বক্স ও লাভ-ক্ষতি এক জায়গায়'
                   : 'Manage Your Grocery Khata, Stock, Cash Box & Profit in One Place'}
               </h1>
               <p className="text-sm sm:text-base text-slate-800 leading-relaxed max-w-xl">
-                {lang === 'bn'
-                  ? 'যেকোনো মোবাইল বা কম্পিউটার থেকে একসাথে হিসাব দেখুন ও এন্ট্রি করুন। প্রতিটি তারিখের আলাদা ভাউচার, WhatsApp ছবি শেয়ার, মালিকের প্রাইভেট পুঁজি হিসাব এবং Excel ডাউনলোড সুবিধা।'
-                  : 'Real-time cloud sync across devices. Date-wise vouchers, WhatsApp image receipts, PIN-locked owner capital & P&L, and instant Excel exports.'}
+                {lang === 'bn' ? STORE_BRAND.taglineBn : STORE_BRAND.taglineEn}
               </p>
+              <div className="text-xs font-semibold text-slate-700">
+                {lang === 'bn' ? STORE_BRAND.addressBn : STORE_BRAND.addressEn}
+              </div>
             </div>
 
             {/* Strictly 2 Stores, Role Login, Owner Capital & P&L (NO PWA Install) */}

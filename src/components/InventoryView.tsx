@@ -13,6 +13,7 @@ import {
 } from '../utils/productMeta';
 import { ProductThumb } from './ProductThumb';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
+import { PinConfirmModal } from './PinConfirmModal';
 
 interface Props {
   store: StoreConfig;
@@ -31,6 +32,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
   const [showModal, setShowModal] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
   const [importingCatalog, setImportingCatalog] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [name, setName] = useState('');
@@ -41,6 +43,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
   const [unit, setUnit] = useState('kg');
   const [purchasePrice, setPurchasePrice] = useState('');
   const [sellingPrice, setSellingPrice] = useState('');
+  const [defaultDiscount, setDefaultDiscount] = useState('0');
   const [stock, setStock] = useState('');
   const [minStock, setMinStock] = useState('5');
 
@@ -56,6 +59,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
       setUnit(p.unit);
       setPurchasePrice(String(p.purchasePrice));
       setSellingPrice(String(p.sellingPrice));
+      setDefaultDiscount(String(meta.defaultDiscount || 0));
       setStock(String(p.stock));
       setMinStock(String(p.minStock));
     } else {
@@ -68,6 +72,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
       setUnit('kg');
       setPurchasePrice('');
       setSellingPrice('');
+      setDefaultDiscount('0');
       setStock('');
       setMinStock('5');
     }
@@ -191,15 +196,18 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
           createdAt: ts,
         });
       }
+      const discVal = Math.max(0, parseFloat(defaultDiscount) || 0);
       saveProductMetaOverride(store.id, targetId, {
         company: company.trim(),
         barcode: barcode.trim(),
         imageUrl: imageUrl.trim(),
+        defaultDiscount: discVal,
       });
       saveProductMetaOverride(store.id, cleanName.toLowerCase(), {
         company: company.trim(),
         barcode: barcode.trim(),
         imageUrl: imageUrl.trim(),
+        defaultDiscount: discVal,
       });
       setShowModal(false);
       onToast(lang === 'bn' ? 'পণ্য সংরক্ষিত হয়েছে' : 'Product saved');
@@ -208,12 +216,14 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
     }
   };
 
-  const handleDelete = async (id: string) => {
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
     try {
-      await deleteDoc(doc(db, 'stores', store.id, 'products', id));
+      await deleteDoc(doc(db, 'stores', store.id, 'products', deleteTarget.id));
+      setDeleteTarget(null);
       onToast(lang === 'bn' ? 'পণ্য মুছে ফেলা হয়েছে' : 'Product deleted');
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `stores/${store.id}/products/${id}`);
+      handleFirestoreError(err, OperationType.DELETE, `stores/${store.id}/products/${deleteTarget.id}`);
     }
   };
 
@@ -394,6 +404,11 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                           <span className="font-bold text-emerald-700">
                             {lang === 'bn' ? 'বিক্রয়' : 'Sell'}: {formatMoney(p.sellingPrice)}/{p.unit}
                           </span>
+                          {meta.defaultDiscount > 0 && (
+                            <span className="font-bold text-amber-700">
+                              {lang === 'bn' ? 'ছাড়' : 'Disc'}: {formatMoney(meta.defaultDiscount)}
+                            </span>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -418,7 +433,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleDelete(p.id)}
+                            onClick={() => setDeleteTarget(p)}
                             className="p-2 rounded-lg border border-red-200 hover:bg-red-50 text-red-600"
                             aria-label="Delete"
                           >
@@ -546,7 +561,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                   </select>
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'ক্রয় মূল্য (৳) *' : 'Buy Price *'}</label>
                   <input type="number" step="any" min="0" required value={purchasePrice} onChange={(e) => setPurchasePrice(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums" />
@@ -554,6 +569,10 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'বিক্রয় মূল্য (৳) *' : 'Sell Price *'}</label>
                   <input type="number" step="any" min="0" required value={sellingPrice} onChange={(e) => setSellingPrice(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums" />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'বিক্রয়ে ছাড় (৳)' : 'Sale Disc (৳)'}</label>
+                  <input type="number" step="any" min="0" value={defaultDiscount} onChange={(e) => setDefaultDiscount(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-amber-300 bg-amber-50/40 text-sm tabular-nums" />
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
@@ -582,6 +601,22 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
           onClose={() => setShowScanner(false)}
         />
       )}
+
+      <PinConfirmModal
+        open={Boolean(deleteTarget)}
+        title={lang === 'bn' ? 'পণ্য ডিলিট সিকিউরিটি' : 'Confirm Product Delete'}
+        description={
+          deleteTarget
+            ? lang === 'bn'
+              ? `"${deleteTarget.name}" স্টক তালিকা থেকে মুছে ফেলতে মালিকের পুঁজি ও লাভ সিকিউরিটি পিন দিন।`
+              : `Enter Owner Security PIN to delete "${deleteTarget.name}".`
+            : ''
+        }
+        expectedPin={store.ownerPin || '1234'}
+        lang={lang}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 };

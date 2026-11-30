@@ -135,8 +135,8 @@ export const AppUpdateManager: React.FC<Props> = ({ lang }) => {
         <div className="p-5 space-y-4">
           <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
             {lang === 'bn'
-              ? 'মোস্তফা মুদি স্টোর অ্যাপে নতুন আপডেট ও সংশোধন যুক্ত হয়েছে। আপডেট নিলে পুরাতন ভার্সন পরিবর্তন হয়ে নতুন ভার্সন চালু হবে।'
-              : 'A new update with latest improvements is ready for Mostofa Mudi Store.'}
+              ? 'মা-বাবার দোয়া জেনারেল স্টোর অ্যাপে নতুন আপডেট ও সংশোধন যুক্ত হয়েছে। আপডেট নিলে পুরাতন ভার্সন পরিবর্তন হয়ে নতুন ভার্সন চালু হবে।'
+              : 'A new update with latest improvements is ready for Ma-Babar Doya General Store.'}
           </p>
 
           <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 flex items-start gap-2.5 text-xs text-emerald-900">

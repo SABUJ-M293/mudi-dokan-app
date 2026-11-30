@@ -10,6 +10,7 @@ import {
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { getTodayISO, maskPhone } from '../i18n';
 import { StaffMember } from '../types';
+import { STORE_BRAND } from '../constants/storeBranding';
 
 interface BranchSeedInput {
   storeId: string;
@@ -70,8 +71,8 @@ function addStoreDocToBatch(
     phone: cfg.phone,
     address: cfg.address,
     ownerPin: '1234',
-    bkashNumber: cfg.phone,
-    nagadNumber: cfg.phone,
+    bkashNumber: STORE_BRAND.primaryPhone,
+    nagadNumber: STORE_BRAND.secondaryPhone,
     publicPortalEnabled: true,
     seeded: false,
     managerEmails,
@@ -107,8 +108,8 @@ function addBranchSubcollectionsToBatch(
     name: cfg.name,
     nameEn: cfg.nameEn,
     area: cfg.area,
-    bkashNumber: cfg.phone,
-    nagadNumber: cfg.phone,
+    bkashNumber: STORE_BRAND.primaryPhone,
+    nagadNumber: STORE_BRAND.secondaryPhone,
     publicPortalEnabled: true,
     createdAt: ts,
     updatedAt: ts,
@@ -381,38 +382,69 @@ export async function ensureMultiBranchSeeded(uid: string, rawEmail: string): Pr
     const b1Done = b1Exists && b1DocData?.seeded === true;
     const b2Done = b2Exists && b2DocData?.seeded === true;
     if (b1Done && b2Done) {
-      // One-time safe rename if branches still have the old template name
+      // Safe auto-migration if branches still have older template branding or address
       const migrateBatch = writeBatch(db);
       let hasRename = false;
       const renameTs = serverTimestamp();
-      if (b1Doc && b1DocData?.ownerUid === uid && b1DocData?.name === 'বিসমিল্লাহ মুদি স্টোর — শাখা ১') {
+      const oldB1Names = ['বিসমিল্লাহ মুদি স্টোর — শাখা ১', 'মোস্তফা মুদি স্টোর — শাখা ১'];
+      const oldB2Names = ['বিসমিল্লাহ মুদি স্টোর — শাখা ২', 'মোস্তফা মুদি স্টোর — শাখা ২'];
+      const b1NeedsUpgrade =
+        b1Doc &&
+        b1DocData?.ownerUid === uid &&
+        (oldB1Names.includes(String(b1DocData?.name || '')) ||
+          b1DocData?.address === 'কলেজ রোড, মিরপুর-১০, ঢাকা');
+      const b2NeedsUpgrade =
+        b2Doc &&
+        b2DocData?.ownerUid === uid &&
+        (oldB2Names.includes(String(b2DocData?.name || '')) ||
+          b2DocData?.address === 'সেক্টর-৭, উত্তরা, ঢাকা');
+
+      if (b1NeedsUpgrade && b1Doc) {
         migrateBatch.update(b1Doc.ref, {
-          name: 'মোস্তফা মুদি স্টোর — শাখা ১',
-          nameEn: 'Mostofa Mudi Store — Branch 1',
+          name: `${STORE_BRAND.nameBn} — শাখা ১`,
+          nameEn: `${STORE_BRAND.nameEn} — Branch 1`,
+          phone: STORE_BRAND.phonesShort,
+          address: STORE_BRAND.addressBn,
+          bkashNumber: STORE_BRAND.primaryPhone,
+          nagadNumber: STORE_BRAND.secondaryPhone,
           updatedAt: renameTs,
         });
         migrateBatch.update(doc(db, 'stores', branch1Id, 'publicProfile', 'info'), {
-          name: 'মোস্তফা মুদি স্টোর — শাখা ১',
-          nameEn: 'Mostofa Mudi Store — Branch 1',
+          name: `${STORE_BRAND.nameBn} — শাখা ১`,
+          nameEn: `${STORE_BRAND.nameEn} — Branch 1`,
+          area: 'কাশিমপুর, গাজীপুর সিটি',
+          bkashNumber: STORE_BRAND.primaryPhone,
+          nagadNumber: STORE_BRAND.secondaryPhone,
           updatedAt: renameTs,
         });
         hasRename = true;
       }
-      if (b2Doc && b2DocData?.ownerUid === uid && b2DocData?.name === 'বিসমিল্লাহ মুদি স্টোর — শাখা ২') {
+      if (b2NeedsUpgrade && b2Doc) {
         migrateBatch.update(b2Doc.ref, {
-          name: 'মোস্তফা মুদি স্টোর — শাখা ২',
-          nameEn: 'Mostofa Mudi Store — Branch 2',
+          name: `${STORE_BRAND.nameBn} — শাখা ২`,
+          nameEn: `${STORE_BRAND.nameEn} — Branch 2`,
+          phone: STORE_BRAND.phonesShort,
+          address: STORE_BRAND.addressBn,
+          bkashNumber: STORE_BRAND.primaryPhone,
+          nagadNumber: STORE_BRAND.secondaryPhone,
           updatedAt: renameTs,
         });
         migrateBatch.update(doc(db, 'stores', branch2Id, 'publicProfile', 'info'), {
-          name: 'মোস্তফা মুদি স্টোর — শাখা ২',
-          nameEn: 'Mostofa Mudi Store — Branch 2',
+          name: `${STORE_BRAND.nameBn} — শাখা ২`,
+          nameEn: `${STORE_BRAND.nameEn} — Branch 2`,
+          area: 'কাশিমপুর, গাজীপুর সিটি',
+          bkashNumber: STORE_BRAND.primaryPhone,
+          nagadNumber: STORE_BRAND.secondaryPhone,
           updatedAt: renameTs,
         });
         hasRename = true;
       }
       if (hasRename) {
-        await migrateBatch.commit();
+        try {
+          await migrateBatch.commit();
+        } catch (migErr) {
+          console.warn('Store branding migration skipped/deferred:', migErr);
+        }
       }
       return;
     }
@@ -446,11 +478,11 @@ export async function ensureMultiBranchSeeded(uid: string, rawEmail: string): Pr
     uid,
     ownerEmail: email,
     branchNumber: 1,
-    name: 'মোস্তফা মুদি স্টোর — শাখা ১',
-    nameEn: 'Mostofa Mudi Store — Branch 1',
-    phone: '01711-000001',
-    address: 'কলেজ রোড, মিরপুর-১০, ঢাকা',
-    area: 'মিরপুর-১০, ঢাকা',
+    name: `${STORE_BRAND.nameBn} — শাখা ১`,
+    nameEn: `${STORE_BRAND.nameEn} — Branch 1`,
+    phone: STORE_BRAND.phonesShort,
+    address: STORE_BRAND.addressBn,
+    area: 'কাশিমপুর, গাজীপুর সিটি',
     initialCapital: 180000,
     openingCash: 6500,
     manager: {
@@ -529,11 +561,11 @@ export async function ensureMultiBranchSeeded(uid: string, rawEmail: string): Pr
     uid,
     ownerEmail: email,
     branchNumber: 2,
-    name: 'মোস্তফা মুদি স্টোর — শাখা ২',
-    nameEn: 'Mostofa Mudi Store — Branch 2',
-    phone: '01811-000002',
-    address: 'সেক্টর-৭, উত্তরা, ঢাকা',
-    area: 'উত্তরা সেক্টর-৭, ঢাকা',
+    name: `${STORE_BRAND.nameBn} — শাখা ২`,
+    nameEn: `${STORE_BRAND.nameEn} — Branch 2`,
+    phone: STORE_BRAND.phonesShort,
+    address: STORE_BRAND.addressBn,
+    area: 'কাশিমপুর, গাজীপুর সিটি',
     initialCapital: 140000,
     openingCash: 4800,
     manager: {
@@ -633,11 +665,11 @@ export async function createThirdBranch(
     uid,
     ownerEmail,
     branchNumber: 3,
-    name: name.trim() || 'মোস্তফা মুদি স্টোর — শাখা ৩',
-    nameEn: nameEn.trim() || 'Mostofa Mudi Store — Branch 3',
-    phone: phone.trim() || '01911-000003',
-    address: address.trim() || 'ধানমন্ডি, ঢাকা',
-    area: address.trim() || 'ধানমন্ডি, ঢাকা',
+    name: name.trim() || `${STORE_BRAND.nameBn} — শাখা ৩`,
+    nameEn: nameEn.trim() || `${STORE_BRAND.nameEn} — Branch 3`,
+    phone: phone.trim() || STORE_BRAND.phonesShort,
+    address: address.trim() || STORE_BRAND.addressBn,
+    area: address.trim() || 'কাশিমপুর, গাজীপুর সিটি',
     initialCapital: 100000,
     openingCash: 3000,
     manager: {

@@ -69,34 +69,34 @@ export const StoreSettingsModal: React.FC<Props> = ({ store, lang, onClose, onTo
         <form onSubmit={handleSave} className="p-5 space-y-3.5 overflow-y-auto">
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'দোকানের নাম (বাংলা) *' : 'Store Name (Bangla) *'}</label>
-            <input type="text" required value={name} onChange={(e) => setName(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm" />
+            <input type="text" required maxLength={120} value={name} onChange={(e) => setName(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm" />
           </div>
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'দোকানের নাম (English)' : 'Store Name (English)'}</label>
-            <input type="text" value={nameEn} onChange={(e) => setNameEn(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm" />
+            <input type="text" maxLength={120} value={nameEn} onChange={(e) => setNameEn(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm" />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'দোকানের মোবাইল *' : 'Phone *'}</label>
-              <input type="tel" required value={phone} onChange={(e) => setPhone(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums" />
+              <input type="tel" required maxLength={30} value={phone} onChange={(e) => setPhone(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums" />
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'মালিকের পিন (৪+ সংখ্যা) *' : 'Owner PIN *'}</label>
-              <input type="text" required minLength={4} value={ownerPin} onChange={(e) => setOwnerPin(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm font-mono" />
+              <input type="text" required minLength={4} maxLength={12} value={ownerPin} onChange={(e) => setOwnerPin(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm font-mono" />
             </div>
           </div>
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'দোকানের ঠিকানা *' : 'Address *'}</label>
-            <input type="text" required value={address} onChange={(e) => setAddress(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm" />
+            <input type="text" required maxLength={240} value={address} onChange={(e) => setAddress(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm" />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">bKash Number (QR)</label>
-              <input type="tel" value={bkash} onChange={(e) => setBkash(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums" />
+              <input type="tel" maxLength={30} value={bkash} onChange={(e) => setBkash(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums" />
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Nagad Number (QR)</label>
-              <input type="tel" value={nagad} onChange={(e) => setNagad(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums" />
+              <input type="tel" maxLength={30} value={nagad} onChange={(e) => setNagad(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums" />
             </div>
           </div>
           <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">

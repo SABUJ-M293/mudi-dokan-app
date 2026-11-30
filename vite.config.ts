@@ -12,12 +12,12 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'prompt',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png'],
+        includeAssets: ['assets/aistudio/image_0fb7add2.png', 'icon.svg', 'apple-touch-icon.png'],
         manifest: {
           id: '/',
-          name: 'মোস্তফা মুদি স্টোর — Multi-Branch TallyKhata',
-          short_name: 'মোস্তফা স্টোর',
-          description: 'Multi-branch Bangladeshi grocery store POS, purchase, due khata, cashbox, stock & owner profit system.',
+          name: 'মা-বাবার দোয়া জেনারেল স্টোর — TallyKhata',
+          short_name: 'মা-বাবার দোয়া',
+          description: 'মা-বাবার দোয়া জেনারেল স্টোর — ১নং তোফায়েল মার্কেট, কাশিমপুর, গাজীপুর সিটি।',
           theme_color: '#059669',
           background_color: '#f8fafc',
           display: 'standalone',
