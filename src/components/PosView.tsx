@@ -1,14 +1,21 @@
 import React, { useState } from 'react';
 import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
-import { Camera, MapPin, Plus, ScanBarcode, Search, ShoppingBag, Trash2, UserCheck, UserPlus, X } from 'lucide-react';
+import { Camera, MapPin, Minus, Plus, ScanBarcode, Search, ShoppingBag, Trash2, UserCheck, UserPlus, X } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { Customer, Language, Product, Purchase, Sale, SaleItem, StaffMember, StoreConfig, UserRole } from '../types';
 import { UNITS, formatMoney, generateDocId, getCategoryLabel, getTodayISO, maskPhone } from '../i18n';
 import { findMatchByBarcode, resolveProductDisplay } from '../utils/productMeta';
 import { resolveCustomerIdentity, saveCustomerMetaOverride, suggestNextSerialNo } from '../utils/customerMeta';
+import { bnToEnDigits, parseFlexNumber, sanitizeFlexDecimalInput } from '../utils/numberInput';
 import { ProductThumb } from './ProductThumb';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { CustomerPhotoModal } from './CustomerPhotoModal';
+
+type CartDraftItem = SaleItem & {
+  qtyText: string;
+  priceText: string;
+  discountText: string;
+};
 
 interface Props {
   store: StoreConfig;
@@ -41,13 +48,13 @@ export const PosView: React.FC<Props> = ({
   const [searchFocused, setSearchFocused] = useState(false);
   const [showProductList, setShowProductList] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
-  const [cart, setCart] = useState<SaleItem[]>([]);
+  const [cart, setCart] = useState<CartDraftItem[]>([]);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('cash_walkin');
   const [saleDate, setSaleDate] = useState<string>(getTodayISO(0));
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'mobile' | 'due'>('cash');
   const [mobileProvider, setMobileProvider] = useState('bKash');
   const [mobileTrx, setMobileTrx] = useState('');
-  const [extraDiscount, setExtraDiscount] = useState<number>(0);
+  const [extraDiscountInput, setExtraDiscountInput] = useState<string>('');
   const [paidInput, setPaidInput] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -85,10 +92,10 @@ export const PosView: React.FC<Props> = ({
   const [showCartItemAdder, setShowCartItemAdder] = useState(false);
   const [selectedStockPickId, setSelectedStockPickId] = useState('');
   const [customItemName, setCustomItemName] = useState('');
-  const [customItemUnit, setCustomItemUnit] = useState('pcs');
+  const [customItemUnit, setCustomItemUnit] = useState('পিস');
   const [customItemQty, setCustomItemQty] = useState('1');
   const [customItemPrice, setCustomItemPrice] = useState('');
-  const [customItemDiscount, setCustomItemDiscount] = useState('0');
+  const [customItemDiscount, setCustomItemDiscount] = useState('');
 
   const filteredProducts = products.filter((p) => {
     const meta = resolveProductDisplay(store.id, p);
@@ -144,7 +151,14 @@ export const PosView: React.FC<Props> = ({
         const gross = nextQty * curr.price;
         const nextDisc = Math.min(gross, Number(((curr.itemDiscount || 0) + unitDefDiscount).toFixed(2)));
         const lineTotal = Math.max(0, Number((gross - nextDisc).toFixed(2)));
-        copy[existingIdx] = { ...curr, qty: nextQty, itemDiscount: nextDisc, total: lineTotal };
+        copy[existingIdx] = {
+          ...curr,
+          qty: nextQty,
+          qtyText: String(nextQty),
+          itemDiscount: nextDisc,
+          discountText: nextDisc > 0 ? String(nextDisc) : '',
+          total: lineTotal,
+        };
         return copy;
       }
       const safeDisc = Math.min(p.sellingPrice, unitDefDiscount);
@@ -155,9 +169,12 @@ export const PosView: React.FC<Props> = ({
           name: p.name,
           unit: p.unit,
           qty: 1,
+          qtyText: '1',
           price: p.sellingPrice,
+          priceText: p.sellingPrice > 0 ? String(p.sellingPrice) : '',
           purchasePrice: p.purchasePrice,
           itemDiscount: safeDisc,
+          discountText: safeDisc > 0 ? String(safeDisc) : '',
           total: Math.max(0, Number((p.sellingPrice - safeDisc).toFixed(2))),
         },
       ];
@@ -180,10 +197,10 @@ export const PosView: React.FC<Props> = ({
       // Matched in catalog / metadata even if not in inventory stock -> populate Add Item form with price & discount
       setSelectedStockPickId('');
       setCustomItemName(matched.name);
-      setCustomItemUnit(matched.unit || 'pcs');
+      setCustomItemUnit(matched.unit || 'পিস');
       setCustomItemQty('1');
       setCustomItemPrice(String(matched.sellingPrice));
-      setCustomItemDiscount(String(matched.defaultDiscount || 0));
+      setCustomItemDiscount(matched.defaultDiscount ? String(matched.defaultDiscount) : '');
       setShowCartItemAdder(true);
       onToast(
         lang === 'bn'
@@ -201,58 +218,77 @@ export const PosView: React.FC<Props> = ({
     );
   };
 
+  // Every time a stock product is picked from the dropdown, directly add/increment +1 in cart!
   const handleSelectStockOption = (prodId: string) => {
-    setSelectedStockPickId(prodId);
     if (!prodId) return;
     const found = products.find((p) => p.id === prodId);
+    setSelectedStockPickId('');
     if (!found) return;
-    const meta = resolveProductDisplay(store.id, found);
-    setCustomItemName(found.name);
-    setCustomItemUnit(found.unit || 'pcs');
-    setCustomItemQty('1');
-    setCustomItemPrice(String(found.sellingPrice));
-    setCustomItemDiscount(String(meta.defaultDiscount || 0));
+    addProductToCart(found);
+    onToast(
+      lang === 'bn'
+        ? `${found.name} ঝুড়িতে যোগ/বৃদ্ধি করা হয়েছে`
+        : `${found.name} added/incremented in cart`
+    );
   };
 
   const addCustomItemToCart = (e: React.FormEvent) => {
     e.preventDefault();
-    const qty = parseFloat(customItemQty) || 1;
-    const price = parseFloat(customItemPrice) || 0;
-    const disc = Math.max(0, parseFloat(customItemDiscount) || 0);
-    if (!customItemName.trim() || price < 0) return;
+    const qty = parseFlexNumber(customItemQty);
+    const price = parseFlexNumber(customItemPrice);
+    const disc = Math.max(0, parseFlexNumber(customItemDiscount));
+    const cleanName = customItemName.trim();
+    if (!cleanName || price < 0) return;
+    if (qty <= 0) {
+      onToast(lang === 'bn' ? 'সঠিক পরিমাণ (Qty) লিখুন' : 'Enter a valid quantity', 'warning');
+      return;
+    }
 
-    const pickedProd = selectedStockPickId
-      ? products.find(
-          (p) => p.id === selectedStockPickId && p.name.trim().toLowerCase() === customItemName.trim().toLowerCase()
-        )
-      : undefined;
-
-    const gross = qty * price;
-    const safeDisc = Math.min(gross, disc);
-    const lineTotal = Math.max(0, Number((gross - safeDisc).toFixed(2)));
-    setCart((prev) => [
-      ...prev,
-      {
-        productId: pickedProd ? pickedProd.id : generateDocId('custom'),
-        name: customItemName.trim(),
-        unit: customItemUnit,
-        qty,
-        price,
-        purchasePrice: pickedProd ? pickedProd.purchasePrice : price * 0.85,
-        itemDiscount: safeDisc,
-        total: lineTotal,
-      },
-    ]);
+    const existingIdx = cart.findIndex(
+      (c) => c.name.trim().toLowerCase() === cleanName.toLowerCase() && c.price === price
+    );
+    if (existingIdx >= 0) {
+      const curr = cart[existingIdx];
+      const nextQty = Number((curr.qty + qty).toFixed(2));
+      const gross = nextQty * price;
+      const nextDisc = Math.min(gross, Number(((curr.itemDiscount || 0) + disc).toFixed(2)));
+      updateCartDraftLine(existingIdx, {
+        qty: nextQty,
+        qtyText: String(nextQty),
+        itemDiscount: nextDisc,
+        discountText: nextDisc > 0 ? String(nextDisc) : '',
+      });
+    } else {
+      const gross = qty * price;
+      const safeDisc = Math.min(gross, disc);
+      const lineTotal = Math.max(0, Number((gross - safeDisc).toFixed(2)));
+      setCart((prev) => [
+        ...prev,
+        {
+          productId: generateDocId('custom'),
+          name: cleanName,
+          unit: customItemUnit.trim() || 'পিস',
+          qty,
+          qtyText: String(qty),
+          price,
+          priceText: price > 0 ? String(price) : '',
+          purchasePrice: price * 0.85,
+          itemDiscount: safeDisc,
+          discountText: safeDisc > 0 ? String(safeDisc) : '',
+          total: lineTotal,
+        },
+      ]);
+    }
     setSelectedStockPickId('');
     setCustomItemName('');
     setCustomItemPrice('');
     setCustomItemQty('1');
-    setCustomItemDiscount('0');
+    setCustomItemDiscount('');
     setShowCartItemAdder(false);
     onToast(lang === 'bn' ? 'পণ্য ঝুড়িতে যোগ হয়েছে' : 'Item added to cart');
   };
 
-  const updateCartLine = (idx: number, patch: Partial<SaleItem>) => {
+  const updateCartDraftLine = (idx: number, patch: Partial<CartDraftItem>) => {
     setCart((prev) => {
       const copy = [...prev];
       const merged = { ...copy[idx], ...patch };
@@ -265,6 +301,18 @@ export const PosView: React.FC<Props> = ({
     });
   };
 
+  const stepCartQty = (idx: number, delta: number) => {
+    const curr = cart[idx];
+    if (!curr) return;
+    const nextQty = Math.max(1, Number(((curr.qty || 0) + delta).toFixed(2)));
+    const prod = products.find((p) => p.id === curr.productId);
+    if (prod && delta > 0 && nextQty > prod.stock) {
+      onToast(lang === 'bn' ? 'স্টকে এর বেশি নেই' : 'Max stock reached', 'warning');
+      return;
+    }
+    updateCartDraftLine(idx, { qty: nextQty, qtyText: String(nextQty) });
+  };
+
   const removeCartLine = (idx: number) => {
     setCart((prev) => prev.filter((_, i) => i !== idx));
   };
@@ -272,7 +320,8 @@ export const PosView: React.FC<Props> = ({
   const rawSubtotal = cart.reduce((acc, i) => acc + i.qty * i.price, 0);
   const itemDiscountTotal = cart.reduce((acc, i) => acc + (i.itemDiscount || 0), 0);
   const afterItemDisc = Math.max(0, rawSubtotal - itemDiscountTotal);
-  const safeExtraDisc = Math.max(0, Math.min(afterItemDisc, extraDiscount || 0));
+  const extraDiscountVal = parseFlexNumber(extraDiscountInput);
+  const safeExtraDisc = Math.max(0, Math.min(afterItemDisc, extraDiscountVal));
   const totalDiscount = Number((itemDiscountTotal + safeExtraDisc).toFixed(2));
   const grandTotal = Math.max(0, Number((afterItemDisc - safeExtraDisc).toFixed(2)));
 
@@ -281,7 +330,7 @@ export const PosView: React.FC<Props> = ({
       ? paymentMethod === 'due'
         ? 0
         : grandTotal
-      : Math.max(0, Number(paidInput) || 0);
+      : Math.max(0, parseFlexNumber(paidInput));
   if (paidAmount > grandTotal) paidAmount = grandTotal;
   const dueAmount = Math.max(0, Number((grandTotal - paidAmount).toFixed(2)));
 
@@ -295,10 +344,11 @@ export const PosView: React.FC<Props> = ({
 
     const authEmails = store.authorizedEmails?.length ? store.authorizedEmails : [store.ownerEmail];
     const batch = writeBatch(db);
+    const cleanCustPhone = bnToEnDigits(newCustPhone.trim()) || '01700000000';
     batch.set(doc(db, 'stores', store.id, 'customers', custId), {
       ownerUid: store.ownerUid,
       name: newCustName.trim(),
-      phone: newCustPhone.trim() || '01700000000',
+      phone: cleanCustPhone,
       address: newCustAddr.trim(),
       customerType: resolvedType,
       isTemporary: isTemp,
@@ -313,7 +363,7 @@ export const PosView: React.FC<Props> = ({
     batch.set(doc(db, 'stores', store.id, 'publicCustomers', custId), {
       ownerUid: store.ownerUid,
       name: newCustName.trim(),
-      maskedPhone: maskPhone(newCustPhone.trim()),
+      maskedPhone: maskPhone(cleanCustPhone),
       customerType: resolvedType,
       dueDate: resolvedType === 'credit' ? newCustDueDate : '',
       totalPurchased: 0,
@@ -328,7 +378,7 @@ export const PosView: React.FC<Props> = ({
     try {
       await batch.commit();
       saveCustomerMetaOverride(store.id, custId, {
-        serialNo: newCustSerial.trim() || suggestNextSerialNo(store.id, resolvedType, customers),
+        serialNo: bnToEnDigits(newCustSerial.trim()) || suggestNextSerialNo(store.id, resolvedType, customers),
         photoUrl: newCustPhoto || undefined,
       });
       setSelectedCustomerId(custId);
@@ -365,6 +415,13 @@ export const PosView: React.FC<Props> = ({
 
   const handleCompleteSale = async () => {
     if (cart.length === 0 || submitting) return;
+    if (cart.some((i) => i.qty <= 0)) {
+      onToast(
+        lang === 'bn' ? 'প্রতিটি পণ্যের সঠিক পরিমাণ (০-এর বেশি) লিখুন।' : 'Enter a valid quantity (> 0) for each item.',
+        'warning'
+      );
+      return;
+    }
     const selectedCust = customers.find((c) => c.id === selectedCustomerId);
 
     if (dueAmount > 0 && (!selectedCust || selectedCust.customerType === 'cash')) {
@@ -402,6 +459,11 @@ export const PosView: React.FC<Props> = ({
     const salesmanName = chosenStaff ? chosenStaff.name : userRole === 'owner' ? (lang === 'bn' ? 'মালিক (কাউন্টার)' : 'Owner') : '';
     const salesmanEmail = chosenStaff ? chosenStaff.email : currentUserEmail.toLowerCase();
 
+    const cleanCartItems: SaleItem[] = cart.map(({ qtyText: _qt, priceText: _pt, discountText: _dt, ...rest }) => ({
+      ...rest,
+      unit: rest.unit.trim() || 'পিস',
+    }));
+
     const batch = writeBatch(db);
     const ts = serverTimestamp();
 
@@ -417,7 +479,7 @@ export const PosView: React.FC<Props> = ({
       mobileInfo,
       salesmanName,
       salesmanEmail,
-      items: cart,
+      items: cleanCartItems,
       subtotal: Number(rawSubtotal.toFixed(2)),
       itemDiscountTotal: Number(itemDiscountTotal.toFixed(2)),
       extraDiscount: Number(safeExtraDisc.toFixed(2)),
@@ -439,7 +501,7 @@ export const PosView: React.FC<Props> = ({
       customerId: selectedCust ? selectedCust.id : 'cash_walkin',
       customerName,
       paymentMethod,
-      items: cart.map((i) => ({
+      items: cleanCartItems.map((i) => ({
         name: i.name,
         unit: i.unit,
         qty: i.qty,
@@ -458,7 +520,7 @@ export const PosView: React.FC<Props> = ({
       updatedAt: ts,
     });
 
-    cart.forEach((item) => {
+    cleanCartItems.forEach((item) => {
       const prod = products.find((p) => p.id === item.productId);
       if (prod) {
         const nextStock = Math.max(0, Number((prod.stock - item.qty).toFixed(2)));
@@ -497,7 +559,7 @@ export const PosView: React.FC<Props> = ({
         customerSerialNo: custIdentity?.serialNo || '',
       };
       setCart([]);
-      setExtraDiscount(0);
+      setExtraDiscountInput('');
       setPaidInput('');
       setMobileTrx('');
       onToast(
@@ -520,10 +582,10 @@ export const PosView: React.FC<Props> = ({
   const openManualAddWithQuery = (prefillName: string) => {
     setSelectedStockPickId('');
     setCustomItemName(prefillName.trim());
-    setCustomItemUnit('pcs');
+    setCustomItemUnit('পিস');
     setCustomItemQty('1');
     setCustomItemPrice('');
-    setCustomItemDiscount('0');
+    setCustomItemDiscount('');
     setShowCartItemAdder(true);
     setSearchFocused(false);
     setSearch('');
@@ -616,6 +678,7 @@ export const PosView: React.FC<Props> = ({
               {filteredProducts.slice(0, 8).map((p) => {
                 const out = p.stock <= 0;
                 const meta = resolveProductDisplay(store.id, p);
+                const inCartCount = cart.find((c) => c.productId === p.id)?.qty || 0;
                 return (
                   <button
                     key={p.id}
@@ -624,9 +687,11 @@ export const PosView: React.FC<Props> = ({
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => {
                       addProductToCart(p);
-                      setSearch('');
-                      setSearchFocused(false);
-                      onToast(`${p.name} ঝুড়িতে যোগ হয়েছে`);
+                      onToast(
+                        lang === 'bn'
+                          ? `${p.name} ঝুড়িতে যোগ হয়েছে (${inCartCount + 1})`
+                          : `${p.name} added (${inCartCount + 1})`
+                      );
                     }}
                     className="w-full text-left px-3.5 py-2.5 flex items-center justify-between gap-2 hover:bg-emerald-50/70 disabled:opacity-50"
                   >
@@ -641,7 +706,14 @@ export const PosView: React.FC<Props> = ({
                         size="sm"
                       />
                       <div className="min-w-0">
-                        <div className="text-xs font-bold text-slate-900 truncate">{p.name}</div>
+                        <div className="text-xs font-bold text-slate-900 truncate flex items-center gap-1.5">
+                          <span className="truncate">{p.name}</span>
+                          {inCartCount > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold shrink-0 tabular-nums">
+                              {lang === 'bn' ? `ঝুড়িতে ${inCartCount}` : `×${inCartCount}`}
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[11px] text-slate-500 truncate">
                           {meta.company} · {lang === 'bn' ? 'স্টক' : 'Stock'}: {p.stock} {p.unit}
                         </div>
@@ -807,7 +879,7 @@ export const PosView: React.FC<Props> = ({
                 type="button"
                 onClick={() => {
                   setCart([]);
-                  setExtraDiscount(0);
+                  setExtraDiscountInput('');
                   setPaidInput('');
                 }}
                 className="text-xs font-semibold text-red-600 hover:underline px-1.5"
@@ -818,89 +890,96 @@ export const PosView: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Inline "+ পণ্য যোগ" Drawer: Product Select Option + Free Text Typing even if not in stock */}
+        {/* Shared Bangla/English Units Datalist */}
+        <datalist id="pos-units-list">
+          {UNITS.map((u) => (
+            <option key={u} value={u} />
+          ))}
+        </datalist>
+
+        {/* Inline "+ পণ্য যোগ" Drawer: Stock Auto-Increment Picker + Custom Bangla/English Item Entry */}
         {showCartItemAdder && (
           <div className="p-3.5 bg-indigo-50/70 border-b border-indigo-200 space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-indigo-900">
                 {lang === 'bn'
-                  ? 'স্টক থেকে পণ্য সিলেক্ট করুন অথবা স্টকে না থাকলে নিচে নিজে লিখুন'
-                  : 'Select a product or type any item (even if not in stock)'}
+                  ? 'স্টক থেকে সিলেক্ট করলেই ঝুড়িতে +১ যোগ হবে অথবা নিচে হাতে লিখুন'
+                  : 'Pick stock to add (+1 per select) or type a custom item'}
               </span>
-              <button onClick={() => setShowCartItemAdder(false)} className="text-slate-500 hover:text-slate-800">
+              <button type="button" onClick={() => setShowCartItemAdder(false)} className="text-slate-500 hover:text-slate-800">
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={addCustomItemToCart} className="grid grid-cols-12 gap-2">
-              <div className="col-span-12 space-y-1.5">
-                <label className="block text-[11px] font-bold text-indigo-950">
-                  {lang === 'bn' ? 'নতুন পণ্যের নাম (পণ্য সিলেক্ট করুন অথবা হাতে লিখুন) *' : 'Item Name (Pick or Type) *'}
-                </label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                  <select
-                    value={selectedStockPickId}
-                    onChange={(e) => handleSelectStockOption(e.target.value)}
-                    className="min-h-[36px] px-2.5 rounded-lg border border-indigo-200 bg-white text-xs font-medium text-slate-800"
-                  >
-                    <option value="">
-                      {lang === 'bn' ? '-- স্টক থেকে পণ্য সিলেক্ট করুন --' : '-- Select from stock --'}
+            <div className="space-y-1">
+              <label className="block text-[11px] font-bold text-indigo-950">
+                {lang === 'bn' ? 'স্টক থেকে দ্রুত সিলেক্ট (যতবার সিলেক্ট করবেন তত পরিমাণ বাড়বে)' : 'Quick Select from Stock (+1 each pick)'}
+              </label>
+              <select
+                value={selectedStockPickId}
+                onChange={(e) => handleSelectStockOption(e.target.value)}
+                className="w-full min-h-[38px] px-2.5 rounded-lg border border-indigo-300 bg-white text-xs font-semibold text-slate-900"
+              >
+                <option value="">
+                  {lang === 'bn' ? '-- স্টক থেকে পণ্য সিলেক্ট করলে +১ যোগ হবে --' : '-- Select stock item to add +1 --'}
+                </option>
+                {products.map((p) => {
+                  const qtyInCart = cart.find((c) => c.productId === p.id)?.qty || 0;
+                  return (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({formatMoney(p.sellingPrice)}/{p.unit}){qtyInCart > 0 ? ` — ঝুড়িতে: ${qtyInCart}` : ''}
                     </option>
-                    {products.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} ({formatMoney(p.sellingPrice)}/{p.unit})
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    type="text"
-                    required
-                    value={customItemName}
-                    onChange={(e) => {
-                      setCustomItemName(e.target.value);
-                      if (selectedStockPickId) setSelectedStockPickId('');
-                    }}
-                    placeholder={lang === 'bn' ? 'স্টকে না থাকলে এখানে নাম লিখুন *' : 'Or type item name *'}
-                    className="min-h-[36px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs"
-                  />
-                </div>
+                  );
+                })}
+              </select>
+            </div>
+
+            <form onSubmit={addCustomItemToCart} className="grid grid-cols-12 gap-2 pt-1 border-t border-indigo-200/80">
+              <div className="col-span-12">
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  {lang === 'bn' ? 'অথবা নিজে পণ্যের নাম লিখুন (বাংলা/ইংরেজি) *' : 'Or Type Custom Item Name *'}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={customItemName}
+                  onChange={(e) => setCustomItemName(e.target.value)}
+                  placeholder={lang === 'bn' ? 'পণ্যের নাম লিখুন *' : 'Type item name *'}
+                  className="w-full min-h-[36px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs"
+                />
               </div>
 
               <div className="col-span-4 sm:col-span-3">
                 <label className="block text-[10px] text-slate-600 mb-0.5">{lang === 'bn' ? 'পরিমাণ *' : 'Qty *'}</label>
                 <input
-                  type="number"
-                  step="any"
-                  min="0.05"
+                  type="text"
+                  inputMode="decimal"
                   required
                   value={customItemQty}
-                  onChange={(e) => setCustomItemQty(e.target.value)}
+                  onChange={(e) => setCustomItemQty(sanitizeFlexDecimalInput(e.target.value))}
+                  placeholder="1"
                   className="w-full min-h-[36px] px-2 rounded-lg border border-slate-200 bg-white text-xs tabular-nums"
                 />
               </div>
               <div className="col-span-4 sm:col-span-3">
                 <label className="block text-[10px] text-slate-600 mb-0.5">{lang === 'bn' ? 'একক' : 'Unit'}</label>
-                <select
+                <input
+                  type="text"
+                  list="pos-units-list"
                   value={customItemUnit}
                   onChange={(e) => setCustomItemUnit(e.target.value)}
-                  className="w-full min-h-[36px] px-1.5 rounded-lg border border-slate-200 bg-white text-xs"
-                >
-                  {UNITS.map((u) => (
-                    <option key={u} value={u}>
-                      {u}
-                    </option>
-                  ))}
-                </select>
+                  placeholder={lang === 'bn' ? 'পিস/কেজি' : 'Unit'}
+                  className="w-full min-h-[36px] px-2 rounded-lg border border-slate-200 bg-white text-xs"
+                />
               </div>
               <div className="col-span-4 sm:col-span-3">
                 <label className="block text-[10px] text-slate-600 mb-0.5">{lang === 'bn' ? 'দর (৳) *' : 'Price (৳) *'}</label>
                 <input
-                  type="number"
-                  step="any"
-                  min="0"
+                  type="text"
+                  inputMode="decimal"
                   required
                   value={customItemPrice}
-                  onChange={(e) => setCustomItemPrice(e.target.value)}
+                  onChange={(e) => setCustomItemPrice(sanitizeFlexDecimalInput(e.target.value))}
                   placeholder="0"
                   className="w-full min-h-[36px] px-2 rounded-lg border border-slate-200 bg-white text-xs tabular-nums"
                 />
@@ -908,11 +987,11 @@ export const PosView: React.FC<Props> = ({
               <div className="col-span-6 sm:col-span-3">
                 <label className="block text-[10px] text-slate-600 mb-0.5">{lang === 'bn' ? 'ছাড় (৳)' : 'Disc (৳)'}</label>
                 <input
-                  type="number"
-                  min="0"
-                  step="any"
+                  type="text"
+                  inputMode="decimal"
                   value={customItemDiscount}
-                  onChange={(e) => setCustomItemDiscount(e.target.value)}
+                  onChange={(e) => setCustomItemDiscount(sanitizeFlexDecimalInput(e.target.value))}
+                  placeholder="0"
                   className="w-full min-h-[36px] px-2 rounded-lg border border-slate-200 bg-white text-xs tabular-nums"
                 />
               </div>
@@ -1076,53 +1155,84 @@ export const PosView: React.FC<Props> = ({
                     </button>
                   </div>
                 </div>
-                <div className="grid grid-cols-4 gap-1.5 text-[11px]">
-                  <div>
+                <div className="grid grid-cols-12 gap-1.5 text-[11px] items-end">
+                  <div className="col-span-5">
                     <label className="block text-slate-500 mb-0.5">{lang === 'bn' ? 'পরিমাণ' : 'Qty'}</label>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => stepCartQty(idx, -1)}
+                        className="w-7 h-8 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 flex items-center justify-center shrink-0"
+                        aria-label="Decrease quantity"
+                      >
+                        <Minus className="w-3 h-3" />
+                      </button>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={item.qtyText}
+                        placeholder=""
+                        onChange={(e) => {
+                          const raw = sanitizeFlexDecimalInput(e.target.value);
+                          updateCartDraftLine(idx, {
+                            qtyText: raw,
+                            qty: parseFlexNumber(raw),
+                          });
+                        }}
+                        className="w-full min-w-0 min-h-[32px] px-1.5 text-center rounded-lg border border-slate-200 bg-white text-xs font-bold tabular-nums"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => stepCartQty(idx, 1)}
+                        className="w-7 h-8 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0"
+                        aria-label="Increase quantity"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="col-span-2">
+                    <label className="block text-slate-500 mb-0.5">{lang === 'bn' ? 'একক' : 'Unit'}</label>
                     <input
-                      type="number"
-                      min="0.05"
-                      step="any"
-                      value={item.qty}
-                      onChange={(e) => updateCartLine(idx, { qty: Math.max(0.05, parseFloat(e.target.value) || 0) })}
-                      className="w-full min-h-[32px] px-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold tabular-nums"
+                      type="text"
+                      list="pos-units-list"
+                      value={item.unit}
+                      onChange={(e) => updateCartDraftLine(idx, { unit: e.target.value })}
+                      className="w-full min-h-[32px] px-1.5 rounded-lg border border-slate-200 bg-white text-xs"
                     />
                   </div>
-                  <div>
-                    <label className="block text-slate-500 mb-0.5">{lang === 'bn' ? 'একক' : 'Unit'}</label>
-                    <select
-                      value={item.unit}
-                      onChange={(e) => updateCartLine(idx, { unit: e.target.value })}
-                      className="w-full min-h-[32px] px-1.5 rounded-lg border border-slate-200 bg-white text-xs"
-                    >
-                      {UNITS.map((u) => (
-                        <option key={u} value={u}>
-                          {u}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
+                  <div className="col-span-3">
                     <label className="block text-slate-500 mb-0.5">{lang === 'bn' ? 'দর (৳)' : 'Price'}</label>
                     <input
-                      type="number"
-                      min="0"
-                      step="any"
-                      value={item.price}
-                      onChange={(e) => updateCartLine(idx, { price: Math.max(0, parseFloat(e.target.value) || 0) })}
+                      type="text"
+                      inputMode="decimal"
+                      value={item.priceText}
+                      placeholder=""
+                      onChange={(e) => {
+                        const raw = sanitizeFlexDecimalInput(e.target.value);
+                        updateCartDraftLine(idx, {
+                          priceText: raw,
+                          price: Math.max(0, parseFlexNumber(raw)),
+                        });
+                      }}
                       className="w-full min-h-[32px] px-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold tabular-nums"
                     />
                   </div>
-                  <div>
-                    <label className="block text-slate-500 mb-0.5">{lang === 'bn' ? 'ছাড় (৳)' : 'Disc'}</label>
+                  <div className="col-span-2">
+                    <label className="block text-slate-500 mb-0.5">{lang === 'bn' ? 'ছাড়' : 'Disc'}</label>
                     <input
-                      type="number"
-                      min="0"
-                      step="any"
-                      value={item.itemDiscount || ''}
-                      placeholder="0"
-                      onChange={(e) => updateCartLine(idx, { itemDiscount: Math.max(0, parseFloat(e.target.value) || 0) })}
-                      className="w-full min-h-[32px] px-2 rounded-lg border border-slate-200 bg-white text-xs text-amber-700 font-semibold tabular-nums"
+                      type="text"
+                      inputMode="decimal"
+                      value={item.discountText}
+                      placeholder=""
+                      onChange={(e) => {
+                        const raw = sanitizeFlexDecimalInput(e.target.value);
+                        updateCartDraftLine(idx, {
+                          discountText: raw,
+                          itemDiscount: Math.max(0, parseFlexNumber(raw)),
+                        });
+                      }}
+                      className="w-full min-h-[32px] px-1.5 rounded-lg border border-slate-200 bg-white text-xs text-amber-700 font-semibold tabular-nums"
                     />
                   </div>
                 </div>
@@ -1207,12 +1317,11 @@ export const PosView: React.FC<Props> = ({
             <div className="flex items-center justify-between text-slate-600">
               <span>{lang === 'bn' ? 'অতিরিক্ত ছাড় (৳)' : 'Extra Discount (৳)'}</span>
               <input
-                type="number"
-                min="0"
-                max={afterItemDisc}
-                value={extraDiscount || ''}
+                type="text"
+                inputMode="decimal"
+                value={extraDiscountInput}
                 placeholder="0"
-                onChange={(e) => setExtraDiscount(Math.max(0, parseFloat(e.target.value) || 0))}
+                onChange={(e) => setExtraDiscountInput(sanitizeFlexDecimalInput(e.target.value))}
                 className="w-24 min-h-[32px] px-2 text-right rounded-lg border border-slate-200 bg-white text-xs tabular-nums"
               />
             </div>
@@ -1223,11 +1332,11 @@ export const PosView: React.FC<Props> = ({
             <div className="flex items-center justify-between">
               <span className="font-semibold text-emerald-700">{lang === 'bn' ? 'জমা / পেলাম (৳)' : 'Paid (৳)'}</span>
               <input
-                type="number"
-                min="0"
-                max={grandTotal}
-                value={paidAmount}
-                onChange={(e) => setPaidInput(e.target.value)}
+                type="text"
+                inputMode="decimal"
+                value={paidInput}
+                placeholder={paymentMethod === 'due' ? '0' : String(grandTotal)}
+                onChange={(e) => setPaidInput(sanitizeFlexDecimalInput(e.target.value))}
                 className="w-28 min-h-[34px] px-2.5 text-right rounded-lg border border-slate-200 bg-white text-sm font-bold text-emerald-700 tabular-nums"
               />
             </div>

@@ -13,6 +13,7 @@ import {
 } from '../utils/productMeta';
 import { ProductThumb } from './ProductThumb';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
+import { bnToEnDigits, parseFlexNumber, sanitizeFlexDecimalInput } from '../utils/numberInput';
 
 interface Props {
   store: StoreConfig;
@@ -33,9 +34,13 @@ interface PurchaseLineItem {
   category: string;
   unit: string;
   qty: number;
+  qtyText: string;
   purchasePrice: number;
+  buyPriceText: string;
   sellingPrice: number;
+  sellPriceText: string;
   defaultDiscount: number;
+  discountText: string;
   imageUrl: string;
   isCustomImage?: boolean;
 }
@@ -75,10 +80,11 @@ export const PurchasesView: React.FC<Props> = ({
   const [unknownName, setUnknownName] = useState('');
   const [unknownCompany, setUnknownCompany] = useState('');
   const [unknownCategory, setUnknownCategory] = useState('others');
-  const [unknownUnit, setUnknownUnit] = useState('pcs');
+  const [unknownCustomCategory, setUnknownCustomCategory] = useState('');
+  const [unknownUnit, setUnknownUnit] = useState(lang === 'bn' ? 'পিস' : 'pcs');
   const [unknownBuyPrice, setUnknownBuyPrice] = useState('');
   const [unknownSellPrice, setUnknownSellPrice] = useState('');
-  const [unknownDiscount, setUnknownDiscount] = useState('0');
+  const [unknownDiscount, setUnknownDiscount] = useState('');
 
   const totalSupplierDue = suppliers.reduce((a, s) => a + s.dueAmount, 0);
   const totalPurchased = purchases.reduce((a, p) => a + p.totalAmount, 0);
@@ -163,10 +169,14 @@ export const PurchasesView: React.FC<Props> = ({
     const sum = nextCart.reduce((acc, item) => acc + item.qty * item.purchasePrice, 0);
     if (sum > 0) {
       setSTotal(String(Number(sum.toFixed(2))));
+    } else if (nextCart.length === 0) {
+      setSTotal('');
     }
   };
 
-  const addItemToPurchaseCart = (entry: Omit<PurchaseLineItem, 'qty'>) => {
+  const addItemToPurchaseCart = (
+    entry: Omit<PurchaseLineItem, 'qty' | 'qtyText' | 'buyPriceText' | 'sellPriceText' | 'discountText'>
+  ) => {
     setPurchaseCart((prev) => {
       const idx = prev.findIndex(
         (i) =>
@@ -176,9 +186,20 @@ export const PurchasesView: React.FC<Props> = ({
       let next: PurchaseLineItem[];
       if (idx >= 0) {
         next = [...prev];
-        next[idx] = { ...next[idx], qty: Number((next[idx].qty + 1).toFixed(2)) };
+        const nextQty = Number((next[idx].qty + 1).toFixed(2));
+        next[idx] = { ...next[idx], qty: nextQty, qtyText: String(nextQty) };
       } else {
-        next = [...prev, { ...entry, qty: 1 }];
+        next = [
+          ...prev,
+          {
+            ...entry,
+            qty: 1,
+            qtyText: '1',
+            buyPriceText: entry.purchasePrice > 0 ? String(entry.purchasePrice) : '',
+            sellPriceText: entry.sellingPrice > 0 ? String(entry.sellingPrice) : '',
+            discountText: entry.defaultDiscount > 0 ? String(entry.defaultDiscount) : '',
+          },
+        ];
       }
       syncTotalFromCart(next);
       return next;
@@ -232,7 +253,7 @@ export const PurchasesView: React.FC<Props> = ({
     setUnknownCompany(detectedCompany);
     setUnknownBuyPrice('');
     setUnknownSellPrice('');
-    setUnknownDiscount('0');
+    setUnknownDiscount('');
     if (detectedCompany && purchaseSource === 'supplier') {
       setSCompany((prev) => (prev.trim() ? prev : detectedCompany));
     }
@@ -246,22 +267,28 @@ export const PurchasesView: React.FC<Props> = ({
 
   const handleAddUnknownOrManualProduct = () => {
     if (!unknownName.trim()) return;
-    const buy = Math.max(0, parseFloat(unknownBuyPrice) || 0);
-    const sell = Math.max(0, parseFloat(unknownSellPrice) || Math.round(buy * 1.12));
-    const disc = Math.max(0, parseFloat(unknownDiscount) || 0);
+    const buy = Math.max(0, parseFlexNumber(unknownBuyPrice));
+    const sellRaw = parseFlexNumber(unknownSellPrice);
+    const sell = sellRaw > 0 ? sellRaw : Math.round(buy * 1.12);
+    const disc = Math.max(0, parseFlexNumber(unknownDiscount));
     const comp =
       unknownCompany.trim() ||
       (purchaseSource === 'local_market' ? 'লোকাল মার্কেট' : sCompany.trim()) ||
       'বাংলাদেশ স্ট্যান্ডার্ড ব্র্যান্ড';
     const bc = pendingUnknownBarcode || '';
+    const resolvedCategory =
+      unknownCategory === '__custom__'
+        ? unknownCustomCategory.trim().slice(0, 40) || 'others'
+        : unknownCategory.trim().slice(0, 40) || 'others';
+    const resolvedUnit = unknownUnit.trim().slice(0, 30) || (lang === 'bn' ? 'পিস' : 'pcs');
 
     addItemToPurchaseCart({
       key: `new_${bc || generateDocId('pitem')}`,
       name: unknownName.trim(),
       company: comp,
       barcode: bc,
-      category: unknownCategory,
-      unit: unknownUnit,
+      category: resolvedCategory,
+      unit: resolvedUnit,
       purchasePrice: buy,
       sellingPrice: sell,
       defaultDiscount: disc,
@@ -274,9 +301,11 @@ export const PurchasesView: React.FC<Props> = ({
     setShowManualEntry(false);
     setUnknownName('');
     setUnknownCompany('');
+    setUnknownCategory('others');
+    setUnknownCustomCategory('');
     setUnknownBuyPrice('');
     setUnknownSellPrice('');
-    setUnknownDiscount('0');
+    setUnknownDiscount('');
   };
 
   const updateCartQtyOrPrice = (idx: number, patch: Partial<PurchaseLineItem>) => {
@@ -298,8 +327,16 @@ export const PurchasesView: React.FC<Props> = ({
 
   const handleSavePurchase = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (purchaseCart.some((i) => i.qty <= 0)) {
+      onToast(
+        lang === 'bn' ? 'প্রতিটি পণ্যের পরিমাণ ০-এর বেশি হতে হবে।' : 'Every item quantity must be greater than 0.',
+        'warning'
+      );
+      return;
+    }
     const cartSum = purchaseCart.reduce((acc, i) => acc + i.qty * i.purchasePrice, 0);
-    const tot = parseFloat(sTotal) || Number(cartSum.toFixed(2)) || 0;
+    const parsedTotal = parseFlexNumber(sTotal);
+    const tot = parsedTotal > 0 ? parsedTotal : Number(cartSum.toFixed(2)) || 0;
     if (tot <= 0) {
       onToast(
         lang === 'bn' ? 'অন্তত ১টি পণ্য যোগ করুন বা মোট বিল লিখুন।' : 'Add at least 1 product or enter total bill.',
@@ -308,7 +345,7 @@ export const PurchasesView: React.FC<Props> = ({
       return;
     }
 
-    const paid = Math.min(tot, Math.max(0, parseFloat(sPaid) || 0));
+    const paid = Math.min(tot, Math.max(0, parseFlexNumber(sPaid)));
     const due = Math.max(0, Number((tot - paid).toFixed(2)));
     const ts = serverTimestamp();
     const batch = writeBatch(db);
@@ -325,7 +362,7 @@ export const PurchasesView: React.FC<Props> = ({
       (purchaseSource === 'local_market'
         ? 'লোকাল মার্কেট / খুচরা বাজার'
         : purchaseCart.find((i) => i.company)?.company || 'স্থানীয় ডিলার / সরবরাহকারী');
-    const resolvedPhone = sPhone.trim() || 'N/A';
+    const resolvedPhone = sPhone.trim() ? bnToEnDigits(sPhone.trim()) : 'N/A';
 
     const itemsSummary =
       purchaseCart.length > 0
@@ -399,8 +436,8 @@ export const PurchasesView: React.FC<Props> = ({
         const nextStock = Number((existingProd.stock + item.qty).toFixed(2));
         batch.update(doc(db, 'stores', store.id, 'products', existingProd.id), {
           stock: nextStock,
-          category: item.category || existingProd.category,
-          unit: item.unit || existingProd.unit,
+          category: (item.category || existingProd.category).trim().slice(0, 40),
+          unit: (item.unit || existingProd.unit).trim().slice(0, 30),
           purchasePrice: item.purchasePrice > 0 ? item.purchasePrice : existingProd.purchasePrice,
           sellingPrice: item.sellingPrice > 0 ? item.sellingPrice : existingProd.sellingPrice,
           updatedAt: ts,
@@ -422,8 +459,8 @@ export const PurchasesView: React.FC<Props> = ({
         batch.set(doc(db, 'stores', store.id, 'products', newProdId), {
           ownerUid: store.ownerUid,
           name: item.name,
-          category: item.category || 'others',
-          unit: item.unit || 'pcs',
+          category: (item.category || 'others').trim().slice(0, 40),
+          unit: (item.unit || 'পিস').trim().slice(0, 30),
           purchasePrice: item.purchasePrice,
           sellingPrice: item.sellingPrice > 0 ? item.sellingPrice : Math.round(item.purchasePrice * 1.12),
           stock: item.qty,
@@ -478,7 +515,7 @@ export const PurchasesView: React.FC<Props> = ({
   const handlePaySupplierDue = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!payingSupplier) return;
-    const amt = Math.min(payingSupplier.dueAmount, parseFloat(payAmt) || 0);
+    const amt = Math.min(payingSupplier.dueAmount, parseFlexNumber(payAmt));
     if (amt <= 0) return;
 
     const ts = serverTimestamp();
@@ -805,41 +842,50 @@ export const PurchasesView: React.FC<Props> = ({
                           {CATEGORIES.map((c) => (
                             <option key={c.id} value={c.id}>{lang === 'bn' ? c.bn : c.en}</option>
                           ))}
+                          <option value="__custom__">{lang === 'bn' ? '+ নিজে লিখুন (বাংলা/EN)' : '+ Custom Category'}</option>
                         </select>
+                        {unknownCategory === '__custom__' && (
+                          <input
+                            type="text"
+                            maxLength={40}
+                            value={unknownCustomCategory}
+                            onChange={(e) => setUnknownCustomCategory(e.target.value)}
+                            placeholder={lang === 'bn' ? 'ক্যাটাগরি লিখুন...' : 'Type category...'}
+                            className="mt-1 w-full min-h-[32px] px-2 rounded-lg border border-amber-300 bg-white text-xs"
+                          />
+                        )}
                       </div>
                       <div>
-                        <label className="block text-[10px] text-amber-900 mb-0.5">{lang === 'bn' ? 'একক (গ্রাম/কেজি/প্যাক)' : 'Unit'}</label>
-                        <select
+                        <label className="block text-[10px] text-amber-900 mb-0.5">{lang === 'bn' ? 'একক (বাংলা/ইংরেজি)' : 'Unit'}</label>
+                        <input
+                          type="text"
+                          list="pur-units-list"
+                          maxLength={30}
                           value={unknownUnit}
                           onChange={(e) => setUnknownUnit(e.target.value)}
+                          placeholder={lang === 'bn' ? 'পিস / কেজি / pcs' : 'pcs / kg'}
                           className="w-full min-h-[34px] px-2 rounded-lg border border-amber-300 bg-white text-xs"
-                        >
-                          {UNITS.map((u) => (
-                            <option key={u} value={u}>{u}</option>
-                          ))}
-                        </select>
+                        />
                       </div>
                       <div>
                         <label className="block text-[10px] text-amber-900 mb-0.5">{lang === 'bn' ? 'ক্রয় মূল্য (৳)' : 'Buy Price'}</label>
                         <input
-                          type="number"
-                          min="0"
-                          step="any"
+                          type="text"
+                          inputMode="decimal"
                           value={unknownBuyPrice}
-                          onChange={(e) => setUnknownBuyPrice(e.target.value)}
-                          placeholder="0"
+                          onChange={(e) => setUnknownBuyPrice(sanitizeFlexDecimalInput(e.target.value))}
+                          placeholder={lang === 'bn' ? 'যেমন: ১০০ বা 100' : '0'}
                           className="w-full min-h-[34px] px-2 rounded-lg border border-amber-300 bg-white text-xs tabular-nums"
                         />
                       </div>
                       <div>
                         <label className="block text-[10px] text-amber-900 mb-0.5">{lang === 'bn' ? 'বিক্রয় মূল্য (৳)' : 'Sell Price'}</label>
                         <input
-                          type="number"
-                          min="0"
-                          step="any"
+                          type="text"
+                          inputMode="decimal"
                           value={unknownSellPrice}
-                          onChange={(e) => setUnknownSellPrice(e.target.value)}
-                          placeholder="0"
+                          onChange={(e) => setUnknownSellPrice(sanitizeFlexDecimalInput(e.target.value))}
+                          placeholder={lang === 'bn' ? 'যেমন: ১২০ বা 120' : '0'}
                           className="w-full min-h-[34px] px-2 rounded-lg border border-amber-300 bg-white text-xs tabular-nums"
                         />
                       </div>
@@ -850,12 +896,11 @@ export const PurchasesView: React.FC<Props> = ({
                           {lang === 'bn' ? 'বিক্রয়ের সময় ছাড় / ডিসকাউন্ট (৳)' : 'Default Sale Discount (৳)'}
                         </label>
                         <input
-                          type="number"
-                          min="0"
-                          step="any"
+                          type="text"
+                          inputMode="decimal"
                           value={unknownDiscount}
-                          onChange={(e) => setUnknownDiscount(e.target.value)}
-                          placeholder="0"
+                          onChange={(e) => setUnknownDiscount(sanitizeFlexDecimalInput(e.target.value))}
+                          placeholder={lang === 'bn' ? 'ফাঁকা বা ০' : '0'}
                           className="w-full min-h-[34px] px-2.5 rounded-lg border border-amber-300 bg-white text-xs tabular-nums"
                         />
                       </div>
@@ -913,69 +958,115 @@ export const PurchasesView: React.FC<Props> = ({
                         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
                           <div>
                             <label className="block text-slate-500 mb-0.5">{lang === 'bn' ? 'ক্যাটাগরি' : 'Category'}</label>
-                            <select
-                              value={item.category}
-                              onChange={(e) => updateCartQtyOrPrice(idx, { category: e.target.value })}
+                            <input
+                              type="text"
+                              list="pur-cats-list"
+                              maxLength={40}
+                              value={
+                                CATEGORIES.find((c) => c.id === item.category)
+                                  ? lang === 'bn'
+                                    ? CATEGORIES.find((c) => c.id === item.category)!.bn
+                                    : CATEGORIES.find((c) => c.id === item.category)!.en
+                                  : item.category
+                              }
+                              onChange={(e) => {
+                                const raw = e.target.value;
+                                const matched = CATEGORIES.find(
+                                  (c) => c.id === raw || c.bn === raw || c.en.toLowerCase() === raw.toLowerCase()
+                                );
+                                updateCartQtyOrPrice(idx, {
+                                  category: matched ? matched.id : raw.slice(0, 40),
+                                });
+                              }}
                               className="w-full min-h-[32px] px-2 rounded-lg border border-slate-200 bg-white text-xs"
-                            >
-                              {CATEGORIES.map((c) => (
-                                <option key={c.id} value={c.id}>{lang === 'bn' ? c.bn : c.en}</option>
-                              ))}
-                            </select>
+                            />
                           </div>
                           <div>
-                            <label className="block text-slate-500 mb-0.5">{lang === 'bn' ? 'একক (গ্রাম/কেজি/প্যাক)' : 'Unit'}</label>
-                            <select
+                            <label className="block text-slate-500 mb-0.5">{lang === 'bn' ? 'একক (বাংলা/EN)' : 'Unit'}</label>
+                            <input
+                              type="text"
+                              list="pur-units-list"
+                              maxLength={30}
                               value={item.unit}
                               onChange={(e) => updateCartQtyOrPrice(idx, { unit: e.target.value })}
                               className="w-full min-h-[32px] px-2 rounded-lg border border-slate-200 bg-white text-xs"
-                            >
-                              {UNITS.map((u) => (
-                                <option key={u} value={u}>{u}</option>
-                              ))}
-                            </select>
+                            />
                           </div>
                           <div>
                             <label className="block text-slate-500 mb-0.5">{lang === 'bn' ? 'পরিমাণ' : 'Qty'} ({item.unit})</label>
-                            <input
-                              type="number"
-                              min="0.1"
-                              step="any"
-                              value={item.qty}
-                              onChange={(e) => updateCartQtyOrPrice(idx, { qty: Math.max(0.1, parseFloat(e.target.value) || 0) })}
-                              className="w-full min-h-[32px] px-2 rounded-lg border border-slate-200 text-xs font-bold tabular-nums"
-                            />
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextQty = Math.max(1, Number((item.qty - 1).toFixed(2)));
+                                  updateCartQtyOrPrice(idx, { qty: nextQty, qtyText: String(nextQty) });
+                                }}
+                                className="w-7 h-8 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-extrabold text-slate-700 shrink-0"
+                              >
+                                −
+                              </button>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                value={item.qtyText}
+                                onChange={(e) => {
+                                  const clean = sanitizeFlexDecimalInput(e.target.value);
+                                  updateCartQtyOrPrice(idx, { qtyText: clean, qty: parseFlexNumber(clean) });
+                                }}
+                                placeholder={lang === 'bn' ? 'পরিমাণ' : 'Qty'}
+                                className="w-full min-h-[32px] px-2 rounded-lg border border-slate-200 text-xs font-bold text-center tabular-nums"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextQty = Number(((item.qty || 0) + 1).toFixed(2));
+                                  updateCartQtyOrPrice(idx, { qty: nextQty, qtyText: String(nextQty) });
+                                }}
+                                className="w-7 h-8 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-xs font-extrabold text-emerald-700 shrink-0"
+                              >
+                                +
+                              </button>
+                            </div>
                           </div>
                           <div>
                             <label className="block text-slate-500 mb-0.5">{lang === 'bn' ? 'ক্রয় মূল্য (৳)' : 'Buy Price'}</label>
                             <input
-                              type="number"
-                              min="0"
-                              step="any"
-                              value={item.purchasePrice}
-                              onChange={(e) => updateCartQtyOrPrice(idx, { purchasePrice: Math.max(0, parseFloat(e.target.value) || 0) })}
+                              type="text"
+                              inputMode="decimal"
+                              value={item.buyPriceText}
+                              onChange={(e) => {
+                                const clean = sanitizeFlexDecimalInput(e.target.value);
+                                updateCartQtyOrPrice(idx, { buyPriceText: clean, purchasePrice: parseFlexNumber(clean) });
+                              }}
+                              placeholder="0"
                               className="w-full min-h-[32px] px-2 rounded-lg border border-slate-200 text-xs font-bold tabular-nums"
                             />
                           </div>
                           <div>
                             <label className="block text-slate-500 mb-0.5">{lang === 'bn' ? 'বিক্রয় মূল্য (৳)' : 'Sell Price'}</label>
                             <input
-                              type="number"
-                              min="0"
-                              step="any"
-                              value={item.sellingPrice}
-                              onChange={(e) => updateCartQtyOrPrice(idx, { sellingPrice: Math.max(0, parseFloat(e.target.value) || 0) })}
+                              type="text"
+                              inputMode="decimal"
+                              value={item.sellPriceText}
+                              onChange={(e) => {
+                                const clean = sanitizeFlexDecimalInput(e.target.value);
+                                updateCartQtyOrPrice(idx, { sellPriceText: clean, sellingPrice: parseFlexNumber(clean) });
+                              }}
+                              placeholder="0"
                               className="w-full min-h-[32px] px-2 rounded-lg border border-emerald-300 bg-emerald-50/40 text-xs font-bold text-emerald-800 tabular-nums"
                             />
                           </div>
                           <div>
                             <label className="block text-slate-500 mb-0.5">{lang === 'bn' ? 'বিক্রয়ে ছাড় (৳)' : 'Sale Discount'}</label>
                             <input
-                              type="number"
-                              min="0"
-                              step="any"
-                              value={item.defaultDiscount}
-                              onChange={(e) => updateCartQtyOrPrice(idx, { defaultDiscount: Math.max(0, parseFloat(e.target.value) || 0) })}
+                              type="text"
+                              inputMode="decimal"
+                              value={item.discountText}
+                              onChange={(e) => {
+                                const clean = sanitizeFlexDecimalInput(e.target.value);
+                                updateCartQtyOrPrice(idx, { discountText: clean, defaultDiscount: parseFlexNumber(clean) });
+                              }}
+                              placeholder="0"
                               className="w-full min-h-[32px] px-2 rounded-lg border border-amber-300 bg-amber-50/40 text-xs font-bold text-amber-800 tabular-nums"
                             />
                           </div>
@@ -1132,28 +1223,25 @@ export const PurchasesView: React.FC<Props> = ({
                     {lang === 'bn' ? 'মোট বিল (৳) *' : 'Total Bill (৳) *'}
                   </label>
                   <input
-                    type="number"
-                    min="1"
-                    step="any"
+                    type="text"
+                    inputMode="decimal"
                     required
                     value={sTotal}
-                    onChange={(e) => setSTotal(e.target.value)}
-                    placeholder={lang === 'bn' ? 'মোট বিল (৳)' : 'Total'}
+                    onChange={(e) => setSTotal(sanitizeFlexDecimalInput(e.target.value))}
+                    placeholder={lang === 'bn' ? 'যেমন: ৫০০ বা 500' : 'Total'}
                     className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm font-bold tabular-nums"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    {lang === 'bn' ? 'পরিশোধ (৳) *' : 'Paid (৳) *'}
+                    {lang === 'bn' ? 'পরিশোধ (৳)' : 'Paid (৳)'}
                   </label>
                   <input
-                    type="number"
-                    min="0"
-                    step="any"
-                    required
+                    type="text"
+                    inputMode="decimal"
                     value={sPaid}
-                    onChange={(e) => setSPaid(e.target.value)}
-                    placeholder={lang === 'bn' ? 'পরিশোধ (৳)' : 'Paid'}
+                    onChange={(e) => setSPaid(sanitizeFlexDecimalInput(e.target.value))}
+                    placeholder={lang === 'bn' ? 'জমা লিখুন (বাংলা/EN)' : 'Paid'}
                     className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm font-bold tabular-nums"
                   />
                 </div>
@@ -1198,12 +1286,31 @@ export const PurchasesView: React.FC<Props> = ({
               <div className="text-xs text-slate-600">
                 {lang === 'bn' ? 'বাকি' : 'Due'}: <strong className="text-red-600 tabular-nums">{formatMoney(payingSupplier.dueAmount)}</strong>
               </div>
-              <input type="number" min="1" max={payingSupplier.dueAmount} step="any" required value={payAmt} onChange={(e) => setPayAmt(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm font-bold tabular-nums" />
+              <input
+                type="text"
+                inputMode="decimal"
+                required
+                value={payAmt}
+                onChange={(e) => setPayAmt(sanitizeFlexDecimalInput(e.target.value))}
+                placeholder={lang === 'bn' ? 'টাকা লিখুন (বাংলা/EN)' : 'Amount'}
+                className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm font-bold tabular-nums"
+              />
               <button type="submit" className="w-full min-h-[42px] rounded-xl bg-emerald-600 text-white text-xs font-bold">{lang === 'bn' ? 'পরিশোধ করুন' : 'Confirm Payment'}</button>
             </form>
           </div>
         </div>
       )}
+
+      <datalist id="pur-units-list">
+        {UNITS.map((u) => (
+          <option key={u} value={u} />
+        ))}
+      </datalist>
+      <datalist id="pur-cats-list">
+        {CATEGORIES.map((c) => (
+          <option key={c.id} value={lang === 'bn' ? c.bn : c.en} />
+        ))}
+      </datalist>
     </div>
   );
 };

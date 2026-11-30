@@ -14,6 +14,7 @@ import {
   Supplier,
 } from '../types';
 import { formatMoney, generateDocId, getTodayISO } from '../i18n';
+import { bnToEnDigits, parseFlexNumber, sanitizeFlexDecimalInput } from '../utils/numberInput';
 
 interface Props {
   store: StoreConfig;
@@ -49,7 +50,7 @@ export const OwnerCapitalView: React.FC<Props> = ({
 
   const handleUnlock = (e: React.FormEvent) => {
     e.preventDefault();
-    if (pinInput.trim() === (store.ownerPin || '1234')) {
+    if (bnToEnDigits(pinInput.trim()) === bnToEnDigits(store.ownerPin || '1234')) {
       setUnlocked(true);
       setPinInput('');
     } else {
@@ -118,7 +119,7 @@ export const OwnerCapitalView: React.FC<Props> = ({
 
   const handleCapitalLogSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const amt = parseFloat(capAmount) || 0;
+    const amt = parseFlexNumber(capAmount);
     if (amt <= 0 || saving) return;
     setSaving(true);
     const logId = generateDocId('cap');
@@ -255,12 +256,12 @@ export const OwnerCapitalView: React.FC<Props> = ({
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'টাকার পরিমাণ (৳) *' : 'Amount *'}</label>
             <input
-              type="number"
-              min="1"
-              step="any"
+              type="text"
+              inputMode="decimal"
               required
               value={capAmount}
-              onChange={(e) => setCapAmount(e.target.value)}
+              onChange={(e) => setCapAmount(sanitizeFlexDecimalInput(e.target.value))}
+              placeholder={lang === 'bn' ? 'যেমন: ৫০০০ বা 5000' : '0'}
               className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm font-bold tabular-nums"
             />
           </div>

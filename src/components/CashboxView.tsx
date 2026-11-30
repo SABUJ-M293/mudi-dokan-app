@@ -18,6 +18,7 @@ import { formatMoney, generateDocId, getTodayISO } from '../i18n';
 import { PinConfirmModal } from './PinConfirmModal';
 import { StoreMemoHeader } from './StoreMemoHeader';
 import { formatMemoPhones, STORE_BRAND } from '../constants/storeBranding';
+import { parseFlexNumber, sanitizeFlexDecimalInput } from '../utils/numberInput';
 
 interface Props {
   store: StoreConfig;
@@ -343,7 +344,7 @@ export const CashboxView: React.FC<Props> = ({ store, cashbox, sales, payments, 
 
   const handleAddEntry = async (e: React.FormEvent) => {
     e.preventDefault();
-    const amt = parseFloat(amount) || 0;
+    const amt = parseFlexNumber(amount);
     if (amt <= 0 || saving) return;
 
     const cleanInput = category.trim();
@@ -619,13 +620,12 @@ export const CashboxView: React.FC<Props> = ({ store, cashbox, sales, payments, 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'টাকা (৳) *' : 'Amount *'}</label>
               <input
-                type="number"
-                min="1"
-                step="any"
+                type="text"
+                inputMode="decimal"
                 required
                 value={amount}
-                onChange={(e) => setAmount(e.target.value)}
-                placeholder="0"
+                onChange={(e) => setAmount(sanitizeFlexDecimalInput(e.target.value))}
+                placeholder={lang === 'bn' ? 'যেমন: ৫০০ বা 500' : '0'}
                 className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm font-bold tabular-nums"
               />
             </div>

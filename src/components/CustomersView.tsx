@@ -47,6 +47,7 @@ import {
 import { CustomerPhotoModal } from './CustomerPhotoModal';
 import { PrintableVoucher } from './VoucherModal';
 import { StoreMemoHeader } from './StoreMemoHeader';
+import { bnToEnDigits, parseFlexNumber, sanitizeFlexDecimalInput } from '../utils/numberInput';
 
 interface Props {
   store: StoreConfig;
@@ -80,6 +81,12 @@ interface RecordedReceipt {
 type EditingTxTarget =
   | { kind: 'sale'; sale: Sale }
   | { kind: 'payment'; payment: CustomerPayment };
+
+type EditSaleItemDraft = SaleItem & {
+  qtyText: string;
+  priceText: string;
+  discountText: string;
+};
 
 export const CustomersView: React.FC<Props> = ({
   store,
@@ -126,7 +133,7 @@ export const CustomersView: React.FC<Props> = ({
   const [entryNote, setEntryNote] = useState('');
   const [noteFocused, setNoteFocused] = useState(false);
   const [entryDate, setEntryDate] = useState(today);
-  const [entryMethod, setEntryMethod] = useState('Cash');
+  const [entryMethod, setEntryMethod] = useState(lang === 'bn' ? 'নগদ' : 'Cash');
   const [tagadaToggle, setTagadaToggle] = useState(false);
   const [savingEntry, setSavingEntry] = useState(false);
   const [lastReceipt, setLastReceipt] = useState<RecordedReceipt | null>(null);
@@ -134,10 +141,10 @@ export const CustomersView: React.FC<Props> = ({
   // Edit / Delete Transaction Modal State
   const [editingTx, setEditingTx] = useState<EditingTxTarget | null>(null);
   const [editTxDate, setEditTxDate] = useState('');
-  const [editSaleItems, setEditSaleItems] = useState<SaleItem[]>([]);
-  const [editSalePaid, setEditSalePaid] = useState('0');
-  const [editPayAmount, setEditPayAmount] = useState('0');
-  const [editPayMethod, setEditPayMethod] = useState('Cash');
+  const [editSaleItems, setEditSaleItems] = useState<EditSaleItemDraft[]>([]);
+  const [editSalePaid, setEditSalePaid] = useState('');
+  const [editPayAmount, setEditPayAmount] = useState('');
+  const [editPayMethod, setEditPayMethod] = useState(lang === 'bn' ? 'নগদ' : 'Cash');
   const [editPayNote, setEditPayNote] = useState('');
   const [savingTxEdit, setSavingTxEdit] = useState(false);
   const [confirmDeleteTx, setConfirmDeleteTx] = useState(false);
@@ -304,12 +311,14 @@ export const CustomersView: React.FC<Props> = ({
     const authEmails = store.authorizedEmails?.length ? store.authorizedEmails : [store.ownerEmail];
     const resolvedType: 'cash' | 'credit' = cMode === 'cash' ? 'cash' : 'credit';
     const isTemp = cMode === 'cash' || cMode === 'temp_credit';
+    const cleanPhone = bnToEnDigits(cPhone.trim());
+    const cleanSerial = bnToEnDigits(cSerial.trim());
 
     if (editingCustomer) {
       const custId = editingCustomer.id;
       batch.update(doc(db, 'stores', store.id, 'customers', custId), {
         name: cName.trim(),
-        phone: cPhone.trim(),
+        phone: cleanPhone,
         address: cAddr.trim(),
         customerType: resolvedType,
         isTemporary: isTemp,
@@ -318,7 +327,7 @@ export const CustomersView: React.FC<Props> = ({
       });
       batch.update(doc(db, 'stores', store.id, 'publicCustomers', custId), {
         name: cName.trim(),
-        maskedPhone: maskPhone(cPhone.trim()),
+        maskedPhone: maskPhone(cleanPhone),
         customerType: resolvedType,
         dueDate: resolvedType === 'credit' ? cDueDate : '',
         updatedAt: ts,
@@ -326,7 +335,7 @@ export const CustomersView: React.FC<Props> = ({
       try {
         await batch.commit();
         saveCustomerMetaOverride(store.id, custId, {
-          serialNo: cSerial.trim() || resolveCustomerIdentity(store.id, editingCustomer, customers).serialNo,
+          serialNo: cleanSerial || resolveCustomerIdentity(store.id, editingCustomer, customers).serialNo,
           photoUrl: cPhoto,
         });
         setMetaVersion((v) => v + 1);
@@ -343,7 +352,7 @@ export const CustomersView: React.FC<Props> = ({
     batch.set(doc(db, 'stores', store.id, 'customers', custId), {
       ownerUid: store.ownerUid,
       name: cName.trim(),
-      phone: cPhone.trim(),
+      phone: cleanPhone,
       address: cAddr.trim(),
       customerType: resolvedType,
       isTemporary: isTemp,
@@ -358,7 +367,7 @@ export const CustomersView: React.FC<Props> = ({
     batch.set(doc(db, 'stores', store.id, 'publicCustomers', custId), {
       ownerUid: store.ownerUid,
       name: cName.trim(),
-      maskedPhone: maskPhone(cPhone.trim()),
+      maskedPhone: maskPhone(cleanPhone),
       customerType: resolvedType,
       dueDate: resolvedType === 'credit' ? cDueDate : '',
       totalPurchased: 0,
@@ -372,7 +381,7 @@ export const CustomersView: React.FC<Props> = ({
     try {
       await batch.commit();
       saveCustomerMetaOverride(store.id, custId, {
-        serialNo: cSerial.trim() || suggestNextSerialNo(store.id, resolvedType, customers),
+        serialNo: cleanSerial || suggestNextSerialNo(store.id, resolvedType, customers),
         photoUrl: cPhoto,
       });
       setMetaVersion((v) => v + 1);
@@ -393,8 +402,8 @@ export const CustomersView: React.FC<Props> = ({
     e.preventDefault();
     if (!activeCustomer || savingEntry) return;
 
-    const dilamAmt = Math.max(0, parseFloat(dilamInput) || 0);
-    const pelamAmt = Math.max(0, parseFloat(pelamInput) || 0);
+    const dilamAmt = Math.max(0, parseFlexNumber(dilamInput));
+    const pelamAmt = Math.max(0, parseFlexNumber(pelamInput));
     if (dilamAmt <= 0 && pelamAmt <= 0) {
       onToast(
         lang === 'bn' ? 'অনুগ্রহ করে দিলাম/বিক্রি অথবা পেলাম টাকার পরিমাণ লিখুন' : 'Enter Given/Sale or Received amount',
@@ -419,7 +428,7 @@ export const CustomersView: React.FC<Props> = ({
         {
           productId: 'manual_khata',
           name: itemLabel,
-          unit: 'pcs',
+          unit: lang === 'bn' ? 'পিস' : 'pcs',
           qty: 1,
           price: dilamAmt,
           purchasePrice: 0,
@@ -491,7 +500,7 @@ export const CustomersView: React.FC<Props> = ({
         date: txDate,
         amount: pelamAmt,
         paymentType: pType,
-        method: entryMethod,
+        method: entryMethod.trim().slice(0, 40) || (lang === 'bn' ? 'নগদ' : 'Cash'),
         note: cleanNote,
         authorizedEmails: authEmails,
         createdAt: ts,
@@ -803,14 +812,21 @@ export const CustomersView: React.FC<Props> = ({
     if (row.kind === 'sale' && row.saleObj) {
       setEditingTx({ kind: 'sale', sale: row.saleObj });
       setEditTxDate(row.saleObj.date);
-      setEditSaleItems(row.saleObj.items.map((i) => ({ ...i })));
-      setEditSalePaid(String(row.saleObj.paid || 0));
+      setEditSaleItems(
+        row.saleObj.items.map((i) => ({
+          ...i,
+          qtyText: String(i.qty),
+          priceText: String(i.price),
+          discountText: i.itemDiscount ? String(i.itemDiscount) : '',
+        }))
+      );
+      setEditSalePaid(row.saleObj.paid > 0 ? String(row.saleObj.paid) : '');
       setSelectedSaleId(row.saleObj.id);
     } else if (row.kind === 'payment' && row.paymentObj) {
       setEditingTx({ kind: 'payment', payment: row.paymentObj });
       setEditTxDate(row.paymentObj.date);
       setEditPayAmount(String(row.paymentObj.amount));
-      setEditPayMethod(row.paymentObj.method || 'Cash');
+      setEditPayMethod(row.paymentObj.method || (lang === 'bn' ? 'নগদ' : 'Cash'));
       setEditPayNote(row.paymentObj.note || '');
     }
   };
@@ -826,21 +842,22 @@ export const CustomersView: React.FC<Props> = ({
     try {
       if (editingTx.kind === 'sale') {
         const oldSale = editingTx.sale;
-        const cleanItems = editSaleItems
+        const cleanItems: SaleItem[] = editSaleItems
           .filter((i) => i.name.trim() && i.qty > 0 && i.price >= 0)
-          .map((i) => {
-            const gross = i.qty * i.price;
-            const disc = Math.max(0, Math.min(gross, i.itemDiscount || 0));
+          .map(({ qtyText: _q, priceText: _p, discountText: _d, ...rest }) => {
+            const gross = rest.qty * rest.price;
+            const disc = Math.max(0, Math.min(gross, rest.itemDiscount || 0));
             return {
-              ...i,
-              name: i.name.trim(),
+              ...rest,
+              name: rest.name.trim(),
+              unit: rest.unit.trim().slice(0, 30) || (lang === 'bn' ? 'পিস' : 'pcs'),
               itemDiscount: disc,
               total: Math.max(0, Number((gross - disc).toFixed(2))),
             };
           });
 
         if (cleanItems.length === 0) {
-          onToast(lang === 'bn' ? 'অন্তত একটি পণ্য লিখুন' : 'Keep at least one item', 'warning');
+          onToast(lang === 'bn' ? 'অন্তত একটি পণ্য ও পরিমাণ (০-এর বেশি) লিখুন' : 'Keep at least one item with valid qty', 'warning');
           setSavingTxEdit(false);
           return;
         }
@@ -850,7 +867,7 @@ export const CustomersView: React.FC<Props> = ({
         const extraDisc = Math.max(0, Math.min(Math.max(0, newSubtotal - newItemDiscTotal), oldSale.extraDiscount || 0));
         const newDiscount = Number((newItemDiscTotal + extraDisc).toFixed(2));
         const newTotal = Math.max(0, Number((newSubtotal - newDiscount).toFixed(2)));
-        const newPaid = Math.max(0, Math.min(newTotal, parseFloat(editSalePaid) || 0));
+        const newPaid = Math.max(0, Math.min(newTotal, parseFlexNumber(editSalePaid)));
         const newDue = Math.max(0, Number((newTotal - newPaid).toFixed(2)));
 
         const newSaleId = generateDocId('sale');
@@ -934,7 +951,7 @@ export const CustomersView: React.FC<Props> = ({
         onToast(lang === 'bn' ? 'ভাউচার / লেনদেন আপডেট হয়েছে' : 'Transaction updated');
       } else {
         const oldPay = editingTx.payment;
-        const newAmt = Math.max(0.01, parseFloat(editPayAmount) || 0);
+        const newAmt = Math.max(0.01, parseFlexNumber(editPayAmount));
         const newPayId = generateDocId('cp');
         const nextDate = editTxDate || oldPay.date;
 
@@ -945,7 +962,7 @@ export const CustomersView: React.FC<Props> = ({
           date: nextDate,
           amount: newAmt,
           paymentType: oldPay.paymentType || 'partial',
-          method: editPayMethod || 'Cash',
+          method: editPayMethod.trim().slice(0, 40) || (lang === 'bn' ? 'নগদ' : 'Cash'),
           note: editPayNote.trim(),
           authorizedEmails: authEmails,
           createdAt: ts,
@@ -1057,7 +1074,7 @@ export const CustomersView: React.FC<Props> = ({
     const payNow =
       closeMode === 'full'
         ? Math.max(0, activeCustomer.due)
-        : Math.max(0, Math.min(activeCustomer.due, parseFloat(closePayInput) || 0));
+        : Math.max(0, Math.min(activeCustomer.due, parseFlexNumber(closePayInput)));
     const carriedDue = Math.max(0, Number((activeCustomer.due - payNow).toFixed(2)));
     const closeDate = closeDateInput || today;
     const nowMs = Date.now();
@@ -1351,12 +1368,11 @@ export const CustomersView: React.FC<Props> = ({
                     ৳ {lang === 'bn' ? 'দিলাম / বিক্রি' : 'Given / Sale'}
                   </label>
                   <input
-                    type="number"
-                    min="0"
-                    step="any"
+                    type="text"
+                    inputMode="decimal"
                     value={dilamInput}
-                    onChange={(e) => setDilamInput(e.target.value)}
-                    placeholder="0.00"
+                    onChange={(e) => setDilamInput(sanitizeFlexDecimalInput(e.target.value))}
+                    placeholder={lang === 'bn' ? '০ বা 0' : '0.00'}
                     className="w-full min-h-[46px] px-3 rounded-xl border-2 border-rose-200 focus:border-rose-500 focus:outline-none text-base font-bold text-rose-700 tabular-nums bg-rose-50/30"
                   />
                 </div>
@@ -1365,12 +1381,11 @@ export const CustomersView: React.FC<Props> = ({
                     ৳ {lang === 'bn' ? 'পেলাম' : 'Received'}
                   </label>
                   <input
-                    type="number"
-                    min="0"
-                    step="any"
+                    type="text"
+                    inputMode="decimal"
                     value={pelamInput}
-                    onChange={(e) => setPelamInput(e.target.value)}
-                    placeholder="0.00"
+                    onChange={(e) => setPelamInput(sanitizeFlexDecimalInput(e.target.value))}
+                    placeholder={lang === 'bn' ? '০ বা 0' : '0.00'}
                     className="w-full min-h-[46px] px-3 rounded-xl border-2 border-emerald-200 focus:border-emerald-500 focus:outline-none text-base font-bold text-emerald-700 tabular-nums bg-emerald-50/30"
                   />
                 </div>
@@ -1378,7 +1393,7 @@ export const CustomersView: React.FC<Props> = ({
 
               {/* বিবরণ (With Autocomplete from Stock + Purchases) */}
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-                <div className={`relative ${parseFloat(pelamInput) > 0 ? 'sm:col-span-8' : 'sm:col-span-12'}`}>
+                <div className={`relative ${parseFlexNumber(pelamInput) > 0 ? 'sm:col-span-8' : 'sm:col-span-12'}`}>
                   <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                     {lang === 'bn' ? 'বিবরণ (পণ্য বা লেনদেনের নোট)' : 'Description / Items'}
                   </label>
@@ -1423,20 +1438,20 @@ export const CustomersView: React.FC<Props> = ({
                     </div>
                   )}
                 </div>
-                {parseFloat(pelamInput) > 0 && (
+                {parseFlexNumber(pelamInput) > 0 && (
                   <div className="sm:col-span-4">
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                       {lang === 'bn' ? 'জমার মাধ্যম' : 'Method'}
                     </label>
-                    <select
+                    <input
+                      type="text"
+                      list="cust-methods-list"
+                      maxLength={40}
                       value={entryMethod}
                       onChange={(e) => setEntryMethod(e.target.value)}
+                      placeholder={lang === 'bn' ? 'নগদ / বিকাশ' : 'Cash / bKash'}
                       className="w-full min-h-[42px] px-2.5 rounded-xl border border-slate-200 text-xs font-semibold bg-white"
-                    >
-                      <option value="Cash">Cash</option>
-                      <option value="bKash">bKash</option>
-                      <option value="Nagad">Nagad</option>
-                    </select>
+                    />
                   </div>
                 )}
               </div>
@@ -1958,7 +1973,7 @@ export const CustomersView: React.FC<Props> = ({
               : 0;
           const previewSalePaid =
             editingTx.kind === 'sale'
-              ? Math.max(0, Math.min(previewSaleTotal, parseFloat(editSalePaid) || 0))
+              ? Math.max(0, Math.min(previewSaleTotal, parseFlexNumber(editSalePaid)))
               : 0;
           const previewSaleDue = Math.max(0, Number((previewSaleTotal - previewSalePaid).toFixed(2)));
 
@@ -2028,11 +2043,14 @@ export const CustomersView: React.FC<Props> = ({
                                 {
                                   productId: 'manual',
                                   name: '',
-                                  unit: 'pcs',
+                                  unit: lang === 'bn' ? 'পিস' : 'pcs',
                                   qty: 1,
+                                  qtyText: '1',
                                   price: 0,
+                                  priceText: '',
                                   purchasePrice: 0,
                                   itemDiscount: 0,
+                                  discountText: '',
                                   total: 0,
                                 },
                               ])
@@ -2074,6 +2092,7 @@ export const CustomersView: React.FC<Props> = ({
                                                 name: picked.name,
                                                 unit: picked.unit,
                                                 price: picked.sellingPrice,
+                                                priceText: String(picked.sellingPrice),
                                                 purchasePrice: picked.purchasePrice,
                                               }
                                             : row
@@ -2106,71 +2125,69 @@ export const CustomersView: React.FC<Props> = ({
                                 <div>
                                   <span className="block text-[10px] text-slate-500">{lang === 'bn' ? 'পরিমাণ' : 'Qty'}</span>
                                   <input
-                                    type="number"
-                                    min="0.01"
-                                    step="any"
-                                    value={item.qty}
-                                    onChange={(e) =>
+                                    type="text"
+                                    inputMode="decimal"
+                                    value={item.qtyText}
+                                    onChange={(e) => {
+                                      const clean = sanitizeFlexDecimalInput(e.target.value);
                                       setEditSaleItems((prev) =>
                                         prev.map((row, i) =>
-                                          i === idx ? { ...row, qty: Math.max(0, parseFloat(e.target.value) || 0) } : row
+                                          i === idx ? { ...row, qtyText: clean, qty: parseFlexNumber(clean) } : row
                                         )
-                                      )
-                                    }
+                                      );
+                                    }}
+                                    placeholder={lang === 'bn' ? 'পরিমাণ' : 'Qty'}
                                     className="w-full min-h-[34px] px-2 rounded-lg border border-slate-200 bg-white text-xs tabular-nums"
                                   />
                                 </div>
                                 <div>
                                   <span className="block text-[10px] text-slate-500">{lang === 'bn' ? 'একক' : 'Unit'}</span>
-                                  <select
+                                  <input
+                                    type="text"
+                                    list="cust-units-list"
+                                    maxLength={30}
                                     value={item.unit}
                                     onChange={(e) =>
                                       setEditSaleItems((prev) =>
                                         prev.map((row, i) => (i === idx ? { ...row, unit: e.target.value } : row))
                                       )
                                     }
-                                    className="w-full min-h-[34px] px-1 rounded-lg border border-slate-200 bg-white text-xs"
-                                  >
-                                    {UNITS.map((u) => (
-                                      <option key={u} value={u}>
-                                        {u}
-                                      </option>
-                                    ))}
-                                  </select>
+                                    className="w-full min-h-[34px] px-1.5 rounded-lg border border-slate-200 bg-white text-xs"
+                                  />
                                 </div>
                                 <div>
                                   <span className="block text-[10px] text-slate-500">{lang === 'bn' ? 'দর (৳)' : 'Price'}</span>
                                   <input
-                                    type="number"
-                                    min="0"
-                                    step="any"
-                                    value={item.price}
-                                    onChange={(e) =>
+                                    type="text"
+                                    inputMode="decimal"
+                                    value={item.priceText}
+                                    onChange={(e) => {
+                                      const clean = sanitizeFlexDecimalInput(e.target.value);
                                       setEditSaleItems((prev) =>
                                         prev.map((row, i) =>
-                                          i === idx ? { ...row, price: Math.max(0, parseFloat(e.target.value) || 0) } : row
+                                          i === idx ? { ...row, priceText: clean, price: parseFlexNumber(clean) } : row
                                         )
-                                      )
-                                    }
+                                      );
+                                    }}
+                                    placeholder="0"
                                     className="w-full min-h-[34px] px-2 rounded-lg border border-slate-200 bg-white text-xs tabular-nums"
                                   />
                                 </div>
                                 <div>
                                   <span className="block text-[10px] text-slate-500">{lang === 'bn' ? 'ছাড় (৳)' : 'Disc'}</span>
                                   <input
-                                    type="number"
-                                    min="0"
-                                    step="any"
-                                    value={item.itemDiscount || 0}
-                                    onChange={(e) =>
+                                    type="text"
+                                    inputMode="decimal"
+                                    value={item.discountText}
+                                    onChange={(e) => {
+                                      const clean = sanitizeFlexDecimalInput(e.target.value);
                                       setEditSaleItems((prev) =>
                                         prev.map((row, i) =>
-                                          i === idx
-                                            ? { ...row, itemDiscount: Math.max(0, parseFloat(e.target.value) || 0) }
-                                            : row
+                                          i === idx ? { ...row, discountText: clean, itemDiscount: parseFlexNumber(clean) } : row
                                         )
-                                      )
-                                    }
+                                      );
+                                    }}
+                                    placeholder="0"
                                     className="w-full min-h-[34px] px-2 rounded-lg border border-slate-200 bg-white text-xs tabular-nums"
                                   />
                                 </div>
@@ -2186,11 +2203,11 @@ export const CustomersView: React.FC<Props> = ({
                             {lang === 'bn' ? 'জমা / পরিশোধ (৳)' : 'Paid Amount'}
                           </label>
                           <input
-                            type="number"
-                            min="0"
-                            step="any"
+                            type="text"
+                            inputMode="decimal"
                             value={editSalePaid}
-                            onChange={(e) => setEditSalePaid(e.target.value)}
+                            onChange={(e) => setEditSalePaid(sanitizeFlexDecimalInput(e.target.value))}
+                            placeholder="0"
                             className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 text-sm font-bold text-emerald-700 tabular-nums"
                           />
                         </div>
@@ -2214,12 +2231,12 @@ export const CustomersView: React.FC<Props> = ({
                             {lang === 'bn' ? 'জমার পরিমাণ (৳) *' : 'Amount *'}
                           </label>
                           <input
-                            type="number"
-                            min="0.01"
-                            step="any"
+                            type="text"
+                            inputMode="decimal"
                             required
                             value={editPayAmount}
-                            onChange={(e) => setEditPayAmount(e.target.value)}
+                            onChange={(e) => setEditPayAmount(sanitizeFlexDecimalInput(e.target.value))}
+                            placeholder="0"
                             className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 text-sm font-bold text-emerald-700 tabular-nums"
                           />
                         </div>
@@ -2227,15 +2244,15 @@ export const CustomersView: React.FC<Props> = ({
                           <label className="block text-xs font-semibold text-slate-700 mb-1">
                             {lang === 'bn' ? 'মাধ্যম' : 'Method'}
                           </label>
-                          <select
+                          <input
+                            type="text"
+                            list="cust-methods-list"
+                            maxLength={40}
                             value={editPayMethod}
                             onChange={(e) => setEditPayMethod(e.target.value)}
+                            placeholder={lang === 'bn' ? 'নগদ / বিকাশ' : 'Cash / bKash'}
                             className="w-full min-h-[40px] px-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold"
-                          >
-                            <option value="Cash">Cash</option>
-                            <option value="bKash">bKash</option>
-                            <option value="Nagad">Nagad</option>
-                          </select>
+                          />
                         </div>
                       </div>
                       <div>
@@ -2307,7 +2324,7 @@ export const CustomersView: React.FC<Props> = ({
           const payNow =
             closeMode === 'full'
               ? Math.max(0, activeCustomer.due)
-              : Math.max(0, Math.min(activeCustomer.due, parseFloat(closePayInput) || 0));
+              : Math.max(0, Math.min(activeCustomer.due, parseFlexNumber(closePayInput)));
           const carriedPreview = Math.max(0, Number((activeCustomer.due - payNow).toFixed(2)));
           return (
             <div
@@ -2369,7 +2386,7 @@ export const CustomersView: React.FC<Props> = ({
                       type="button"
                       onClick={() => {
                         setCloseMode('partial');
-                        setClosePayInput('0');
+                        setClosePayInput('');
                       }}
                       className={`min-h-[42px] px-2.5 rounded-xl border text-xs font-bold transition-colors ${
                         closeMode === 'partial'
@@ -2387,13 +2404,12 @@ export const CustomersView: React.FC<Props> = ({
                         {lang === 'bn' ? 'এখন জমা নিলেন (৳)' : 'Settlement Paid'}
                       </label>
                       <input
-                        type="number"
-                        min="0"
-                        max={Math.max(0, activeCustomer.due)}
-                        step="any"
+                        type="text"
+                        inputMode="decimal"
                         disabled={closeMode === 'full'}
                         value={closePayInput}
-                        onChange={(e) => setClosePayInput(e.target.value)}
+                        onChange={(e) => setClosePayInput(sanitizeFlexDecimalInput(e.target.value))}
+                        placeholder="0"
                         className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 text-sm font-bold text-emerald-700 disabled:bg-slate-100 tabular-nums"
                       />
                     </div>
@@ -2592,6 +2608,22 @@ export const CustomersView: React.FC<Props> = ({
             </div>
           </div>
         )}
+
+        <datalist id="cust-units-list">
+          {UNITS.map((u) => (
+            <option key={u} value={u} />
+          ))}
+        </datalist>
+        <datalist id="cust-methods-list">
+          <option value="নগদ" />
+          <option value="বিকাশ" />
+          <option value="নগদ মোবাইল" />
+          <option value="রকেট" />
+          <option value="ব্যাংক" />
+          <option value="Cash" />
+          <option value="bKash" />
+          <option value="Nagad" />
+        </datalist>
       </div>
     );
   }

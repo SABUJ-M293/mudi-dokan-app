@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Eye, EyeOff, KeyRound, ShieldAlert, X } from 'lucide-react';
 import { Language } from '../types';
+import { bnToEnDigits } from '../utils/numberInput';
 
 interface Props {
   open: boolean;
@@ -37,12 +38,12 @@ export const PinConfirmModal: React.FC<Props> = ({
 
   if (!open) return null;
 
-  const targetPin = (expectedPin || '1234').trim();
+  const targetPin = bnToEnDigits((expectedPin || '1234').trim());
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
-    if (pin.trim() !== targetPin) {
+    if (bnToEnDigits(pin.trim()) !== targetPin) {
       setError(
         lang === 'bn'
           ? 'ভুল সিকিউরিটি পিন! মালিকের পুঁজি ও লাভ পিন দিন (ডিফল্ট: 1234)।'

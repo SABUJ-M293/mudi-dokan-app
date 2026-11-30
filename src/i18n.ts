@@ -19,7 +19,29 @@ export const CATEGORIES = [
   { id: 'others', bn: 'অন্যান্য', en: 'Others' },
 ];
 
-export const UNITS = ['kg', 'gm', 'pcs', 'pkt', 'litre', 'ml', 'bottle', 'jar', 'tin', 'হালি', 'বস্তা', 'ডজন'];
+export const UNITS = [
+  'পিস',
+  'কেজি',
+  'গ্রাম',
+  'লিটার',
+  'মিলি',
+  'প্যাকেট',
+  'বোতল',
+  'ডজন',
+  'হালি',
+  'বস্তা',
+  'কার্টুন',
+  'জোড়া',
+  'kg',
+  'gm',
+  'pcs',
+  'pkt',
+  'litre',
+  'ml',
+  'bottle',
+  'jar',
+  'tin',
+];
 
 export function getTodayISO(offsetDays = 0): string {
   const d = new Date();
@@ -39,7 +61,10 @@ export function formatMoney(num: number | undefined | null): string {
 }
 
 export function formatPhoneForWA(phone?: string): string {
-  const digits = String(phone || '').replace(/\D/g, '');
+  const normalized = String(phone || '').replace(/[০-৯]/g, (ch) =>
+    String('০১২৩৪৫৬৭৮৯'.indexOf(ch))
+  );
+  const digits = normalized.replace(/\D/g, '');
   if (!digits) return '';
   if (digits.startsWith('880')) return digits;
   if (digits.startsWith('01')) return '88' + digits;

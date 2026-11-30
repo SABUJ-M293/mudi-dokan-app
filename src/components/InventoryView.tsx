@@ -14,6 +14,7 @@ import {
 import { ProductThumb } from './ProductThumb';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { PinConfirmModal } from './PinConfirmModal';
+import { parseFlexNumber, sanitizeFlexDecimalInput } from '../utils/numberInput';
 
 interface Props {
   store: StoreConfig;
@@ -40,26 +41,34 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
   const [barcode, setBarcode] = useState('');
   const [imageUrl, setImageUrl] = useState('');
   const [category, setCategory] = useState('rice');
-  const [unit, setUnit] = useState('kg');
+  const [customCategory, setCustomCategory] = useState('');
+  const [unit, setUnit] = useState(lang === 'bn' ? 'কেজি' : 'kg');
   const [purchasePrice, setPurchasePrice] = useState('');
   const [sellingPrice, setSellingPrice] = useState('');
-  const [defaultDiscount, setDefaultDiscount] = useState('0');
+  const [defaultDiscount, setDefaultDiscount] = useState('');
   const [stock, setStock] = useState('');
   const [minStock, setMinStock] = useState('5');
 
   const openModal = (p?: Product) => {
     if (p) {
       const meta = resolveProductDisplay(store.id, p);
+      const isPresetCat = CATEGORIES.some((c) => c.id === p.category);
       setEditing(p);
       setName(p.name);
       setCompany(meta.company);
       setBarcode(meta.barcode);
       setImageUrl(meta.isCustomImage ? meta.imageUrl : '');
-      setCategory(p.category);
+      if (isPresetCat) {
+        setCategory(p.category);
+        setCustomCategory('');
+      } else {
+        setCategory('__custom__');
+        setCustomCategory(p.category);
+      }
       setUnit(p.unit);
       setPurchasePrice(String(p.purchasePrice));
       setSellingPrice(String(p.sellingPrice));
-      setDefaultDiscount(String(meta.defaultDiscount || 0));
+      setDefaultDiscount(meta.defaultDiscount ? String(meta.defaultDiscount) : '');
       setStock(String(p.stock));
       setMinStock(String(p.minStock));
     } else {
@@ -69,10 +78,11 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
       setBarcode('');
       setImageUrl('');
       setCategory('rice');
-      setUnit('kg');
+      setCustomCategory('');
+      setUnit(lang === 'bn' ? 'কেজি' : 'kg');
       setPurchasePrice('');
       setSellingPrice('');
-      setDefaultDiscount('0');
+      setDefaultDiscount('');
       setStock('');
       setMinStock('5');
     }
@@ -173,14 +183,18 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
     e.preventDefault();
     const ts = serverTimestamp();
     const cleanName = name.trim();
+    const resolvedCategory =
+      (category === '__custom__' ? customCategory : category).trim().slice(0, 40) || 'others';
+    const resolvedUnit = unit.trim().slice(0, 30) || (lang === 'bn' ? 'পিস' : 'pcs');
+    const parsedMinStock = Math.round(parseFlexNumber(minStock));
     const payload = {
       name: cleanName,
-      category,
-      unit,
-      purchasePrice: parseFloat(purchasePrice) || 0,
-      sellingPrice: parseFloat(sellingPrice) || 0,
-      stock: parseFloat(stock) || 0,
-      minStock: parseInt(minStock, 10) || 5,
+      category: resolvedCategory,
+      unit: resolvedUnit,
+      purchasePrice: Math.max(0, parseFlexNumber(purchasePrice)),
+      sellingPrice: Math.max(0, parseFlexNumber(sellingPrice)),
+      stock: Math.max(0, parseFlexNumber(stock)),
+      minStock: minStock.trim() ? Math.max(0, parsedMinStock) : 5,
       updatedAt: ts,
     };
 
@@ -196,7 +210,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
           createdAt: ts,
         });
       }
-      const discVal = Math.max(0, parseFloat(defaultDiscount) || 0);
+      const discVal = Math.max(0, parseFlexNumber(defaultDiscount));
       saveProductMetaOverride(store.id, targetId, {
         company: company.trim(),
         barcode: barcode.trim(),
@@ -226,6 +240,14 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
       handleFirestoreError(err, OperationType.DELETE, `stores/${store.id}/products/${deleteTarget.id}`);
     }
   };
+
+  const customCategories = Array.from(
+    new Set(
+      products
+        .map((p) => p.category)
+        .filter((cat) => Boolean(cat) && !CATEGORIES.some((c) => c.id === cat))
+    )
+  );
 
   const filtered = products.filter((p) => {
     const meta = resolveProductDisplay(store.id, p);
@@ -336,6 +358,25 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                   }`}
                 >
                   <span>{lang === 'bn' ? c.bn : c.en}</span>
+                  <span className="tabular-nums">{count}</span>
+                </button>
+              );
+            })}
+            {customCategories.map((cat) => {
+              const count = products.filter((p) => p.category === cat).length;
+              const active = catFilter === cat;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setCatFilter(cat)}
+                  className={`w-full px-4 py-2.5 text-left text-xs flex items-center justify-between transition-colors ${
+                    active
+                      ? 'bg-emerald-600 text-white font-bold'
+                      : 'text-slate-700 hover:bg-emerald-50/70 font-medium'
+                  }`}
+                >
+                  <span className="truncate">{cat}</span>
                   <span className="tabular-nums">{count}</span>
                 </button>
               );
@@ -550,39 +591,94 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                     {CATEGORIES.map((c) => (
                       <option key={c.id} value={c.id}>{lang === 'bn' ? c.bn : c.en}</option>
                     ))}
+                    <option value="__custom__">{lang === 'bn' ? '+ নিজে লিখুন (বাংলা/EN)' : '+ Custom Category'}</option>
                   </select>
+                  {category === '__custom__' && (
+                    <input
+                      type="text"
+                      required
+                      maxLength={40}
+                      value={customCategory}
+                      onChange={(e) => setCustomCategory(e.target.value)}
+                      placeholder={lang === 'bn' ? 'যেমন: গৃহস্থালি / কসমেটিক্স' : 'Type category name...'}
+                      className="mt-1.5 w-full min-h-[38px] px-3 rounded-xl border border-emerald-300 bg-white text-sm"
+                    />
+                  )}
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'একক' : 'Unit'}</label>
-                  <select value={unit} onChange={(e) => setUnit(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm bg-white">
-                    {UNITS.map((u) => (
-                      <option key={u} value={u}>{u}</option>
-                    ))}
-                  </select>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'একক (বাংলা/ইংরেজি)' : 'Unit'}</label>
+                  <input
+                    type="text"
+                    list="inv-units-list"
+                    required
+                    maxLength={30}
+                    value={unit}
+                    onChange={(e) => setUnit(e.target.value)}
+                    placeholder={lang === 'bn' ? 'পিস / কেজি / pcs' : 'kg / pcs'}
+                    className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm bg-white"
+                  />
                 </div>
               </div>
               <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'ক্রয় মূল্য (৳) *' : 'Buy Price *'}</label>
-                  <input type="number" step="any" min="0" required value={purchasePrice} onChange={(e) => setPurchasePrice(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums" />
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    required
+                    value={purchasePrice}
+                    onChange={(e) => setPurchasePrice(sanitizeFlexDecimalInput(e.target.value))}
+                    placeholder="0"
+                    className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums"
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'বিক্রয় মূল্য (৳) *' : 'Sell Price *'}</label>
-                  <input type="number" step="any" min="0" required value={sellingPrice} onChange={(e) => setSellingPrice(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums" />
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    required
+                    value={sellingPrice}
+                    onChange={(e) => setSellingPrice(sanitizeFlexDecimalInput(e.target.value))}
+                    placeholder="0"
+                    className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums"
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'বিক্রয়ে ছাড় (৳)' : 'Sale Disc (৳)'}</label>
-                  <input type="number" step="any" min="0" value={defaultDiscount} onChange={(e) => setDefaultDiscount(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-amber-300 bg-amber-50/40 text-sm tabular-nums" />
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={defaultDiscount}
+                    onChange={(e) => setDefaultDiscount(sanitizeFlexDecimalInput(e.target.value))}
+                    placeholder="0"
+                    className="w-full min-h-[42px] px-3 rounded-xl border border-amber-300 bg-amber-50/40 text-sm tabular-nums"
+                  />
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'স্টক পরিমাণ *' : 'Stock *'}</label>
-                  <input type="number" step="any" min="0" required value={stock} onChange={(e) => setStock(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums" />
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    required
+                    value={stock}
+                    onChange={(e) => setStock(sanitizeFlexDecimalInput(e.target.value))}
+                    placeholder="0"
+                    className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums"
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'সতর্কতা সীমা' : 'Min Alert'}</label>
-                  <input type="number" min="0" value={minStock} onChange={(e) => setMinStock(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums" />
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={minStock}
+                    onChange={(e) => setMinStock(sanitizeFlexDecimalInput(e.target.value))}
+                    placeholder="5"
+                    className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums"
+                  />
                 </div>
               </div>
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
@@ -617,6 +713,12 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
         onConfirm={handleConfirmDelete}
         onCancel={() => setDeleteTarget(null)}
       />
+
+      <datalist id="inv-units-list">
+        {UNITS.map((u) => (
+          <option key={u} value={u} />
+        ))}
+      </datalist>
     </div>
   );
 };
