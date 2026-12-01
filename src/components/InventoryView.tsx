@@ -16,7 +16,7 @@ import {
 import { compressProductImageFile } from '../utils/imageCompress';
 import { ProductThumb } from './ProductThumb';
 import { PinConfirmModal } from './PinConfirmModal';
-import { parseFlexNumber, sanitizeFlexDecimalInput } from '../utils/numberInput';
+import { bnToEnDigits, parseFlexNumber, sanitizeFlexDecimalInput } from '../utils/numberInput';
 
 const BarcodeScannerModal = lazy(() =>
   import('./BarcodeScannerModal').then((m) => ({ default: m.BarcodeScannerModal }))
@@ -225,18 +225,27 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
         });
       }
       const discVal = Math.max(0, parseFlexNumber(defaultDiscount));
-      saveProductMetaOverride(store.id, targetId, {
+      const cleanBarcode = normalizeScannedBarcodeText(barcode);
+      const metaPayload = {
+        name: cleanName,
         company: company.trim(),
-        barcode: barcode.trim(),
+        barcode: cleanBarcode,
+        category: resolvedCategory,
+        unit: resolvedUnit,
+        purchasePrice: payload.purchasePrice,
+        sellingPrice: payload.sellingPrice,
         imageUrl: imageUrl.trim(),
         defaultDiscount: discVal,
-      });
-      saveProductMetaOverride(store.id, cleanName.toLowerCase(), {
-        company: company.trim(),
-        barcode: barcode.trim(),
-        imageUrl: imageUrl.trim(),
-        defaultDiscount: discVal,
-      });
+      };
+      saveProductMetaOverride(store.id, targetId, metaPayload);
+      saveProductMetaOverride(store.id, cleanName.toLowerCase(), metaPayload);
+      if (cleanBarcode) {
+        saveProductMetaOverride(
+          store.id,
+          `bc_${bnToEnDigits(cleanBarcode).toLowerCase()}`,
+          metaPayload
+        );
+      }
       setShowModal(false);
       onToast(lang === 'bn' ? 'পণ্য সংরক্ষিত হয়েছে' : 'Product saved');
     } catch (err) {

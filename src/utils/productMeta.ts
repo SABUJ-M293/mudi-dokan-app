@@ -7,8 +7,13 @@ import { Product } from '../types';
 import { bnToEnDigits } from './numberInput';
 
 export interface ProductMetaOverride {
+  name?: string;
   company?: string;
   barcode?: string;
+  category?: string;
+  unit?: string;
+  purchasePrice?: number;
+  sellingPrice?: number;
   imageUrl?: string;
   defaultDiscount?: number;
 }
@@ -72,8 +77,19 @@ export function saveProductMetaOverride(
     const nextImageUrl =
       meta.imageUrl !== undefined ? meta.imageUrl.trim() : prev.imageUrl;
     curr[productKey] = {
+      name: meta.name !== undefined ? meta.name.trim() || prev.name : prev.name,
       company: meta.company !== undefined ? meta.company.trim() || prev.company : prev.company,
       barcode: meta.barcode !== undefined ? meta.barcode.trim() || prev.barcode : prev.barcode,
+      category: meta.category !== undefined ? meta.category.trim() || prev.category : prev.category,
+      unit: meta.unit !== undefined ? meta.unit.trim() || prev.unit : prev.unit,
+      purchasePrice:
+        meta.purchasePrice !== undefined && Number.isFinite(meta.purchasePrice)
+          ? Math.max(0, meta.purchasePrice)
+          : prev.purchasePrice,
+      sellingPrice:
+        meta.sellingPrice !== undefined && Number.isFinite(meta.sellingPrice)
+          ? Math.max(0, meta.sellingPrice)
+          : prev.sellingPrice,
       imageUrl: nextImageUrl || undefined,
       defaultDiscount:
         meta.defaultDiscount !== undefined && Number.isFinite(meta.defaultDiscount)
@@ -178,7 +194,7 @@ export function findMatchByBarcode(
   for (const prod of storeProducts) {
     const resolved = resolveProductDisplay(storeId, prod);
     const override = metaMap[prod.id] || metaMap[prod.name.trim().toLowerCase()];
-    const prodBarcode = (override?.barcode || resolved.barcode || '').trim();
+    const prodBarcode = normalizeScannedBarcodeText(override?.barcode || resolved.barcode || '');
     const normProdBc = prodBarcode ? bnToEnDigits(prodBarcode).toLowerCase() : '';
     const normProdName = bnToEnDigits(prod.name.trim()).toLowerCase();
 
@@ -204,7 +220,62 @@ export function findMatchByBarcode(
     }
   }
 
-  // 2. Check Master Bangladeshi Grocery Catalog (by barcode, Bangla name, or English name)
+  // 2. Check all saved purchase/inventory barcode metadata entries (catches barcode-keyed or renamed entries)
+  const directBcKey = `bc_${normCode}`;
+  const candidateMetaEntries: Array<[string, ProductMetaOverride]> = metaMap[directBcKey]
+    ? [[directBcKey, metaMap[directBcKey]], ...Object.entries(metaMap)]
+    : Object.entries(metaMap);
+
+  for (const [metaKey, entry] of candidateMetaEntries) {
+    if (!entry?.barcode) continue;
+    const entryBc = normalizeScannedBarcodeText(entry.barcode);
+    const normEntryBc = bnToEnDigits(entryBc).toLowerCase();
+    if (entryBc !== code && normEntryBc !== normCode) continue;
+
+    const linkedProd =
+      storeProducts.find((p) => p.id === metaKey) ||
+      (entry.name
+        ? storeProducts.find((p) => p.name.trim().toLowerCase() === entry.name!.trim().toLowerCase())
+        : undefined) ||
+      storeProducts.find((p) => p.name.trim().toLowerCase() === metaKey);
+
+    if (linkedProd) {
+      const resolved = resolveProductDisplay(storeId, linkedProd);
+      return {
+        source: 'inventory',
+        productId: linkedProd.id,
+        name: linkedProd.name,
+        company: resolved.company || entry.company || 'বাংলাদেশ স্ট্যান্ডার্ড ব্র্যান্ড',
+        barcode: entryBc || code,
+        category: linkedProd.category,
+        unit: linkedProd.unit,
+        purchasePrice: linkedProd.purchasePrice,
+        sellingPrice: linkedProd.sellingPrice,
+        defaultDiscount: resolved.defaultDiscount || entry.defaultDiscount || 0,
+        imageUrl: resolved.imageUrl || entry.imageUrl || '',
+        isCustomImage: resolved.isCustomImage || Boolean(entry.imageUrl),
+        stock: linkedProd.stock,
+      };
+    }
+
+    if (entry.name) {
+      return {
+        source: 'catalog',
+        name: entry.name,
+        company: entry.company || 'বাংলাদেশ স্ট্যান্ডার্ড ব্র্যান্ড',
+        barcode: entryBc || code,
+        category: entry.category || 'others',
+        unit: entry.unit || 'পিস',
+        purchasePrice: entry.purchasePrice ?? 0,
+        sellingPrice: entry.sellingPrice ?? 0,
+        defaultDiscount: entry.defaultDiscount ?? 0,
+        imageUrl: entry.imageUrl || '',
+        isCustomImage: Boolean(entry.imageUrl),
+      };
+    }
+  }
+
+  // 3. Check Master Bangladeshi Grocery Catalog (by barcode, Bangla name, or English name)
   const catItem = BD_GROCERY_CATALOG.find(
     (item) =>
       item.barcode === code ||

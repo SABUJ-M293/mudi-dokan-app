@@ -798,27 +798,37 @@ export const PurchasesView: React.FC<Props> = ({
           : item.isCustomImage
           ? item.imageUrl
           : undefined;
-        saveProductMetaOverride(store.id, existingProd.id, {
+        const resolvedSell = item.sellingPrice > 0 ? item.sellingPrice : existingProd.sellingPrice;
+        const resolvedBuy = item.purchasePrice > 0 ? item.purchasePrice : existingProd.purchasePrice;
+        const metaPayload = {
+          name: item.name,
           company: item.company,
           barcode: item.barcode,
+          category: item.category || existingProd.category,
+          unit: item.unit || existingProd.unit,
+          purchasePrice: resolvedBuy,
+          sellingPrice: resolvedSell,
           imageUrl: imgPatch,
           defaultDiscount: item.defaultDiscount,
-        });
-        saveProductMetaOverride(store.id, item.name.trim().toLowerCase(), {
-          company: item.company,
-          barcode: item.barcode,
-          imageUrl: imgPatch,
-          defaultDiscount: item.defaultDiscount,
-        });
+        };
+        saveProductMetaOverride(store.id, existingProd.id, metaPayload);
+        saveProductMetaOverride(store.id, item.name.trim().toLowerCase(), metaPayload);
+        if (item.barcode?.trim()) {
+          const bcKey = `bc_${bnToEnDigits(normalizeScannedBarcodeText(item.barcode)).toLowerCase()}`;
+          saveProductMetaOverride(store.id, bcKey, metaPayload);
+        }
       } else {
         const newProdId = item.catalogId || generateDocId('prod');
+        const resolvedSell = item.sellingPrice > 0 ? item.sellingPrice : Math.round(item.purchasePrice * 1.12);
+        const resolvedCat = (item.category || 'others').trim().slice(0, 40);
+        const resolvedUnit = (item.unit || 'পিস').trim().slice(0, 30);
         batch.set(doc(db, 'stores', store.id, 'products', newProdId), {
           ownerUid: store.ownerUid,
           name: item.name,
-          category: (item.category || 'others').trim().slice(0, 40),
-          unit: (item.unit || 'পিস').trim().slice(0, 30),
+          category: resolvedCat,
+          unit: resolvedUnit,
           purchasePrice: item.purchasePrice,
-          sellingPrice: item.sellingPrice > 0 ? item.sellingPrice : Math.round(item.purchasePrice * 1.12),
+          sellingPrice: resolvedSell,
           stock: item.qty,
           minStock: 5,
           authorizedEmails: authEmails,
@@ -826,18 +836,23 @@ export const PurchasesView: React.FC<Props> = ({
           updatedAt: ts,
         });
         const newImgPatch = item.isCustomImage ? item.imageUrl : '';
-        saveProductMetaOverride(store.id, newProdId, {
+        const metaPayload = {
+          name: item.name,
           company: item.company,
           barcode: item.barcode,
+          category: resolvedCat,
+          unit: resolvedUnit,
+          purchasePrice: item.purchasePrice,
+          sellingPrice: resolvedSell,
           imageUrl: newImgPatch,
           defaultDiscount: item.defaultDiscount,
-        });
-        saveProductMetaOverride(store.id, item.name.trim().toLowerCase(), {
-          company: item.company,
-          barcode: item.barcode,
-          imageUrl: newImgPatch,
-          defaultDiscount: item.defaultDiscount,
-        });
+        };
+        saveProductMetaOverride(store.id, newProdId, metaPayload);
+        saveProductMetaOverride(store.id, item.name.trim().toLowerCase(), metaPayload);
+        if (item.barcode?.trim()) {
+          const bcKey = `bc_${bnToEnDigits(normalizeScannedBarcodeText(item.barcode)).toLowerCase()}`;
+          saveProductMetaOverride(store.id, bcKey, metaPayload);
+        }
       }
     });
 

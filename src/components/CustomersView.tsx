@@ -38,7 +38,13 @@ import {
 } from '../types';
 import { UNITS, formatMoney, formatPhoneForWA, generateDocId, getTodayISO, maskPhone } from '../i18n';
 import { renderVoucherCanvasBlob, shareVoucherImageOnWhatsApp } from '../utils/exportUtils';
-import { findMatchByBarcode, resolveProductDisplay } from '../utils/productMeta';
+import {
+  BarcodeOrSearchMatch,
+  findMatchByBarcode,
+  isReadableProductLabel,
+  normalizeScannedBarcodeText,
+  resolveProductDisplay,
+} from '../utils/productMeta';
 import { resolveCustomerIdentity, saveCustomerMetaOverride, suggestNextSerialNo } from '../utils/customerMeta';
 import {
   ARCHIVE_NOTE_PREFIX,
@@ -536,31 +542,87 @@ export const CustomersView: React.FC<Props> = ({
     updateCreditCartLine(idx, { qty: nextQty, qtyText: String(nextQty) });
   };
 
-  const handleCreditCartBarcode = (code: string) => {
-    setShowCartScanner(false);
-    const matched = findMatchByBarcode(store.id, code, products);
-    if (matched?.productId) {
+  const addMatchedBarcodeToCreditCart = (matched: BarcodeOrSearchMatch) => {
+    if (matched.productId) {
       const p = products.find((item) => item.id === matched.productId);
       if (p) {
         addProductToCreditCart(p);
-        onToast(lang === 'bn' ? `${p.name} বিক্রয় ঝুড়িতে যোগ হয়েছে` : `${p.name} added to cart`);
+        setCustomCreditMatchedProdId('');
+        setCustomCreditName('');
+        setCartSearch('');
+        setCartSearchFocused(false);
+        if (p.stock > 0) {
+          onToast(lang === 'bn' ? `${p.name} বিক্রয় ঝুড়িতে যোগ হয়েছে` : `${p.name} added to cart`);
+        }
         return;
       }
     }
+
+    const unitDisc = Math.max(0, matched.defaultDiscount || 0);
+    setCreditCart((prev) => {
+      const idx = prev.findIndex(
+        (i) =>
+          i.name.trim().toLowerCase() === matched.name.trim().toLowerCase() &&
+          i.price === matched.sellingPrice
+      );
+      if (idx >= 0) {
+        const copy = [...prev];
+        const curr = copy[idx];
+        const nextQty = Number((curr.qty + 1).toFixed(2));
+        const gross = nextQty * curr.price;
+        const nextDisc = Math.min(gross, Number(((curr.itemDiscount || 0) + unitDisc).toFixed(2)));
+        copy[idx] = {
+          ...curr,
+          qty: nextQty,
+          qtyText: String(nextQty),
+          itemDiscount: nextDisc,
+          discountText: nextDisc > 0 ? String(nextDisc) : '',
+          total: Math.max(0, Number((gross - nextDisc).toFixed(2))),
+        };
+        return copy;
+      }
+      const safeDisc = Math.min(matched.sellingPrice, unitDisc);
+      return [
+        ...prev,
+        {
+          productId: matched.catalogItem?.id || generateDocId('custom'),
+          name: matched.name,
+          unit: matched.unit || 'পিস',
+          qty: 1,
+          qtyText: '1',
+          price: matched.sellingPrice,
+          priceText: matched.sellingPrice > 0 ? String(matched.sellingPrice) : '',
+          purchasePrice: matched.purchasePrice,
+          itemDiscount: safeDisc,
+          discountText: safeDisc > 0 ? String(safeDisc) : '',
+          total: Math.max(0, Number((matched.sellingPrice - safeDisc).toFixed(2))),
+        },
+      ];
+    });
+    setCustomCreditMatchedProdId('');
+    setCustomCreditName('');
+    setCartSearch('');
+    setCartSearchFocused(false);
+    onToast(lang === 'bn' ? `${matched.name} বিক্রয় ঝুড়িতে যোগ হয়েছে` : `${matched.name} added to cart`);
+  };
+
+  const handleCreditCartBarcode = (rawCode: string) => {
+    const code = normalizeScannedBarcodeText(rawCode);
+    setShowCartScanner(false);
+    if (!code) return;
+    const matched = findMatchByBarcode(store.id, code, products);
     if (matched) {
-      setCustomCreditMatchedProdId('');
-      setCustomCreditName(matched.name);
-      setCustomCreditUnit(matched.unit || 'পিস');
-      setCustomCreditQty('1');
-      setCustomCreditPrice(String(matched.sellingPrice));
-      setCustomCreditDisc(matched.defaultDiscount ? String(matched.defaultDiscount) : '');
-      setShowCustomCreditAdder(true);
-      onToast(lang === 'bn' ? `স্ক্যান সফল: ${matched.name}` : `Scanned: ${matched.name}`);
+      addMatchedBarcodeToCreditCart(matched);
       return;
     }
     setCartSearch(code);
+    if (isReadableProductLabel(code)) {
+      setCustomCreditMatchedProdId('');
+      setCustomCreditName(code);
+      setShowCustomCreditAdder(true);
+    }
     onToast(
-      lang === 'bn' ? `বারকোড (${code}) স্টকে পাওয়া যায়নি` : `Barcode (${code}) not found`,
+      lang === 'bn' ? `বারকোড (${code}) কেনা/স্টক পণ্যে পাওয়া যায়নি` : `Barcode (${code}) not found`,
       'warning'
     );
   };
@@ -2159,16 +2221,36 @@ export const CustomersView: React.FC<Props> = ({
                         <X className="w-3.5 h-3.5" />
                       </button>
                     </div>
-                    <input
-                      type="text"
-                      value={customCreditName}
-                      onChange={(e) => {
-                        setCustomCreditName(e.target.value);
-                        setCustomCreditMatchedProdId('');
-                      }}
-                      placeholder={lang === 'bn' ? 'পণ্যের নাম লিখুন *' : 'Item name *'}
-                      className="w-full min-h-[34px] px-2.5 rounded-lg border border-slate-200 text-xs"
-                    />
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={customCreditName}
+                        onChange={(e) => {
+                          setCustomCreditName(e.target.value);
+                          setCustomCreditMatchedProdId('');
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && customCreditName.trim()) {
+                            const matched = findMatchByBarcode(store.id, customCreditName.trim(), products);
+                            if (matched) {
+                              e.preventDefault();
+                              addMatchedBarcodeToCreditCart(matched);
+                            }
+                          }
+                        }}
+                        placeholder={lang === 'bn' ? 'পণ্যের নাম লিখুন *' : 'Item name *'}
+                        className="flex-1 min-w-0 min-h-[34px] px-2.5 rounded-lg border border-slate-200 text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowCartScanner(true)}
+                        title={lang === 'bn' ? 'বারকোড স্ক্যান করে ঝুড়িতে বসান' : 'Scan barcode to add to cart'}
+                        className="min-h-[34px] px-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold flex items-center gap-1 shrink-0"
+                      >
+                        <ScanBarcode className="w-3.5 h-3.5" />
+                        <span>{lang === 'bn' ? 'স্ক্যান' : 'Scan'}</span>
+                      </button>
+                    </div>
                     <div className="grid grid-cols-4 gap-1.5">
                       <input
                         type="text"
