@@ -1,11 +1,15 @@
-import React, { useMemo, useState } from 'react';
-import { deleteDoc, doc, serverTimestamp, setDoc } from 'firebase/firestore';
+import React, { useMemo, useRef, useState } from 'react';
+import { deleteDoc, doc, serverTimestamp, setDoc, writeBatch } from 'firebase/firestore';
 import {
+  Archive,
   ArrowDownLeft,
   ArrowUpRight,
   Calendar,
+  CheckCircle2,
   Download,
   FileText,
+  History,
+  Plus,
   Printer,
   Receipt,
   Trash2,
@@ -13,18 +17,28 @@ import {
   X,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-import { CashboxEntry, CustomerPayment, Language, Sale, StoreConfig } from '../types';
+import { BusinessNote, CashboxEntry, CustomerPayment, Language, Sale, StoreConfig } from '../types';
 import { formatMoney, generateDocId, getTodayISO } from '../i18n';
 import { PinConfirmModal } from './PinConfirmModal';
 import { StoreMemoHeader } from './StoreMemoHeader';
+import { PrinterSelectModal } from './PrinterSelectModal';
 import { formatMemoPhones, STORE_BRAND } from '../constants/storeBranding';
 import { parseFlexNumber, sanitizeFlexDecimalInput } from '../utils/numberInput';
+import {
+  CASHBOX_CLOSE_NOTE_PREFIX,
+  CashboxClosedCycle,
+  extractCashboxClosedCycles,
+  getDocTimestampMs,
+  saveLocalCashboxCycle,
+  serializeCashboxCycleNoteContent,
+} from '../utils/customerArchive';
 
 interface Props {
   store: StoreConfig;
   cashbox: CashboxEntry[];
   sales: Sale[];
   payments: CustomerPayment[];
+  notes?: BusinessNote[];
   lang: Language;
   onToast: (msg: string) => void;
 }
@@ -33,27 +47,65 @@ type CashboxMode = 'expense' | 'capital_out' | 'in';
 type ExpensePeriod = 'daily' | 'monthly';
 type ParsedKind = 'daily_expense' | 'monthly_expense' | 'capital_out' | 'in';
 type HistoryFilter = 'all' | ParsedKind;
+type ViewScope = 'open' | 'all' | 'closed';
 
 interface ParsedEntry extends CashboxEntry {
   kind: ParsedKind;
   cleanCategory: string;
+  tsMs: number;
+}
+
+interface SummaryVoucherData {
+  title: string;
+  subtitle: string;
+  periodKind: 'daily_voucher' | 'closed_summary' | 'monthly';
+  rows: { serial: number; date: string; dotDate: string; detail: string; note?: string; kind: ParsedKind; amount: number; isOut: boolean }[];
+  totalExpense: number;
+  dailyExpenseTotal: number;
+  monthlyExpenseTotal: number;
+  capitalOutTotal: number;
+  cashBalance: number;
+  closedNote?: string;
 }
 
 const DAILY_PREFIX = '[দৈনিক খরচ] ';
 const MONTHLY_PREFIX = '[মাসিক খরচ] ';
 const CAPITAL_PREFIX = '[মূলধন আউট] ';
 
-const DAILY_PRESETS = ['বিদ্যুৎ বিল', 'পলিথিন / ব্যাগ', 'চা-নাস্তা আপ্যায়ন', 'ভ্যান / পরিবহন', 'মেরামত খরচ'];
+const DAILY_PRESETS = ['ভাড়া', 'বিদ্যুৎ বিল', 'পলিথিন / ব্যাগ', 'চা-নাস্তা আপ্যায়ন', 'ভ্যান / পরিবহন', 'মেরামত খরচ'];
 const MONTHLY_PRESETS = ['দোকান ভাড়া', 'স্টাফ বেতন', 'বিদ্যুৎ বিল (মাসিক)', 'ইন্টারনেট / গ্যাস বিল', 'পৌর কর / লাইসেন্স'];
 const CAPITAL_PRESETS = ['মালিকের ক্যাশ তোলা', 'পুঁজি উত্তোলন', 'ব্যাংকে জমা', 'জরুরি ক্যাশ আউট'];
 
+function formatDotDate(isoDate: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((isoDate || '').trim());
+  if (!m) return isoDate;
+  return `${m[3]}.${m[2]}.${m[1].slice(2)}`;
+}
+
+function formatTableTaka(amount: number, lang: Language): string {
+  const num = Number(amount) || 0;
+  if (lang === 'bn') {
+    return num.toLocaleString('bn-BD', { maximumFractionDigits: 2 });
+  }
+  return num.toLocaleString('en-US', { maximumFractionDigits: 2 });
+}
+
+function resolveEntryTimestampMs(entry: CashboxEntry): number {
+  const docTs = getDocTimestampMs(entry.id, (entry as CashboxEntry & { createdAt?: unknown }).createdAt);
+  if (docTs > 0) return docTs;
+  const parsed = Date.parse(`${entry.date}T12:00:00`);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
 function parseCashboxEntry(entry: CashboxEntry): ParsedEntry {
   const rawCat = (entry.category || '').trim();
+  const tsMs = resolveEntryTimestampMs(entry);
   if (entry.type === 'in') {
     return {
       ...entry,
       kind: 'in',
       cleanCategory: rawCat || 'ক্যাশে জমা',
+      tsMs,
     };
   }
   if (rawCat.startsWith('[মাসিক খরচ]')) {
@@ -61,6 +113,7 @@ function parseCashboxEntry(entry: CashboxEntry): ParsedEntry {
       ...entry,
       kind: 'monthly_expense',
       cleanCategory: rawCat.replace('[মাসিক খরচ]', '').trim() || 'মাসিক দোকান খরচ',
+      tsMs,
     };
   }
   if (rawCat.startsWith('[মূলধন আউট]') || rawCat.startsWith('[ক্যাশ আউট]')) {
@@ -68,6 +121,7 @@ function parseCashboxEntry(entry: CashboxEntry): ParsedEntry {
       ...entry,
       kind: 'capital_out',
       cleanCategory: rawCat.replace(/^\[(মূলধন আউট|ক্যাশ আউট)\]\s*/, '').trim() || 'ক্যাশ / মূলধন আউট',
+      tsMs,
     };
   }
   if (rawCat.startsWith('[দৈনিক খরচ]')) {
@@ -75,6 +129,7 @@ function parseCashboxEntry(entry: CashboxEntry): ParsedEntry {
       ...entry,
       kind: 'daily_expense',
       cleanCategory: rawCat.replace('[দৈনিক খরচ]', '').trim() || 'দৈনিক দোকান খরচ',
+      tsMs,
     };
   }
   if (rawCat.includes('মূলধন') || rawCat.includes('ক্যাশ আউট') || rawCat.includes('উত্তোলন')) {
@@ -82,19 +137,21 @@ function parseCashboxEntry(entry: CashboxEntry): ParsedEntry {
       ...entry,
       kind: 'capital_out',
       cleanCategory: rawCat,
+      tsMs,
     };
   }
   return {
     ...entry,
     kind: 'daily_expense',
     cleanCategory: rawCat || 'দোকান খরচ',
+    tsMs,
   };
 }
 
 function getKindLabel(kind: ParsedKind, lang: Language): string {
-  if (kind === 'daily_expense') return lang === 'bn' ? 'দৈনিক দোকান খরচ' : 'Daily Expense';
-  if (kind === 'monthly_expense') return lang === 'bn' ? 'মাসিক দোকান খরচ' : 'Monthly Expense';
-  if (kind === 'capital_out') return lang === 'bn' ? 'ক্যাশ / মূলধন আউট' : 'Cash / Capital Out';
+  if (kind === 'daily_expense') return lang === 'bn' ? 'দৈনিক খরচ' : 'Daily Expense';
+  if (kind === 'monthly_expense') return lang === 'bn' ? 'মাসিক খরচ' : 'Monthly Expense';
+  if (kind === 'capital_out') return lang === 'bn' ? 'মূলধন আউট' : 'Capital Out';
   return lang === 'bn' ? 'ক্যাশে জমা' : 'Cash In';
 }
 
@@ -105,23 +162,14 @@ function getKindBadgeClass(kind: ParsedKind): string {
   return 'bg-emerald-100 text-emerald-800 border-emerald-200';
 }
 
-function formatMonthTitle(ym: string, lang: Language): string {
-  const [y, m] = ym.split('-').map(Number);
-  if (!y || !m) return ym;
-  const dt = new Date(y, m - 1, 1);
-  return dt.toLocaleDateString(lang === 'bn' ? 'bn-BD' : 'en-US', { month: 'long', year: 'numeric' });
-}
-
-async function renderCashVoucherCanvas(
-  opts: {
-    title: string;
-    subtitle: string;
-    store: Pick<StoreConfig, 'name' | 'nameEn' | 'phone' | 'address'>;
-    lang: Language;
-    rows: { serial: number; date: string; kindLabel: string; detail: string; amount: number; isOut: boolean }[];
-    totals: { label: string; value: string; color?: string }[];
-  }
-): Promise<Blob | null> {
+async function renderCashVoucherCanvas(opts: {
+  title: string;
+  subtitle: string;
+  store: Pick<StoreConfig, 'name' | 'nameEn' | 'phone' | 'address'>;
+  lang: Language;
+  rows: { serial: number; date: string; detail: string; amount: number; isOut: boolean }[];
+  totals: { label: string; value: string; color?: string }[];
+}): Promise<Blob | null> {
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
@@ -198,34 +246,35 @@ async function renderCashVoucherCanvas(
   ctx.fillText(opts.subtitle, width / 2, y);
   y += 22;
 
+  // Screenshot-2 4-Column Table Header: সিরিয়াল | তারিখ | বিবরণ | টাকা
   ctx.fillStyle = '#F1F5F9';
   ctx.fillRect(32, y, width - 64, 36);
   ctx.fillStyle = '#1E293B';
   ctx.font = 'bold 14px "Hind Siliguri", sans-serif';
   ctx.textAlign = 'left';
-  ctx.fillText(opts.lang === 'bn' ? 'নং' : '#', 42, y + 23);
-  ctx.fillText(opts.lang === 'bn' ? 'তারিখ' : 'Date', 86, y + 23);
-  ctx.fillText(opts.lang === 'bn' ? 'ধরন ও বিবরণ' : 'Category & Details', 200, y + 23);
+  ctx.fillText(opts.lang === 'bn' ? 'সিরিয়াল' : 'Serial', 44, y + 23);
+  ctx.fillText(opts.lang === 'bn' ? 'তারিখ' : 'Date', 130, y + 23);
+  ctx.fillText(opts.lang === 'bn' ? 'বিবরণ' : 'Description', 260, y + 23);
   ctx.textAlign = 'right';
-  ctx.fillText(opts.lang === 'bn' ? 'টাকা' : 'Amount', width - 42, y + 23);
+  ctx.fillText(opts.lang === 'bn' ? 'টাকা' : 'Taka', width - 44, y + 23);
   y += 52;
 
   opts.rows.forEach((r) => {
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#334155';
-    ctx.font = 'bold 14px "Hind Siliguri", sans-serif';
-    ctx.fillText(`${r.serial}.`, 42, y);
-    ctx.font = '14px "Hind Siliguri", sans-serif';
-    ctx.fillText(r.date, 86, y);
-    const desc = `${r.kindLabel} — ${r.detail}`;
-    const shortDesc = desc.length > 44 ? desc.slice(0, 43) + '…' : desc;
     ctx.fillStyle = '#0F172A';
-    ctx.fillText(shortDesc, 200, y);
+    ctx.font = 'bold 14px "Hind Siliguri", sans-serif';
+    ctx.fillText(`${r.serial}`, 58, y);
+    ctx.font = '14px "Hind Siliguri", sans-serif';
+    ctx.fillStyle = '#334155';
+    ctx.fillText(r.date, 130, y);
+    const shortDesc = r.detail.length > 36 ? r.detail.slice(0, 35) + '…' : r.detail;
+    ctx.fillStyle = '#0F172A';
+    ctx.fillText(shortDesc, 260, y);
 
     ctx.textAlign = 'right';
     ctx.font = 'bold 14px "Hind Siliguri", sans-serif';
-    ctx.fillStyle = r.isOut ? '#DC2626' : '#059669';
-    ctx.fillText(`${r.isOut ? '-' : '+'}${formatMoney(r.amount)}`, width - 42, y);
+    ctx.fillStyle = r.isOut ? '#B91C1C' : '#059669';
+    ctx.fillText(formatTableTaka(r.amount, opts.lang), width - 44, y);
 
     ctx.strokeStyle = '#F1F5F9';
     ctx.beginPath();
@@ -249,7 +298,7 @@ async function renderCashVoucherCanvas(
     ctx.textAlign = 'left';
     ctx.fillText(t.label, 330, y);
     ctx.textAlign = 'right';
-    ctx.fillText(t.value, width - 42, y);
+    ctx.fillText(t.value, width - 44, y);
     y += 30;
   });
 
@@ -262,130 +311,307 @@ async function renderCashVoucherCanvas(
   return new Promise((resolve) => canvas.toBlob((b) => resolve(b), 'image/png'));
 }
 
-export const CashboxView: React.FC<Props> = ({ store, cashbox, sales, payments, lang, onToast }) => {
+interface DraftExpenseRow {
+  id: string;
+  description: string;
+  amount: string;
+}
+
+const makeBlankRow = (): DraftExpenseRow => ({
+  id: `row_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+  description: '',
+  amount: '',
+});
+
+export const CashboxView: React.FC<Props> = ({
+  store,
+  cashbox,
+  sales,
+  payments,
+  notes = [],
+  lang,
+  onToast,
+}) => {
+  const today = getTodayISO(0);
   const [mode, setMode] = useState<CashboxMode>('expense');
   const [expensePeriod, setExpensePeriod] = useState<ExpensePeriod>('daily');
-  const [category, setCategory] = useState('বিদ্যুৎ বিল');
-  const [amount, setAmount] = useState('');
+  const [draftRows, setDraftRows] = useState<DraftExpenseRow[]>(() => [
+    makeBlankRow(),
+    makeBlankRow(),
+    makeBlankRow(),
+  ]);
   const [note, setNote] = useState('');
-  const [date, setDate] = useState(getTodayISO(0));
+  const [date, setDate] = useState(today);
   const [saving, setSaving] = useState(false);
 
-  const [selectedMonth, setSelectedMonth] = useState(getTodayISO(0).slice(0, 7));
-  const [showAllMonths, setShowAllMonths] = useState(false);
+  const [viewScope, setViewScope] = useState<ViewScope>('open');
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>('all');
+  const [voucherFromDate, setVoucherFromDate] = useState(today);
+  const [voucherToDate, setVoucherToDate] = useState(today);
+  const [dateFilterActive, setDateFilterActive] = useState(false);
 
+  // Modals
   const [voucherEntry, setVoucherEntry] = useState<{ parsed: ParsedEntry; serial: number } | null>(null);
-  const [showMonthlyVoucher, setShowMonthlyVoucher] = useState(false);
+  const [activeSummaryVoucher, setActiveSummaryVoucher] = useState<SummaryVoucherData | null>(null);
+  const [showClosePeriodModal, setShowClosePeriodModal] = useState(false);
+  const [closeDateInput, setCloseDateInput] = useState(today);
+  const [closeNoteInput, setCloseNoteInput] = useState('');
+  const [closingPeriod, setClosingPeriod] = useState(false);
+  const [cycleRefreshVer, setCycleRefreshVer] = useState(0);
   const [deleteTarget, setDeleteTarget] = useState<ParsedEntry | null>(null);
+  const singlePrintRef = useRef<HTMLDivElement>(null);
+  const summaryPrintRef = useRef<HTMLDivElement>(null);
+  const [printerModalTarget, setPrinterModalTarget] = useState<'single' | 'summary' | null>(null);
 
   const parsedEntries = useMemo(() => {
-    const chrono = [...cashbox]
-      .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id))
-      .map(parseCashboxEntry);
-    return chrono;
+    return [...cashbox]
+      .map(parseCashboxEntry)
+      .sort((a, b) => a.date.localeCompare(b.date) || a.tsMs - b.tsMs || a.id.localeCompare(b.id));
   }, [cashbox]);
 
+  // Closed Expense Periods (synced via Firestore notes + localStorage)
+  const closedCycles = useMemo(
+    () => extractCashboxClosedCycles(store.id, notes),
+    [store.id, notes, cycleRefreshVer]
+  );
+
+  const latestClosedCycle = closedCycles.length > 0 ? closedCycles[closedCycles.length - 1] : null;
+  const openCutoffMs = latestClosedCycle ? latestClosedCycle.closedAtMs : 0;
+
+  // Cashbox balance ALWAYS counts all cash in/out accurately across entire history
   const salesCash = sales.reduce((a, s) => a + s.paid, 0);
   const dueCollections = payments.reduce((a, p) => a + p.amount, 0);
   const manualIn = parsedEntries.filter((e) => e.type === 'in').reduce((a, e) => a + e.amount, 0);
   const manualOut = parsedEntries.filter((e) => e.type === 'out').reduce((a, e) => a + e.amount, 0);
-  const currentBalance = salesCash + dueCollections + manualIn - manualOut;
+  const currentBalance = Number((salesCash + dueCollections + manualIn - manualOut).toFixed(2));
 
-  const monthEntries = useMemo(
-    () => parsedEntries.filter((e) => e.date.startsWith(selectedMonth)),
-    [parsedEntries, selectedMonth]
+  // All entries after last closed period
+  const openEntries = useMemo(
+    () => parsedEntries.filter((e) => e.tsMs > openCutoffMs),
+    [parsedEntries, openCutoffMs]
   );
 
-  const dailyExpenseTotal = parsedEntries
+  const openOutEntries = useMemo(
+    () => openEntries.filter((e) => e.type === 'out'),
+    [openEntries]
+  );
+
+  const dailyExpenseTotal = openEntries
     .filter((e) => e.kind === 'daily_expense')
     .reduce((a, e) => a + e.amount, 0);
-  const monthlyExpenseTotal = parsedEntries
+  const monthlyExpenseTotal = openEntries
     .filter((e) => e.kind === 'monthly_expense')
     .reduce((a, e) => a + e.amount, 0);
-  const capitalOutTotal = parsedEntries
+  const capitalOutTotal = openEntries
     .filter((e) => e.kind === 'capital_out')
+    .reduce((a, e) => a + e.amount, 0);
+  const openTotalOut = dailyExpenseTotal + monthlyExpenseTotal + capitalOutTotal;
+
+  const allTimeExpensesTotal = parsedEntries
+    .filter((e) => e.type === 'out')
     .reduce((a, e) => a + e.amount, 0);
 
-  const monthDailyTotal = monthEntries
-    .filter((e) => e.kind === 'daily_expense')
-    .reduce((a, e) => a + e.amount, 0);
-  const monthMonthlyTotal = monthEntries
-    .filter((e) => e.kind === 'monthly_expense')
-    .reduce((a, e) => a + e.amount, 0);
-  const monthCapitalOutTotal = monthEntries
-    .filter((e) => e.kind === 'capital_out')
-    .reduce((a, e) => a + e.amount, 0);
-  const monthCashInTotal = monthEntries
-    .filter((e) => e.kind === 'in')
-    .reduce((a, e) => a + e.amount, 0);
-  const monthTotalOut = monthDailyTotal + monthMonthlyTotal + monthCapitalOutTotal;
+  const [normalizedFromDate, normalizedToDate] = useMemo(() => {
+    const a = voucherFromDate || today;
+    const b = voucherToDate || today;
+    return a <= b ? [a, b] : [b, a];
+  }, [voucherFromDate, voucherToDate, today]);
+
+  // Partition closed buckets for viewing historical closed summary vouchers
+  const closedCycleBuckets = useMemo(() => {
+    return closedCycles
+      .map((cycle, idx) => {
+        const prevMs = idx > 0 ? closedCycles[idx - 1].closedAtMs : -1;
+        const bucketEntries = parsedEntries.filter(
+          (e) => e.type === 'out' && e.tsMs > prevMs && e.tsMs <= cycle.closedAtMs
+        );
+        return { cycle, entries: bucketEntries, archiveNumber: idx + 1 };
+      })
+      .reverse();
+  }, [closedCycles, parsedEntries]);
+
+  const filteredClosedBuckets = useMemo(() => {
+    if (!dateFilterActive) return closedCycleBuckets;
+    return closedCycleBuckets.filter(({ cycle, entries }) => {
+      if (cycle.closedDate >= normalizedFromDate && cycle.closedDate <= normalizedToDate) {
+        return true;
+      }
+      return entries.some((e) => e.date >= normalizedFromDate && e.date <= normalizedToDate);
+    });
+  }, [closedCycleBuckets, dateFilterActive, normalizedFromDate, normalizedToDate]);
 
   const displayedEntries = useMemo(() => {
-    const base = showAllMonths ? parsedEntries : monthEntries;
-    const filtered = historyFilter === 'all' ? base : base.filter((e) => e.kind === historyFilter);
-    // Assign chronological serials 1, 2, 3... then show latest or chronological cleanly
-    return filtered.map((entry, idx) => ({
+    const base = viewScope === 'all' ? parsedEntries : openEntries;
+    const byKind = historyFilter === 'all' ? base : base.filter((e) => e.kind === historyFilter);
+    const byDate = dateFilterActive
+      ? byKind.filter((e) => e.date >= normalizedFromDate && e.date <= normalizedToDate)
+      : byKind;
+    return byDate.map((entry, idx) => ({
       entry,
       serial: idx + 1,
     }));
-  }, [parsedEntries, monthEntries, showAllMonths, historyFilter]);
+  }, [viewScope, parsedEntries, openEntries, historyFilter, dateFilterActive, normalizedFromDate, normalizedToDate]);
+
+  const displayedTotalOut = useMemo(
+    () => displayedEntries.filter(({ entry }) => entry.type === 'out').reduce((s, { entry }) => s + entry.amount, 0),
+    [displayedEntries]
+  );
+
+  const draftSummary = useMemo(() => {
+    let validCount = 0;
+    let total = 0;
+    draftRows.forEach((r) => {
+      const amt = parseFlexNumber(r.amount);
+      if (r.description.trim() && amt > 0) {
+        validCount += 1;
+        total += amt;
+      }
+    });
+    return { validCount, total: Number(total.toFixed(2)) };
+  }, [draftRows]);
+
+  const updateDraftRow = (id: string, patch: Partial<DraftExpenseRow>) => {
+    setDraftRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+  };
+
+  const addDraftRow = () => {
+    setDraftRows((prev) => [...prev, makeBlankRow()]);
+  };
+
+  const removeDraftRow = (id: string) => {
+    setDraftRows((prev) => {
+      if (prev.length <= 1) {
+        return [makeBlankRow()];
+      }
+      return prev.filter((r) => r.id !== id);
+    });
+  };
+
+  const applyPresetToDraft = (preset: string) => {
+    setDraftRows((prev) => {
+      const emptyIdx = prev.findIndex((r) => !r.description.trim());
+      if (emptyIdx >= 0) {
+        return prev.map((r, i) => (i === emptyIdx ? { ...r, description: preset } : r));
+      }
+      return [...prev, { ...makeBlankRow(), description: preset }];
+    });
+  };
 
   const switchMode = (nextMode: CashboxMode) => {
     setMode(nextMode);
     if (nextMode === 'expense') {
-      setCategory(expensePeriod === 'daily' ? DAILY_PRESETS[0] : MONTHLY_PRESETS[0]);
+      setDraftRows([makeBlankRow(), makeBlankRow(), makeBlankRow()]);
     } else if (nextMode === 'capital_out') {
-      setCategory(CAPITAL_PRESETS[0]);
+      setDraftRows([{ ...makeBlankRow(), description: '' }]);
     } else {
-      setCategory(lang === 'bn' ? 'হাতে নগদ / জমা' : 'Cash In');
+      setDraftRows([{ ...makeBlankRow(), description: lang === 'bn' ? 'হাতে নগদ / জমা' : 'Cash In' }]);
     }
   };
 
   const handleAddEntry = async (e: React.FormEvent) => {
     e.preventDefault();
-    const amt = parseFlexNumber(amount);
-    if (amt <= 0 || saving) return;
+    if (saving) return;
 
-    const cleanInput = category.trim();
-    let storedType: 'in' | 'out' = 'out';
-    let storedCategory = '';
+    // Validate rows
+    for (let i = 0; i < draftRows.length; i++) {
+      const row = draftRows[i];
+      const desc = row.description.trim();
+      const amt = parseFlexNumber(row.amount);
+      if (amt > 0 && !desc) {
+        onToast(
+          lang === 'bn'
+            ? `সিরিয়াল ${i + 1}-এ খরচের বিবরণ লিখুন`
+            : `Enter description in row #${i + 1}`
+        );
+        return;
+      }
+    }
 
-    if (mode === 'in') {
-      storedType = 'in';
-      storedCategory = (cleanInput || 'হাতে নগদ জমা').slice(0, 60);
-    } else if (mode === 'capital_out') {
-      storedType = 'out';
-      storedCategory = `${CAPITAL_PREFIX}${cleanInput || 'ক্যাশ / মূলধন আউট'}`.slice(0, 60);
-    } else {
-      storedType = 'out';
-      const prefix = expensePeriod === 'monthly' ? MONTHLY_PREFIX : DAILY_PREFIX;
-      storedCategory = `${prefix}${cleanInput || (expensePeriod === 'monthly' ? 'মাসিক দোকান খরচ' : 'দৈনিক দোকান খরচ')}`.slice(0, 60);
+    const validRows = draftRows
+      .map((r) => ({
+        description: r.description.trim(),
+        amount: parseFlexNumber(r.amount),
+      }))
+      .filter((r) => r.description.length > 0 && r.amount > 0);
+
+    if (validRows.length === 0) {
+      onToast(
+        lang === 'bn'
+          ? 'অন্তত একটি সিরিয়াল লাইনে বিবরণ ও টাকার পরিমাণ লিখুন'
+          : 'Enter description and amount in at least one row'
+      );
+      return;
     }
 
     setSaving(true);
-    const id = generateDocId('cb');
+    const batch = writeBatch(db);
     const ts = serverTimestamp();
-    try {
-      await setDoc(doc(db, 'stores', store.id, 'cashbox', id), {
+    const baseTs = Math.max(Date.now(), openCutoffMs + 50);
+    const authEmails = store.authorizedEmails?.length ? store.authorizedEmails : [store.ownerEmail];
+    const cleanNote = note.trim().slice(0, 240);
+
+    let storedType: 'in' | 'out' = 'out';
+    let totalSaved = 0;
+    let firstId = '';
+
+    validRows.forEach((row, idx) => {
+      const id = `cb_${baseTs + idx}_${Math.random().toString(36).slice(2, 6)}`;
+      if (idx === 0) firstId = id;
+      totalSaved += row.amount;
+
+      let storedCategory = '';
+      if (mode === 'in') {
+        storedType = 'in';
+        storedCategory = (row.description || 'হাতে নগদ জমা').slice(0, 60);
+      } else if (mode === 'capital_out') {
+        storedType = 'out';
+        storedCategory = `${CAPITAL_PREFIX}${row.description || 'ক্যাশ / মূলধন আউট'}`.slice(0, 60);
+      } else {
+        storedType = 'out';
+        const prefix = expensePeriod === 'monthly' ? MONTHLY_PREFIX : DAILY_PREFIX;
+        storedCategory = `${prefix}${row.description || (expensePeriod === 'monthly' ? 'মাসিক দোকান খরচ' : 'দৈনিক দোকান খরচ')}`.slice(
+          0,
+          60
+        );
+      }
+
+      batch.set(doc(db, 'stores', store.id, 'cashbox', id), {
         ownerUid: store.ownerUid,
         date,
         type: storedType,
         category: storedCategory,
-        amount: amt,
-        note: note.trim().slice(0, 240),
-        authorizedEmails: store.authorizedEmails?.length ? store.authorizedEmails : [store.ownerEmail],
+        amount: row.amount,
+        note: cleanNote,
+        authorizedEmails: authEmails,
         createdAt: ts,
         updatedAt: ts,
       });
-      setAmount('');
+    });
+
+    try {
+      await batch.commit();
+      setDraftRows(
+        mode === 'expense'
+          ? [makeBlankRow(), makeBlankRow(), makeBlankRow()]
+          : [
+              {
+                ...makeBlankRow(),
+                description: mode === 'in' ? (lang === 'bn' ? 'হাতে নগদ / জমা' : 'Cash In') : '',
+              },
+            ]
+      );
       setNote('');
-      if (date.slice(0, 7) !== selectedMonth) {
-        setSelectedMonth(date.slice(0, 7));
-      }
-      onToast(lang === 'bn' ? 'ক্যাশ বক্স এন্ট্রি সংরক্ষিত হয়েছে' : 'Cashbox entry saved');
+      onToast(
+        storedType === 'out'
+          ? lang === 'bn'
+            ? `${validRows.length}টি খরচ (${formatMoney(totalSaved)}) হিসাবে যোগ ও ক্যাশ থেকে সমন্বয় হয়েছে`
+            : `${validRows.length} expense(s) (${formatMoney(totalSaved)}) saved`
+          : lang === 'bn'
+          ? `${validRows.length}টি ক্যাশ জমা (${formatMoney(totalSaved)}) সংরক্ষিত হয়েছে`
+          : `${validRows.length} Cash In entries saved`
+      );
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `stores/${store.id}/cashbox/${id}`);
+      handleFirestoreError(err, OperationType.WRITE, `stores/${store.id}/cashbox/${firstId}`);
     } finally {
       setSaving(false);
     }
@@ -403,19 +629,151 @@ export const CashboxView: React.FC<Props> = ({ store, cashbox, sales, payments, 
     }
   };
 
-  const downloadSingleVoucherPng = async () => {
-    if (!voucherEntry) return;
+  const buildSummaryVoucherData = (
+    entriesList: ParsedEntry[],
+    opts: {
+      title: string;
+      subtitle: string;
+      periodKind: SummaryVoucherData['periodKind'];
+      cashBal: number;
+      closedNote?: string;
+    }
+  ): SummaryVoucherData => {
+    const outOnly = entriesList.filter((e) => e.type === 'out');
+    const dTot = outOnly.filter((e) => e.kind === 'daily_expense').reduce((s, e) => s + e.amount, 0);
+    const mTot = outOnly.filter((e) => e.kind === 'monthly_expense').reduce((s, e) => s + e.amount, 0);
+    const cTot = outOnly.filter((e) => e.kind === 'capital_out').reduce((s, e) => s + e.amount, 0);
+    return {
+      title: opts.title,
+      subtitle: opts.subtitle,
+      periodKind: opts.periodKind,
+      rows: outOnly.map((e, i) => ({
+        serial: i + 1,
+        date: e.date,
+        dotDate: formatDotDate(e.date),
+        detail: e.cleanCategory,
+        note: e.note,
+        kind: e.kind,
+        amount: e.amount,
+        isOut: true,
+      })),
+      totalExpense: Number((dTot + mTot + cTot).toFixed(2)),
+      dailyExpenseTotal: dTot,
+      monthlyExpenseTotal: mTot,
+      capitalOutTotal: cTot,
+      cashBalance: opts.cashBal,
+      closedNote: opts.closedNote,
+    };
+  };
+
+  const openDateRangeVoucher = (fromIso: string, toIso: string) => {
+    const start = fromIso <= toIso ? fromIso : toIso;
+    const end = fromIso <= toIso ? toIso : fromIso;
+    const isSingleDay = start === end;
+    const rangeOut = parsedEntries.filter(
+      (e) =>
+        e.type === 'out' &&
+        e.date >= start &&
+        e.date <= end &&
+        (historyFilter === 'all' || e.kind === historyFilter)
+    );
+    setActiveSummaryVoucher(
+      buildSummaryVoucherData(rangeOut, {
+        title: isSingleDay
+          ? lang === 'bn'
+            ? 'দৈনিক খরচের ভাউচার'
+            : 'Daily Expense Voucher'
+          : lang === 'bn'
+          ? 'তারিখ-ভিত্তিক খরচের হিসাব ভাউচার'
+          : 'Date Range Expense Voucher',
+        subtitle: isSingleDay
+          ? `${lang === 'bn' ? 'তারিখ' : 'Date'}: ${formatDotDate(start)} (${start})`
+          : `${lang === 'bn' ? 'হতে' : 'From'}: ${formatDotDate(start)} — ${lang === 'bn' ? 'পর্যন্ত' : 'To'}: ${formatDotDate(end)}`,
+        periodKind: 'daily_voucher',
+        cashBal: currentBalance,
+      })
+    );
+  };
+
+  const handleConfirmClosePeriod = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (closingPeriod) return;
+    if (openOutEntries.length === 0) {
+      onToast(
+        lang === 'bn' ? 'ক্লোজ করার মতো নতুন কোনো খরচ নেই' : 'No open expenses to close'
+      );
+      setShowClosePeriodModal(false);
+      return;
+    }
+
+    setClosingPeriod(true);
+    const nowMs = Date.now();
+    const maxEntryTs = openOutEntries.reduce((mx, x) => Math.max(mx, x.tsMs), 0);
+    const closedAtMs = Math.max(nowMs, maxEntryTs) + 10;
+    const closeDate = closeDateInput || today;
+    const cycleId = `cbc_${nowMs}_${Math.random().toString(36).slice(2, 6)}`;
+    const authEmails = store.authorizedEmails?.length ? store.authorizedEmails : [store.ownerEmail];
+
+    const summarySnapshot = buildSummaryVoucherData(openOutEntries, {
+      title: lang === 'bn' ? 'মোট খরচের সামারি ভাউচার (হিসাব ক্লোজ)' : 'Closed Expense Summary Voucher',
+      subtitle: `${lang === 'bn' ? 'ক্লোজ তারিখ' : 'Closed Date'}: ${formatDotDate(closeDate)} (${closeDate})`,
+      periodKind: 'closed_summary',
+      cashBal: currentBalance,
+      closedNote: closeNoteInput.trim(),
+    });
+
+    const cyclePayload: CashboxClosedCycle = {
+      id: cycleId,
+      closedAtMs,
+      closedDate: closeDate,
+      periodKind: 'daily',
+      totalAmount: summarySnapshot.totalExpense,
+      entryCount: openOutEntries.length,
+      cashBalanceAtClose: currentBalance,
+      note: closeNoteInput.trim(),
+    };
+
+    const ts = serverTimestamp();
+    try {
+      await setDoc(doc(db, 'stores', store.id, 'notes', cycleId), {
+        ownerUid: store.ownerUid,
+        title: `${CASHBOX_CLOSE_NOTE_PREFIX}${closeDate}`,
+        content: serializeCashboxCycleNoteContent(cyclePayload),
+        date: closeDate,
+        done: true,
+        authorizedEmails: authEmails,
+        createdAt: ts,
+        updatedAt: ts,
+      });
+      saveLocalCashboxCycle(store.id, cyclePayload);
+      setCycleRefreshVer((v) => v + 1);
+      setShowClosePeriodModal(false);
+      setCloseNoteInput('');
+      setActiveSummaryVoucher(summarySnapshot);
+      onToast(
+        lang === 'bn'
+          ? 'হিসাব ক্লোজ সম্পন্ন ও মোট সামারি খরচ ভাউচার তৈরি হয়েছে!'
+          : 'Expense cycle closed & summary voucher generated!'
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `stores/${store.id}/notes/${cycleId}`);
+    } finally {
+      setClosingPeriod(false);
+    }
+  };
+
+  const buildSingleVoucherPngBlob = async (): Promise<Blob | null> => {
+    if (!voucherEntry) return null;
     const { parsed, serial } = voucherEntry;
-    const blob = await renderCashVoucherCanvas({
+    return renderCashVoucherCanvas({
       title: lang === 'bn' ? 'দোকান খরচ ও ক্যাশ-আউট ভাউচার' : 'Expense & Cash-Out Voucher',
-      subtitle: `${lang === 'bn' ? 'সিরিয়াল নং' : 'Serial'}: ${serial}. · ${lang === 'bn' ? 'তারিখ' : 'Date'}: ${parsed.date}`,
+      subtitle: `${lang === 'bn' ? 'সিরিয়াল' : 'Serial'}: ${serial} · ${lang === 'bn' ? 'তারিখ' : 'Date'}: ${formatDotDate(parsed.date)}`,
       store,
       lang,
       rows: [
         {
           serial,
-          date: parsed.date,
-          kindLabel: getKindLabel(parsed.kind, lang),
+          date: formatDotDate(parsed.date),
           detail: parsed.note ? `${parsed.cleanCategory} (${parsed.note})` : parsed.cleanCategory,
           amount: parsed.amount,
           isOut: parsed.type === 'out',
@@ -423,12 +781,23 @@ export const CashboxView: React.FC<Props> = ({ store, cashbox, sales, payments, 
       ],
       totals: [
         {
-          label: lang === 'bn' ? 'মোট পরিমাণ' : 'Total Amount',
+          label: lang === 'bn' ? 'মোট টাকা' : 'Total Amount',
           value: formatMoney(parsed.amount),
           color: parsed.type === 'out' ? '#DC2626' : '#059669',
         },
+        {
+          label: lang === 'bn' ? 'বর্তমান ক্যাশ ব্যালেন্স' : 'Current Cash Balance',
+          value: formatMoney(currentBalance),
+          color: '#059669',
+        },
       ],
     });
+  };
+
+  const downloadSingleVoucherPng = async () => {
+    if (!voucherEntry) return;
+    const { parsed, serial } = voucherEntry;
+    const blob = await buildSingleVoucherPngBlob();
     if (!blob) return;
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -439,41 +808,46 @@ export const CashboxView: React.FC<Props> = ({ store, cashbox, sales, payments, 
     onToast(lang === 'bn' ? 'খরচের ভাউচার ছবি ডাউনলোড হয়েছে' : 'Expense voucher PNG downloaded');
   };
 
-  const monthlyOutEntries = useMemo(
-    () => monthEntries.filter((e) => e.type === 'out'),
-    [monthEntries]
-  );
-
-  const downloadMonthlyVoucherPng = async () => {
-    const blob = await renderCashVoucherCanvas({
-      title: lang === 'bn' ? 'মাস ক্লোজ ও মাসিক খরচের ভাউচার' : 'Monthly Closing Expense Voucher',
-      subtitle: `${lang === 'bn' ? 'মাস' : 'Month'}: ${formatMonthTitle(selectedMonth, lang)} (${selectedMonth})`,
+  const buildSummaryVoucherPngBlob = async (): Promise<Blob | null> => {
+    if (!activeSummaryVoucher) return null;
+    return renderCashVoucherCanvas({
+      title: activeSummaryVoucher.title,
+      subtitle: activeSummaryVoucher.subtitle,
       store,
       lang,
-      rows: monthlyOutEntries.map((e, i) => ({
-        serial: i + 1,
-        date: e.date,
-        kindLabel: getKindLabel(e.kind, lang),
-        detail: e.note ? `${e.cleanCategory} (${e.note})` : e.cleanCategory,
-        amount: e.amount,
+      rows: activeSummaryVoucher.rows.map((r) => ({
+        serial: r.serial,
+        date: r.dotDate,
+        detail: r.note ? `${r.detail} (${r.note})` : r.detail,
+        amount: r.amount,
         isOut: true,
       })),
       totals: [
-        { label: lang === 'bn' ? 'দৈনিক দোকান খরচ মোট' : 'Daily Shop Expense', value: formatMoney(monthDailyTotal), color: '#C2410C' },
-        { label: lang === 'bn' ? 'মাসিক দোকান খরচ মোট' : 'Monthly Shop Expense', value: formatMoney(monthMonthlyTotal), color: '#BE123C' },
-        { label: lang === 'bn' ? 'ক্যাশ / মূলধন আউট মোট' : 'Cash / Capital Out', value: formatMoney(monthCapitalOutTotal), color: '#7E22CE' },
-        { label: lang === 'bn' ? 'সর্বমোট মাসিক খরচ ও আউট' : 'Total Outflow', value: formatMoney(monthTotalOut), color: '#DC2626' },
-        { label: lang === 'bn' ? 'বর্তমান ক্যাশ ব্যালেন্স' : 'Current Cash Balance', value: formatMoney(currentBalance), color: '#059669' },
+        {
+          label: lang === 'bn' ? 'সর্বমোট খরচ' : 'Total Expense',
+          value: formatMoney(activeSummaryVoucher.totalExpense),
+          color: '#B91C1C',
+        },
+        {
+          label: lang === 'bn' ? 'ক্যাশ বক্স ব্যালেন্স' : 'Cash Box Balance',
+          value: formatMoney(activeSummaryVoucher.cashBalance),
+          color: '#059669',
+        },
       ],
     });
+  };
+
+  const downloadSummaryVoucherPng = async () => {
+    if (!activeSummaryVoucher) return;
+    const blob = await buildSummaryVoucherPngBlob();
     if (!blob) return;
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `monthly-closing-voucher-${selectedMonth}.png`;
+    a.download = `expense-summary-voucher-${getTodayISO(0)}.png`;
     a.click();
     URL.revokeObjectURL(url);
-    onToast(lang === 'bn' ? 'মাসিক ক্লোজিং ভাউচার ছবি ডাউনলোড হয়েছে' : 'Monthly closing voucher PNG downloaded');
+    onToast(lang === 'bn' ? 'সামারি খরচ ভাউচার ছবি ডাউনলোড হয়েছে' : 'Summary expense voucher PNG downloaded');
   };
 
   const activePresets =
@@ -490,38 +864,55 @@ export const CashboxView: React.FC<Props> = ({ store, cashbox, sales, payments, 
           </div>
           <div className="mt-2 text-2xl font-bold tabular-nums">{formatMoney(currentBalance)}</div>
           <div className="mt-1 text-[11px] opacity-90 tabular-nums">
-            {lang === 'bn' ? 'মোট নগদ + আদায়' : 'Sales + Due In'}: {formatMoney(salesCash + dueCollections + manualIn)}
+            {lang === 'bn' ? 'মোট জমা − মোট খরচ' : 'Total In − Total Expense'}
           </div>
         </div>
         <div className="bg-white border border-orange-200 rounded-2xl p-4">
-          <div className="text-xs font-semibold text-orange-700">{lang === 'bn' ? 'দৈনিক দোকান খরচ' : 'Daily Shop Expense'}</div>
-          <div className="mt-1.5 text-xl font-bold text-slate-900 tabular-nums">{formatMoney(dailyExpenseTotal)}</div>
+          <div className="text-xs font-semibold text-orange-700">
+            {lang === 'bn' ? 'চলতি হিসাব খরচ (ক্লোজের পর)' : 'Open Cycle Expense'}
+          </div>
+          <div className="mt-1.5 text-xl font-bold text-rose-700 tabular-nums">{formatMoney(openTotalOut)}</div>
           <div className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
-            {lang === 'bn' ? 'এই মাস' : 'This month'}: {formatMoney(monthDailyTotal)}
+            {openOutEntries.length} {lang === 'bn' ? 'টি এন্ট্রি' : 'entries'}
           </div>
         </div>
         <div className="bg-white border border-rose-200 rounded-2xl p-4">
-          <div className="text-xs font-semibold text-rose-700">{lang === 'bn' ? 'মাসিক দোকান খরচ' : 'Monthly Shop Expense'}</div>
-          <div className="mt-1.5 text-xl font-bold text-slate-900 tabular-nums">{formatMoney(monthlyExpenseTotal)}</div>
-          <div className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
-            {lang === 'bn' ? 'এই মাস' : 'This month'}: {formatMoney(monthMonthlyTotal)}
+          <div className="text-xs font-semibold text-rose-700">
+            {lang === 'bn' ? 'আজকের মোট খরচ' : 'Today Expenses'}
           </div>
+          <div className="mt-1.5 text-xl font-bold text-slate-900 tabular-nums">
+            {formatMoney(
+              parsedEntries
+                .filter((e) => e.type === 'out' && e.date === today)
+                .reduce((a, e) => a + e.amount, 0)
+            )}
+          </div>
+          <div className="mt-0.5 text-[11px] text-slate-500 tabular-nums">{formatDotDate(today)}</div>
         </div>
-        <div className="bg-white border border-purple-200 rounded-2xl p-4">
-          <div className="text-xs font-semibold text-purple-700">{lang === 'bn' ? 'ক্যাশ / মূলধন আউট' : 'Cash / Capital Out'}</div>
-          <div className="mt-1.5 text-xl font-bold text-slate-900 tabular-nums">{formatMoney(capitalOutTotal)}</div>
+        <div className="bg-white border border-slate-200 rounded-2xl p-4">
+          <div className="text-xs font-semibold text-slate-600">
+            {lang === 'bn' ? 'সর্বমোট দোকান খরচ' : 'Total Expenses (All)'}
+          </div>
+          <div className="mt-1.5 text-xl font-bold text-slate-900 tabular-nums">{formatMoney(allTimeExpensesTotal)}</div>
           <div className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
-            {lang === 'bn' ? 'এই মাস' : 'This month'}: {formatMoney(monthCapitalOutTotal)}
+            {closedCycles.length} {lang === 'bn' ? 'বার ক্লোজ করা হয়েছে' : 'closed periods'}
           </div>
         </div>
       </div>
 
-      {/* Add Entry Form + Serial-Numbered History */}
+      {/* Add Entry Form (Serial Multi-Row) + Expense Table & Date-Range Vouchers */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <form onSubmit={handleAddEntry} className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
-          <h3 className="text-sm font-bold text-slate-900">
-            {lang === 'bn' ? 'নতুন খরচ / ক্যাশ আউট / জমা এন্ট্রি' : 'New Expense / Cash Out / In Entry'}
-          </h3>
+        <form onSubmit={handleAddEntry} className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-slate-900">
+              {lang === 'bn' ? 'নতুন খরচ / ক্যাশ আউট / জমা এন্ট্রি' : 'New Expense / Cash Out / In Entry'}
+            </h3>
+            {draftSummary.validCount > 0 && (
+              <span className="px-2.5 py-0.5 rounded-full bg-orange-100 text-orange-800 text-[11px] font-bold tabular-nums">
+                {draftSummary.validCount} {lang === 'bn' ? 'টি' : 'items'} · {formatMoney(draftSummary.total)}
+              </span>
+            )}
+          </div>
 
           {/* 3-Way Mode Selector */}
           <div className="grid grid-cols-3 gap-1.5">
@@ -557,19 +948,16 @@ export const CashboxView: React.FC<Props> = ({ store, cashbox, sales, payments, 
             </button>
           </div>
 
-          {/* Daily vs Monthly Accounting Toggle for Shop Expenses */}
+          {/* Daily vs Monthly Accounting Toggle */}
           {mode === 'expense' && (
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 space-y-2">
-              <div className="text-[11px] font-bold text-slate-600">
-                {lang === 'bn' ? 'দোকান খরচের হিসাবের ধরন নির্বাচন করুন:' : 'Expense Accounting Period:'}
+              <div className="text-[11px] font-bold text-slate-700">
+                {lang === 'bn' ? 'দোকান খরচের হিসাবের ধরন নির্বাচন করুন:' : 'Select Shop Expense Type:'}
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    setExpensePeriod('daily');
-                    if (MONTHLY_PRESETS.includes(category)) setCategory(DAILY_PRESETS[0]);
-                  }}
+                  onClick={() => setExpensePeriod('daily')}
                   className={`min-h-[36px] rounded-lg border text-xs font-bold ${
                     expensePeriod === 'daily'
                       ? 'bg-orange-100 border-orange-400 text-orange-900'
@@ -580,10 +968,7 @@ export const CashboxView: React.FC<Props> = ({ store, cashbox, sales, payments, 
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setExpensePeriod('monthly');
-                    if (DAILY_PRESETS.includes(category)) setCategory(MONTHLY_PRESETS[0]);
-                  }}
+                  onClick={() => setExpensePeriod('monthly')}
                   className={`min-h-[36px] rounded-lg border text-xs font-bold ${
                     expensePeriod === 'monthly'
                       ? 'bg-rose-100 border-rose-400 text-rose-900'
@@ -596,223 +981,553 @@ export const CashboxView: React.FC<Props> = ({ store, cashbox, sales, payments, 
             </div>
           )}
 
-          {/* Quick Category Chips */}
+          {/* Quick Category Chips (adds/fills next blank serial row) */}
           {mode !== 'in' && (
-            <div className="flex flex-wrap gap-1.5">
-              {activePresets.map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => setCategory(preset)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
-                    category === preset
-                      ? 'bg-slate-900 border-slate-900 text-white'
-                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  {preset}
-                </button>
-              ))}
+            <div className="space-y-1">
+              <div className="text-[11px] font-semibold text-slate-500">
+                {lang === 'bn' ? 'দ্রুত খরচের ধরন যোগ করতে ট্যাপ করুন:' : 'Tap to fill next row:'}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {activePresets.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => applyPresetToDraft(preset)}
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold border bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-900 hover:text-white hover:border-slate-900 transition-colors"
+                  >
+                    + {preset}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'টাকা (৳) *' : 'Amount *'}</label>
-              <input
-                type="text"
-                inputMode="decimal"
-                required
-                value={amount}
-                onChange={(e) => setAmount(sanitizeFlexDecimalInput(e.target.value))}
-                placeholder={lang === 'bn' ? 'যেমন: ৫০০ বা 500' : '0'}
-                className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm font-bold tabular-nums"
-              />
-            </div>
+          {/* Date & Optional Note */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'তারিখ' : 'Date'}</label>
               <input
                 type="date"
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
-                className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums"
+                className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                {lang === 'bn' ? 'অতিরিক্ত নোট (ঐচ্ছিক)' : 'Note (Optional)'}
+              </label>
+              <input
+                type="text"
+                maxLength={200}
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder={lang === 'bn' ? 'রশিদ নং বা বিস্তারিত...' : 'e.g. Receipt no...'}
+                className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 text-sm"
               />
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'খাত / খরচের বিবরণ *' : 'Category / Description *'}</label>
-            <input
-              type="text"
-              required
-              maxLength={42}
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-              placeholder={lang === 'bn' ? 'খরচ বা লেনদেনের নাম লিখুন...' : 'Enter expense title...'}
-              className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm"
-            />
-          </div>
+          {/* Serial Multi-Row Entry Box: সিরিয়াল | বিবরণ (খরচের ধরন) | টাকা (৳) */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2">
+            <div className="flex items-center gap-2 px-1 text-[11px] font-bold text-slate-600">
+              <span className="w-7 text-center shrink-0">{lang === 'bn' ? 'নং' : 'SL'}</span>
+              <span className="flex-1">{lang === 'bn' ? 'বিবরণ (খরচের ধরন) *' : 'Description *'}</span>
+              <span className="w-24 sm:w-28 text-right pr-7 shrink-0">{lang === 'bn' ? 'টাকা (৳) *' : 'Taka *'}</span>
+            </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'বিস্তারিত নোট (ঐচ্ছিক)' : 'Note (Optional)'}</label>
-            <input
-              type="text"
-              maxLength={200}
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder={lang === 'bn' ? 'যেমন: রশিদ নং, কার হাতে দেওয়া হলো...' : 'e.g. Receipt no, details...'}
-              className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm"
-            />
+            <div className="space-y-2 max-h-[320px] overflow-y-auto pr-0.5">
+              {draftRows.map((row, idx) => (
+                <div key={row.id} className="flex items-center gap-1.5">
+                  <span className="w-7 h-10 rounded-lg bg-slate-200/80 text-slate-800 text-xs font-extrabold flex items-center justify-center shrink-0 tabular-nums">
+                    {idx + 1}
+                  </span>
+                  <input
+                    type="text"
+                    maxLength={42}
+                    value={row.description}
+                    onChange={(e) => updateDraftRow(row.id, { description: e.target.value })}
+                    placeholder={
+                      mode === 'in'
+                        ? lang === 'bn'
+                          ? 'জমার বিবরণ'
+                          : 'Cash In source'
+                        : lang === 'bn'
+                        ? 'খরচের ধরন লিখুন'
+                        : 'Expense type'
+                    }
+                    className="flex-1 min-w-0 min-h-[40px] px-2.5 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500"
+                  />
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={row.amount}
+                    onChange={(e) => updateDraftRow(row.id, { amount: sanitizeFlexDecimalInput(e.target.value) })}
+                    placeholder="৳"
+                    className="w-24 sm:w-28 min-h-[40px] px-2.5 rounded-xl border border-slate-200 bg-white text-right text-xs sm:text-sm font-bold tabular-nums shrink-0 focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => removeDraftRow(row.id)}
+                    className="w-7 h-10 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center shrink-0"
+                    title={lang === 'bn' ? 'সারি সরান' : 'Remove row'}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/80">
+              <button
+                type="button"
+                onClick={addDraftRow}
+                className="min-h-[34px] px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-800 flex items-center gap-1"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{lang === 'bn' ? 'আরও সারি যোগ করুন' : 'Add Row'}</span>
+              </button>
+              <div className="text-xs font-extrabold text-rose-700 tabular-nums">
+                {lang === 'bn' ? 'মোট:' : 'Total:'} {formatMoney(draftSummary.total)}
+              </div>
+            </div>
           </div>
 
           <button
             type="submit"
             disabled={saving}
-            className="w-full min-h-[44px] rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold"
+            className="w-full min-h-[44px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white text-xs sm:text-sm font-bold"
           >
-            {saving ? '...' : lang === 'bn' ? 'হিসাবে যোগ করুন' : 'Save Cash Entry'}
+            {saving
+              ? '...'
+              : draftSummary.validCount > 0
+              ? lang === 'bn'
+                ? `হিসাবে যোগ করুন (${draftSummary.validCount}টি · ${formatMoney(draftSummary.total)})`
+                : `Save ${draftSummary.validCount} Entries (${formatMoney(draftSummary.total)})`
+              : lang === 'bn'
+              ? 'দিন শেষে হিসাবে যোগ করুন (ক্যাশ থেকে সমন্বয় হবে)'
+              : 'Save Day-End Summary Entries'}
           </button>
         </form>
 
-        {/* Right: History with Serial No, Date, Description, Voucher & Monthly Closing */}
+        {/* Right: Expense Table (সিরিয়াল | তারিখ | বিবরণ | টাকা) + Two-Date Filter & Vouchers + Old Archive */}
         <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="px-4 sm:px-5 py-4 border-b border-slate-200 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">
-                  {lang === 'bn' ? 'খরচ ও ক্যাশ বক্স লেনদেন খাতা' : 'Expenses & Cashbox Ledger'}
+                  {lang === 'bn' ? 'দোকান খরচের হিসাব ও ভাউচার' : 'Shop Expense Ledger & Vouchers'}
                 </h3>
                 <p className="text-[11px] text-slate-500">
                   {lang === 'bn'
-                    ? 'সিরিয়াল ও তারিখ অনুযায়ী খরচ ও ক্যাশ আউটের ভাউচার প্রিন্ট বা ডাউনলোড করুন'
-                    : 'Print or download individual or monthly closing vouchers'}
+                    ? 'তারিখ অনুযায়ী আপডেট ভাউচার তৈরি করুন অথবা হিসাব ক্লোজ করে পুরোনো আর্কাইভে সংরক্ষণ করুন'
+                    : 'Generate date-range voucher or close current period into the archive'}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => openDateRangeVoucher(voucherFromDate, voucherToDate)}
+                  className="min-h-[36px] px-3 rounded-xl border border-orange-300 bg-orange-50 hover:bg-orange-100 text-orange-900 text-xs font-bold flex items-center gap-1.5 shrink-0"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>{lang === 'bn' ? 'তারিখ অনুযায়ী ভাউচার' : 'Date Range Voucher'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCloseDateInput(today);
+                    setShowClosePeriodModal(true);
+                  }}
+                  className="min-h-[36px] px-3 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold flex items-center gap-1.5 shrink-0"
+                >
+                  <Archive className="w-3.5 h-3.5" />
+                  <span>{lang === 'bn' ? 'হিসাব ক্লোজ ও সামারি ভাউচার' : 'Close & Summary Voucher'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Scope Tabs */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="inline-flex flex-wrap p-1 rounded-xl bg-slate-100 border border-slate-200 gap-1">
+                <button
+                  type="button"
+                  onClick={() => setViewScope('open')}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors ${
+                    viewScope === 'open' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {lang === 'bn' ? `চলতি হিসাব (${openEntries.length})` : `Open (${openEntries.length})`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewScope('all')}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors ${
+                    viewScope === 'all' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {lang === 'bn' ? `সব এন্ট্রি (${parsedEntries.length})` : `All (${parsedEntries.length})`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewScope('closed')}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors flex items-center gap-1 ${
+                    viewScope === 'closed' ? 'bg-rose-700 text-white' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <History className="w-3 h-3" />
+                  <span>{lang === 'bn' ? `পুরোনো আর্কাইভ (${closedCycles.length})` : `Archive (${closedCycles.length})`}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Two-Date Range Picker: হতে (From) — পর্যন্ত (To) + Filter & Instant Voucher */}
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-lg px-2 py-1">
+                  <span className="text-[11px] font-bold text-slate-600 whitespace-nowrap">
+                    {lang === 'bn' ? 'হতে:' : 'From:'}
+                  </span>
+                  <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <input
+                    type="date"
+                    value={voucherFromDate}
+                    onChange={(e) => {
+                      setVoucherFromDate(e.target.value);
+                      setDateFilterActive(true);
+                    }}
+                    className="bg-transparent text-xs font-bold text-slate-800 tabular-nums focus:outline-none"
+                  />
+                </label>
+
+                <label className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-lg px-2 py-1">
+                  <span className="text-[11px] font-bold text-slate-600 whitespace-nowrap">
+                    {lang === 'bn' ? 'পর্যন্ত:' : 'To:'}
+                  </span>
+                  <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <input
+                    type="date"
+                    value={voucherToDate}
+                    onChange={(e) => {
+                      setVoucherToDate(e.target.value);
+                      setDateFilterActive(true);
+                    }}
+                    className="bg-transparent text-xs font-bold text-slate-800 tabular-nums focus:outline-none"
+                  />
+                </label>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setDateFilterActive((prev) => !prev)}
+                  className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-bold border transition-colors ${
+                    dateFilterActive
+                      ? 'bg-indigo-700 border-indigo-700 text-white'
+                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {dateFilterActive
+                    ? lang === 'bn'
+                      ? 'তারিখ ফিল্টার চালু ✓'
+                      : 'Filtered ✓'
+                    : lang === 'bn'
+                    ? 'তারিখ ফিল্টার'
+                    : 'Filter Dates'}
+                </button>
+                {dateFilterActive && (
+                  <button
+                    type="button"
+                    onClick={() => setDateFilterActive(false)}
+                    className="min-h-[30px] px-2 rounded-lg text-[11px] font-semibold border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+                  >
+                    {lang === 'bn' ? 'সব তারিখ' : 'All Dates'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {viewScope !== 'closed' && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      ['all', lang === 'bn' ? 'সকল' : 'All'],
+                      ['daily_expense', lang === 'bn' ? 'দৈনিক খরচ' : 'Daily Exp.'],
+                      ['monthly_expense', lang === 'bn' ? 'মাসিক খরচ' : 'Monthly Exp.'],
+                      ['capital_out', lang === 'bn' ? 'মূলধন আউট' : 'Capital Out'],
+                      ['in', lang === 'bn' ? 'ক্যাশে জমা' : 'Cash In'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setHistoryFilter(key)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                        historyFilter === key
+                          ? 'bg-emerald-600 border-emerald-600 text-white'
+                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="text-xs font-bold text-rose-700 tabular-nums">
+                  {lang === 'bn' ? 'মোট খরচ:' : 'Total Out:'} {formatMoney(displayedTotalOut)}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {viewScope === 'closed' ? (
+            <div className="divide-y divide-slate-100 max-h-[540px] overflow-y-auto">
+              {filteredClosedBuckets.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500">
+                  {dateFilterActive
+                    ? lang === 'bn'
+                      ? 'নির্বাচিত তারিখের মধ্যে কোনো ক্লোজড আর্কাইভ পাওয়া যায়নি।'
+                      : 'No closed archive found in the selected date range.'
+                    : lang === 'bn'
+                    ? 'এখনো কোনো খরচ হিসাব ক্লোজ করা হয়নি। উপরে "হিসাব ক্লোজ ও সামারি ভাউচার" চাপুন।'
+                    : 'No closed expense cycles yet.'}
+                </div>
+              ) : (
+                filteredClosedBuckets.map(({ cycle, entries, archiveNumber }) => {
+                  const firstEntryDate = entries.length > 0 ? entries[0].date : cycle.closedDate;
+                  const lastEntryDate = entries.length > 0 ? entries[entries.length - 1].date : cycle.closedDate;
+                  const spanLabel =
+                    firstEntryDate === lastEntryDate
+                      ? formatDotDate(firstEntryDate)
+                      : `${formatDotDate(firstEntryDate)} – ${formatDotDate(lastEntryDate)}`;
+                  return (
+                    <div key={cycle.id} className="p-4 flex items-center justify-between gap-3 hover:bg-slate-50">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 text-[10px] font-bold">
+                            {lang === 'bn' ? `আর্কাইভ #${archiveNumber}` : `Archive #${archiveNumber}`}
+                          </span>
+                          <span className="text-xs font-bold text-slate-900 tabular-nums">
+                            {lang === 'bn' ? 'ক্লোজ:' : 'Closed:'} {formatDotDate(cycle.closedDate)}
+                          </span>
+                          <span className="text-[11px] text-slate-500 tabular-nums">({spanLabel})</span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                          {entries.length || cycle.entryCount} {lang === 'bn' ? 'টি খরচ' : 'items'} ·{' '}
+                          {lang === 'bn' ? 'মোট:' : 'Total:'}{' '}
+                          <strong className="text-rose-700">{formatMoney(cycle.totalAmount)}</strong>
+                          {cycle.note ? ` · ${cycle.note}` : ''}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setActiveSummaryVoucher(
+                            buildSummaryVoucherData(entries, {
+                              title:
+                                lang === 'bn'
+                                  ? `পুরোনো আর্কাইভ #${archiveNumber} — সামারি ভাউচার`
+                                  : `Archive #${archiveNumber} — Closed Summary`,
+                              subtitle: `${lang === 'bn' ? 'সময়কাল' : 'Period'}: ${spanLabel} · ${lang === 'bn' ? 'ক্লোজ তারিখ' : 'Closed'}: ${formatDotDate(cycle.closedDate)}`,
+                              periodKind: 'closed_summary',
+                              cashBal: cycle.cashBalanceAtClose,
+                              closedNote: cycle.note,
+                            })
+                          )
+                        }
+                        className="min-h-[36px] px-3 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold flex items-center gap-1.5 shrink-0"
+                      >
+                        <Receipt className="w-3.5 h-3.5" />
+                        <span>{lang === 'bn' ? 'ভাউচার দেখুন' : 'View Voucher'}</span>
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          ) : (
+            /* Exact Screenshot-2 4-Column Expense Table: সিরিয়াল | তারিখ | বিবরণ | টাকা */
+            <div className="overflow-x-auto max-h-[540px] overflow-y-auto">
+              {displayedEntries.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500">
+                  {lang === 'bn' ? 'কোনো খরচ বা লেনদেন এন্ট্রি নেই' : 'No expense entries found'}
+                </div>
+              ) : (
+                <table className="w-full border-collapse text-xs sm:text-sm">
+                  <thead className="sticky top-0 bg-slate-100 border-b border-slate-200 z-10">
+                    <tr className="text-slate-800 font-bold text-xs">
+                      <th className="py-2.5 px-3 text-center w-16 whitespace-nowrap">
+                        {lang === 'bn' ? 'সিরিয়াল' : 'Serial'}
+                      </th>
+                      <th className="py-2.5 px-3 text-left w-24 whitespace-nowrap">
+                        {lang === 'bn' ? 'তারিখ' : 'Date'}
+                      </th>
+                      <th className="py-2.5 px-3 text-left">{lang === 'bn' ? 'বিবরণ' : 'Description'}</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                        {lang === 'bn' ? 'টাকা' : 'Taka'}
+                      </th>
+                      <th className="py-2.5 px-2 text-right w-20" aria-label="Actions" />
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {displayedEntries.map(({ entry, serial }) => (
+                      <tr key={entry.id} className="hover:bg-slate-50/80">
+                        <td className="py-2.5 px-3 text-center font-bold text-slate-800 tabular-nums">
+                          {serial}
+                        </td>
+                        <td className="py-2.5 px-3 font-semibold text-slate-700 tabular-nums whitespace-nowrap">
+                          {formatDotDate(entry.date)}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="font-bold text-slate-900 break-words">{entry.cleanCategory}</div>
+                          <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                            <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${getKindBadgeClass(entry.kind)}`}>
+                              {getKindLabel(entry.kind, lang)}
+                            </span>
+                            {entry.note && <span className="text-[11px] text-slate-500">{entry.note}</span>}
+                          </div>
+                        </td>
+                        <td
+                          className={`py-2.5 px-3 text-right font-extrabold tabular-nums whitespace-nowrap ${
+                            entry.type === 'in' ? 'text-emerald-700' : 'text-rose-700'
+                          }`}
+                        >
+                          {entry.type === 'in' ? '+' : ''}
+                          {formatTableTaka(entry.amount, lang)}
+                        </td>
+                        <td className="py-2.5 px-2 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setVoucherEntry({ parsed: entry, serial })}
+                              className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-rose-600"
+                              title={lang === 'bn' ? 'একক ভাউচার' : 'Voucher'}
+                            >
+                              <Receipt className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(entry)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
+                              title={lang === 'bn' ? 'পিন দিয়ে ডিলিট' : 'Delete with PIN'}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr className="bg-slate-50 border-t-2 border-slate-200 font-extrabold text-xs sm:text-sm">
+                      <td colSpan={3} className="py-2.5 px-3 text-right text-slate-800">
+                        {lang === 'bn' ? 'সর্বমোট খরচ:' : 'Total Expenses:'}
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-rose-700 tabular-nums whitespace-nowrap">
+                        {formatMoney(displayedTotalOut)}
+                      </td>
+                      <td />
+                    </tr>
+                  </tfoot>
+                </table>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Close Current Expense Cycle Confirmation Modal */}
+      {showClosePeriodModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => !closingPeriod && setShowClosePeriodModal(false)}
+        >
+          <div
+            className="w-full sm:max-w-md bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-rose-50">
+              <div>
+                <h3 className="text-sm font-bold text-rose-950">
+                  {lang === 'bn' ? 'হিসাব ক্লোজ ও সামারি খরচ ভাউচার' : 'Close Expenses & Generate Summary'}
+                </h3>
+                <p className="text-[11px] text-rose-700">
+                  {lang === 'bn'
+                    ? 'চলতি খরচগুলো ক্লোজ হয়ে মোট সামারি খরচ ভাউচার তৈরি হবে এবং নতুন সিরিয়াল ১ থেকে শুরু হবে'
+                    : 'Closes open expenses into a summary voucher and resets next serial to 1'}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setShowMonthlyVoucher(true)}
-                className="min-h-[38px] px-3.5 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 shrink-0"
+                onClick={() => setShowClosePeriodModal(false)}
+                className="w-8 h-8 rounded-lg hover:bg-rose-100 flex items-center justify-center"
               >
-                <FileText className="w-4 h-4" />
-                <span>{lang === 'bn' ? 'মাস ক্লোজ / মাসিক খরচের ভাউচার' : 'Monthly Closing Voucher'}</span>
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Month Picker + All Dates Toggle */}
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <div className="flex items-center gap-2">
-                <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5">
-                  <Calendar className="w-3.5 h-3.5 text-slate-500" />
-                  <input
-                    type="month"
-                    value={selectedMonth}
-                    onChange={(e) => {
-                      setSelectedMonth(e.target.value);
-                      setShowAllMonths(false);
-                    }}
-                    className="bg-transparent text-xs font-bold text-slate-800 tabular-nums focus:outline-none"
-                  />
+            <form onSubmit={handleConfirmClosePeriod} className="p-5 space-y-4">
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-slate-600">{lang === 'bn' ? 'ক্লোজযোগ্য খরচের সংখ্যা:' : 'Open Entries:'}</span>
+                  <span className="font-bold text-slate-900 tabular-nums">{openOutEntries.length} টি</span>
                 </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-600">{lang === 'bn' ? 'মোট সামারি খরচ:' : 'Total Expense:'}</span>
+                  <span className="font-extrabold text-rose-700 tabular-nums">{formatMoney(openTotalOut)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-600">{lang === 'bn' ? 'বর্তমান ক্যাশ ব্যালেন্স:' : 'Cash Balance:'}</span>
+                  <span className="font-bold text-emerald-700 tabular-nums">{formatMoney(currentBalance)}</span>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {lang === 'bn' ? 'ক্লোজ করার তারিখ' : 'Closing Date'}
+                </label>
+                <input
+                  type="date"
+                  value={closeDateInput}
+                  onChange={(e) => setCloseDateInput(e.target.value)}
+                  className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {lang === 'bn' ? 'মন্তব্য / নোট (ঐচ্ছিক)' : 'Note (Optional)'}
+                </label>
+                <input
+                  type="text"
+                  value={closeNoteInput}
+                  onChange={(e) => setCloseNoteInput(e.target.value)}
+                  placeholder={lang === 'bn' ? 'যেমন: সাপ্তাহিক বা মাসিক হিসাব ক্লোজ' : 'e.g. Monthly closing'}
+                  className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 text-sm"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => setShowAllMonths((v) => !v)}
-                  className={`px-3 py-1.5 rounded-xl border text-xs font-semibold ${
-                    showAllMonths
-                      ? 'bg-slate-900 border-slate-900 text-white'
-                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                  }`}
+                  onClick={() => setShowClosePeriodModal(false)}
+                  className="min-h-[42px] px-4 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700"
                 >
-                  {lang === 'bn' ? 'সব মাস দেখুন' : 'All Months'}
+                  {lang === 'bn' ? 'বাতিল' : 'Cancel'}
                 </button>
-              </div>
-
-              <div className="text-xs font-bold text-rose-700 tabular-nums">
-                {lang === 'bn' ? 'এই মাসের মোট খরচ/আউট:' : 'Month Outflow:'} {formatMoney(monthTotalOut)}
-              </div>
-            </div>
-
-            {/* Type Filter Chips */}
-            <div className="flex flex-wrap gap-1.5">
-              {(
-                [
-                  ['all', lang === 'bn' ? 'সকল' : 'All'],
-                  ['daily_expense', lang === 'bn' ? 'দৈনিক খরচ' : 'Daily Exp.'],
-                  ['monthly_expense', lang === 'bn' ? 'মাসিক খরচ' : 'Monthly Exp.'],
-                  ['capital_out', lang === 'bn' ? 'মূলধন/ক্যাশ আউট' : 'Capital Out'],
-                  ['in', lang === 'bn' ? 'ক্যাশে জমা' : 'Cash In'],
-                ] as const
-              ).map(([key, label]) => (
                 <button
-                  key={key}
-                  type="button"
-                  onClick={() => setHistoryFilter(key)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
-                    historyFilter === key
-                      ? 'bg-emerald-600 border-emerald-600 text-white'
-                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                  }`}
+                  type="submit"
+                  disabled={closingPeriod || openOutEntries.length === 0}
+                  className="min-h-[42px] px-4 rounded-xl bg-rose-700 hover:bg-rose-800 disabled:bg-slate-400 text-white text-xs font-bold flex items-center gap-1.5"
                 >
-                  {label}
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>{closingPeriod ? '...' : lang === 'bn' ? 'ক্লোজ ও সামারি ভাউচার' : 'Close & Generate Voucher'}</span>
                 </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="divide-y divide-slate-100 max-h-[540px] overflow-y-auto">
-            {displayedEntries.length === 0 ? (
-              <div className="p-8 text-center text-xs text-slate-500">
-                {lang === 'bn' ? 'নির্বাচিত সময়ে কোনো লেনদেন নেই' : 'No entries found for this period'}
               </div>
-            ) : (
-              displayedEntries.map(({ entry, serial }) => (
-                <div key={entry.id} className="px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50">
-                  <div className="flex items-start gap-3 min-w-0">
-                    <span className="w-7 h-7 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-xs font-bold text-slate-800 tabular-nums shrink-0 mt-0.5">
-                      {serial}.
-                    </span>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${getKindBadgeClass(entry.kind)}`}>
-                          {getKindLabel(entry.kind, lang)}
-                        </span>
-                        <span className="text-sm font-bold text-slate-900 truncate">{entry.cleanCategory}</span>
-                      </div>
-                      <div className="text-xs text-slate-500 tabular-nums mt-0.5">
-                        {entry.date}
-                        {entry.note ? ` · ${entry.note}` : ''}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className={`text-sm font-bold tabular-nums ${entry.type === 'in' ? 'text-emerald-700' : 'text-red-600'}`}>
-                      {entry.type === 'in' ? '+' : '-'}
-                      {formatMoney(entry.amount)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setVoucherEntry({ parsed: entry, serial })}
-                      className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-bold text-slate-700 flex items-center gap-1"
-                      title={lang === 'bn' ? 'ভাউচার দেখুন' : 'View Voucher'}
-                    >
-                      <Receipt className="w-3.5 h-3.5 text-rose-600" />
-                      <span className="hidden sm:inline">{lang === 'bn' ? 'ভাউচার' : 'Voucher'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDeleteTarget(entry)}
-                      className="text-slate-400 hover:text-red-600 p-1.5 rounded-lg hover:bg-red-50"
-                      title={lang === 'bn' ? 'পিন দিয়ে ডিলিট' : 'Delete with PIN'}
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              ))
-            )}
+            </form>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Single Expense / Cash-Out Voucher Modal */}
       {voucherEntry && (
@@ -833,7 +1548,7 @@ export const CashboxView: React.FC<Props> = ({ store, cashbox, sales, payments, 
               </button>
             </div>
             <div className="p-5 space-y-4">
-              <div id="voucher-print-area" className="border border-slate-200 rounded-xl overflow-hidden text-xs text-slate-900">
+              <div id="voucher-print-area" ref={singlePrintRef} className="border border-slate-200 rounded-xl overflow-hidden text-xs text-slate-900">
                 <div className={`h-2 ${voucherEntry.parsed.type === 'out' ? 'bg-rose-700' : 'bg-emerald-600'}`} />
                 <div className="p-4 space-y-3">
                   <StoreMemoHeader
@@ -843,29 +1558,31 @@ export const CashboxView: React.FC<Props> = ({ store, cashbox, sales, payments, 
                     compact
                     memoLabel={`${getKindLabel(voucherEntry.parsed.kind, lang)} ${lang === 'bn' ? 'ভাউচার' : 'Voucher'}`}
                   />
-                  <div className="flex justify-between text-[11px]">
-                    <span>
-                      <strong className="text-slate-700">{lang === 'bn' ? 'সিরিয়াল নং' : 'Serial No'}:</strong>{' '}
-                      <span className="font-mono font-bold">{voucherEntry.serial}.</span>
-                    </span>
-                    <span className="tabular-nums">
-                      <strong className="text-slate-700">{lang === 'bn' ? 'তারিখ' : 'Date'}:</strong> {voucherEntry.parsed.date}
-                    </span>
-                  </div>
-                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
-                    <div className="flex justify-between items-start gap-2">
-                      <div>
-                        <div className="text-[11px] text-slate-500">{lang === 'bn' ? 'খাত / বিবরণ' : 'Category'}</div>
-                        <div className="text-sm font-bold text-slate-900">{voucherEntry.parsed.cleanCategory}</div>
-                        {voucherEntry.parsed.note && (
-                          <div className="text-xs text-slate-600 mt-0.5">{voucherEntry.parsed.note}</div>
-                        )}
-                      </div>
-                      <div className={`text-base font-extrabold tabular-nums ${voucherEntry.parsed.type === 'out' ? 'text-red-600' : 'text-emerald-700'}`}>
-                        {formatMoney(voucherEntry.parsed.amount)}
-                      </div>
-                    </div>
-                  </div>
+                  <table className="w-full border-collapse border-y border-slate-200 text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 text-slate-700 font-bold border-b border-slate-200">
+                        <th className="py-1.5 px-2 text-center">{lang === 'bn' ? 'সিরিয়াল' : 'SL'}</th>
+                        <th className="py-1.5 px-2 text-left">{lang === 'bn' ? 'তারিখ' : 'Date'}</th>
+                        <th className="py-1.5 px-2 text-left">{lang === 'bn' ? 'বিবরণ' : 'Details'}</th>
+                        <th className="py-1.5 px-2 text-right">{lang === 'bn' ? 'টাকা' : 'Taka'}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td className="py-2 px-2 text-center font-bold tabular-nums">{voucherEntry.serial}</td>
+                        <td className="py-2 px-2 tabular-nums whitespace-nowrap">{formatDotDate(voucherEntry.parsed.date)}</td>
+                        <td className="py-2 px-2 font-semibold">
+                          {voucherEntry.parsed.cleanCategory}
+                          {voucherEntry.parsed.note && (
+                            <div className="text-[11px] font-normal text-slate-500">{voucherEntry.parsed.note}</div>
+                          )}
+                        </td>
+                        <td className={`py-2 px-2 text-right font-extrabold tabular-nums ${voucherEntry.parsed.type === 'out' ? 'text-red-600' : 'text-emerald-700'}`}>
+                          {formatTableTaka(voucherEntry.parsed.amount, lang)}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
                   <div className="text-center pt-2 border-t border-dashed border-slate-300 text-[10px] text-slate-400">
                     App Developed by SABUJ MAHMUD
                   </div>
@@ -875,11 +1592,11 @@ export const CashboxView: React.FC<Props> = ({ store, cashbox, sales, payments, 
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => window.print()}
+                  onClick={() => setPrinterModalTarget('single')}
                   className="min-h-[42px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-1.5"
                 >
                   <Printer className="w-4 h-4" />
-                  <span>{lang === 'bn' ? 'প্রিন্ট / PDF' : 'Print / PDF'}</span>
+                  <span>{lang === 'bn' ? 'প্রিন্ট / প্রিন্টার সিলেক্ট' : 'Print / Select Printer'}</span>
                 </button>
                 <button
                   type="button"
@@ -895,11 +1612,11 @@ export const CashboxView: React.FC<Props> = ({ store, cashbox, sales, payments, 
         </div>
       )}
 
-      {/* Monthly Closing Expense & Cash-Out Summary Voucher Modal */}
-      {showMonthlyVoucher && (
+      {/* Daily or Closed-Summary Expense Voucher Modal (Screenshot-2 Table Layout) */}
+      {activeSummaryVoucher && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
-          onClick={() => setShowMonthlyVoucher(false)}
+          onClick={() => setActiveSummaryVoucher(null)}
         >
           <div
             className="w-full sm:max-w-2xl max-h-[92vh] bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 flex flex-col overflow-hidden shadow-2xl"
@@ -907,99 +1624,76 @@ export const CashboxView: React.FC<Props> = ({ store, cashbox, sales, payments, 
           >
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-rose-50">
               <div>
-                <h3 className="text-sm font-bold text-rose-950">
-                  {lang === 'bn' ? 'মাস ক্লোজ ও মাসিক খরচের ভাউচার' : 'Monthly Closing Expense Voucher'}
-                </h3>
-                <p className="text-[11px] text-rose-700 font-semibold">
-                  {formatMonthTitle(selectedMonth, lang)} ({selectedMonth})
-                </p>
+                <h3 className="text-sm font-bold text-rose-950">{activeSummaryVoucher.title}</h3>
+                <p className="text-[11px] text-rose-700 font-semibold">{activeSummaryVoucher.subtitle}</p>
               </div>
-              <button onClick={() => setShowMonthlyVoucher(false)} className="w-8 h-8 rounded-lg hover:bg-rose-100 flex items-center justify-center">
+              <button onClick={() => setActiveSummaryVoucher(null)} className="w-8 h-8 rounded-lg hover:bg-rose-100 flex items-center justify-center">
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             <div className="p-4 sm:p-5 overflow-y-auto space-y-4">
-              <div id="voucher-print-area" className="border border-slate-200 rounded-xl overflow-hidden text-xs text-slate-900 bg-white">
+              <div id="voucher-print-area" ref={summaryPrintRef} className="border border-slate-200 rounded-xl overflow-hidden text-xs text-slate-900 bg-white">
                 <div className="h-2 bg-rose-800" />
                 <div className="p-4 sm:p-5 space-y-4">
                   <StoreMemoHeader
                     store={store}
                     lang={lang}
                     accentTone="red"
-                    memoLabel={`${lang === 'bn' ? 'মাস ক্লোজ ভাউচার' : 'MONTHLY CLOSING'} · ${formatMonthTitle(selectedMonth, lang)}`}
+                    memoLabel={activeSummaryVoucher.title}
                   />
 
-                  {/* Category Totals Summary */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    <div className="bg-orange-50 border border-orange-200 rounded-xl p-2.5">
-                      <div className="text-[10px] font-semibold text-orange-800">{lang === 'bn' ? 'দৈনিক খরচ মোট' : 'Daily Exp.'}</div>
-                      <div className="text-sm font-bold text-slate-900 tabular-nums mt-0.5">{formatMoney(monthDailyTotal)}</div>
-                    </div>
-                    <div className="bg-rose-50 border border-rose-200 rounded-xl p-2.5">
-                      <div className="text-[10px] font-semibold text-rose-800">{lang === 'bn' ? 'মাসিক খরচ মোট' : 'Monthly Exp.'}</div>
-                      <div className="text-sm font-bold text-slate-900 tabular-nums mt-0.5">{formatMoney(monthMonthlyTotal)}</div>
-                    </div>
-                    <div className="bg-purple-50 border border-purple-200 rounded-xl p-2.5">
-                      <div className="text-[10px] font-semibold text-purple-800">{lang === 'bn' ? 'মূলধন/ক্যাশ আউট' : 'Capital Out'}</div>
-                      <div className="text-sm font-bold text-slate-900 tabular-nums mt-0.5">{formatMoney(monthCapitalOutTotal)}</div>
-                    </div>
-                    <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-2.5">
-                      <div className="text-[10px] font-semibold text-emerald-800">{lang === 'bn' ? 'মাসিক ক্যাশে জমা' : 'Cash In'}</div>
-                      <div className="text-sm font-bold text-emerald-800 tabular-nums mt-0.5">{formatMoney(monthCashInTotal)}</div>
-                    </div>
+                  <div className="text-xs font-bold text-slate-800">
+                    {lang === 'bn' ? 'দোকান খরচের হিসাবের ধরন নির্বাচন করুন:' : 'Shop Expense Summary Table:'}
                   </div>
 
-                  {/* Chronological Serial-Numbered Expense Table */}
-                  {monthlyOutEntries.length === 0 ? (
-                    <div className="py-6 text-center text-slate-500">
-                      {lang === 'bn' ? 'এই মাসে কোনো খরচ বা ক্যাশ-আউট এন্ট্রি নেই।' : 'No expense entries in this month.'}
+                  {activeSummaryVoucher.rows.length === 0 ? (
+                    <div className="py-6 text-center text-slate-500 border border-dashed border-slate-200 rounded-xl">
+                      {lang === 'bn' ? 'এই সময়ে কোনো খরচ পাওয়া যায়নি' : 'No expenses recorded for this period'}
                     </div>
                   ) : (
-                    <table className="w-full border-collapse border-t border-b border-slate-200">
+                    <table className="w-full border-collapse border border-slate-200">
                       <thead>
-                        <tr className="bg-slate-50 text-[11px] font-bold text-slate-700 border-b border-slate-200">
-                          <th className="py-2 px-2 text-left">{lang === 'bn' ? 'ক্রমিক' : 'SL'}</th>
-                          <th className="py-2 px-2 text-left">{lang === 'bn' ? 'তারিখ' : 'Date'}</th>
-                          <th className="py-2 px-2 text-left">{lang === 'bn' ? 'ধরন ও বিবরণ' : 'Category & Description'}</th>
-                          <th className="py-2 px-2 text-right">{lang === 'bn' ? 'টাকা' : 'Amount'}</th>
+                        <tr className="bg-slate-100 text-xs font-bold text-slate-800 border-b border-slate-200">
+                          <th className="py-2 px-3 text-center w-16">{lang === 'bn' ? 'সিরিয়াল' : 'Serial'}</th>
+                          <th className="py-2 px-3 text-left">{lang === 'bn' ? 'তারিখ' : 'Date'}</th>
+                          <th className="py-2 px-3 text-left">{lang === 'bn' ? 'বিবরণ' : 'Description'}</th>
+                          <th className="py-2 px-3 text-right">{lang === 'bn' ? 'টাকা' : 'Taka'}</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {monthlyOutEntries.map((entry, idx) => (
-                          <tr key={entry.id}>
-                            <td className="py-2 px-2 font-bold text-slate-800 tabular-nums">{idx + 1}.</td>
-                            <td className="py-2 px-2 text-slate-600 tabular-nums whitespace-nowrap">{entry.date}</td>
-                            <td className="py-2 px-2">
-                              <span className="font-semibold text-slate-900">{entry.cleanCategory}</span>
-                              <span className="text-[10px] text-slate-500 ml-1.5">({getKindLabel(entry.kind, lang)})</span>
-                              {entry.note && <div className="text-[11px] text-slate-500">{entry.note}</div>}
+                        {activeSummaryVoucher.rows.map((row) => (
+                          <tr key={row.serial}>
+                            <td className="py-2 px-3 text-center font-bold text-slate-800 tabular-nums">{row.serial}</td>
+                            <td className="py-2 px-3 text-slate-700 tabular-nums whitespace-nowrap">{row.dotDate}</td>
+                            <td className="py-2 px-3">
+                              <span className="font-semibold text-slate-900">{row.detail}</span>
+                              {row.note && <div className="text-[11px] text-slate-500">{row.note}</div>}
                             </td>
-                            <td className="py-2 px-2 text-right font-bold text-red-600 tabular-nums">{formatMoney(entry.amount)}</td>
+                            <td className="py-2 px-3 text-right font-bold text-rose-700 tabular-nums">
+                              {formatTableTaka(row.amount, lang)}
+                            </td>
                           </tr>
                         ))}
                       </tbody>
                     </table>
                   )}
 
-                  {/* Bottom Right Grand Closing Box */}
-                  <div className="flex justify-end pt-2">
+                  {activeSummaryVoucher.closedNote && (
+                    <div className="text-[11px] text-slate-600 italic">
+                      {lang === 'bn' ? 'নোট:' : 'Note:'} {activeSummaryVoucher.closedNote}
+                    </div>
+                  )}
+
+                  <div className="flex justify-end pt-1">
                     <div className="w-full sm:w-72 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
-                      <div className="flex justify-between text-slate-700">
-                        <span>{lang === 'bn' ? 'দৈনিক + মাসিক খরচ:' : 'Shop Expenses:'}</span>
-                        <span className="font-bold tabular-nums">{formatMoney(monthDailyTotal + monthMonthlyTotal)}</span>
+                      <div className="flex justify-between text-sm font-extrabold text-rose-700">
+                        <span>{lang === 'bn' ? 'সর্বমোট খরচ:' : 'Total Expense:'}</span>
+                        <span className="tabular-nums">{formatMoney(activeSummaryVoucher.totalExpense)}</span>
                       </div>
-                      <div className="flex justify-between text-purple-800">
-                        <span>{lang === 'bn' ? 'মূলধন / ক্যাশ আউট:' : 'Capital Out:'}</span>
-                        <span className="font-bold tabular-nums">{formatMoney(monthCapitalOutTotal)}</span>
-                      </div>
-                      <div className="flex justify-between text-sm font-extrabold text-red-700 border-t border-slate-200 pt-1.5">
-                        <span>{lang === 'bn' ? 'সর্বমোট মাসিক আউট:' : 'Total Monthly Out:'}</span>
-                        <span className="tabular-nums">{formatMoney(monthTotalOut)}</span>
-                      </div>
-                      <div className="flex justify-between text-xs font-bold text-emerald-700">
+                      <div className="flex justify-between text-xs font-bold text-emerald-700 border-t border-slate-200 pt-1.5">
                         <span>{lang === 'bn' ? 'বর্তমান ক্যাশ ব্যালেন্স:' : 'Current Cash Box:'}</span>
-                        <span className="tabular-nums">{formatMoney(currentBalance)}</span>
+                        <span className="tabular-nums">{formatMoney(activeSummaryVoucher.cashBalance)}</span>
                       </div>
                     </div>
                   </div>
@@ -1013,15 +1707,15 @@ export const CashboxView: React.FC<Props> = ({ store, cashbox, sales, payments, 
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => window.print()}
+                  onClick={() => setPrinterModalTarget('summary')}
                   className="min-h-[44px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-1.5"
                 >
                   <Printer className="w-4 h-4" />
-                  <span>{lang === 'bn' ? 'মাসিক ভাউচার প্রিন্ট / PDF' : 'Print / Save PDF'}</span>
+                  <span>{lang === 'bn' ? 'প্রিন্ট / প্রিন্টার সিলেক্ট' : 'Print / Select Printer'}</span>
                 </button>
                 <button
                   type="button"
-                  onClick={downloadMonthlyVoucherPng}
+                  onClick={downloadSummaryVoucherPng}
                   className="min-h-[44px] px-4 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold flex items-center justify-center gap-1.5"
                 >
                   <Download className="w-4 h-4" />
@@ -1036,7 +1730,7 @@ export const CashboxView: React.FC<Props> = ({ store, cashbox, sales, payments, 
       {/* Owner PIN Protection for Deleting Cashbox/Expense Entries */}
       <PinConfirmModal
         open={Boolean(deleteTarget)}
-        expectedPin={store.ownerPin || '1234'}
+        expectedPin={store.ownerPin || ''}
         lang={lang}
         title={lang === 'bn' ? 'খরচ / ক্যাশ এন্ট্রি ডিলিট যাচাই' : 'Delete Cash Entry'}
         description={
@@ -1048,6 +1742,28 @@ export const CashboxView: React.FC<Props> = ({ store, cashbox, sales, payments, 
         }
         onConfirm={executeDelete}
         onCancel={() => setDeleteTarget(null)}
+      />
+      <PrinterSelectModal
+        open={printerModalTarget !== null}
+        onClose={() => setPrinterModalTarget(null)}
+        getSourceElement={() =>
+          printerModalTarget === 'summary' ? summaryPrintRef.current : singlePrintRef.current
+        }
+        title={
+          printerModalTarget === 'summary'
+            ? activeSummaryVoucher?.title || (lang === 'bn' ? 'খরচ সামারি ভাউচার' : 'Expense Summary')
+            : voucherEntry
+            ? `${lang === 'bn' ? 'খরচ ভাউচার' : 'Expense Voucher'} #${voucherEntry.serial}`
+            : lang === 'bn'
+            ? 'খরচ ভাউচার'
+            : 'Expense Voucher'
+        }
+        defaultPaperSize={printerModalTarget === 'summary' ? 'a4' : '80mm'}
+        lang={lang}
+        onRenderPngBlob={() =>
+          printerModalTarget === 'summary' ? buildSummaryVoucherPngBlob() : buildSingleVoucherPngBlob()
+        }
+        onToast={(msg) => onToast(msg)}
       />
     </div>
   );

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   collection,
@@ -11,6 +11,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import {
   BarChart3,
@@ -19,6 +20,8 @@ import {
   CheckCircle2,
   Clock,
   ExternalLink,
+  Eye,
+  EyeOff,
   Home,
   KeyRound,
   Lock,
@@ -47,10 +50,9 @@ import {
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut,
-  testFirestoreConnection,
   updateProfile,
 } from './firebase';
-import { ensureMultiBranchSeeded } from './data/seedStore';
+import { bnToEnDigits } from './utils/numberInput';
 import { resolveCustomerIdentity } from './utils/customerMeta';
 import {
   ApprovalRequest,
@@ -74,26 +76,63 @@ import {
 } from './types';
 import { TEXT } from './i18n';
 import { AuthScreen, RegisterPayload } from './components/AuthScreen';
-import { CustomerPortalView } from './components/CustomerPortalView';
-import { DashboardView } from './components/DashboardView';
-import { MultiBranchOverview } from './components/MultiBranchOverview';
-import { PosView } from './components/PosView';
-import { CustomersView } from './components/CustomersView';
-import { CashboxView } from './components/CashboxView';
-import { InventoryView } from './components/InventoryView';
-import { PurchasesView } from './components/PurchasesView';
-import { NotesView } from './components/NotesView';
-import { QrAndSyncView } from './components/QrAndSyncView';
-import { OwnerCapitalView } from './components/OwnerCapitalView';
-import { StaffAndBranchesView } from './components/StaffAndBranchesView';
-import { ReportsView } from './components/ReportsView';
-import { PrintableVoucher, VoucherModal } from './components/VoucherModal';
-import { StoreSettingsModal } from './components/StoreSettingsModal';
+import type { PrintableVoucher } from './components/VoucherModal';
 import { OfflineIndicator } from './components/PWAInstallBanner';
 import { AppUpdateManager } from './components/AppUpdateManager';
 import { AppFooter } from './components/AppFooter';
 import { APP_VERSION, COPYRIGHT_YEAR } from './version';
 import { STORE_BRAND } from './constants/storeBranding';
+
+const CustomerPortalView = lazy(() =>
+  import('./components/CustomerPortalView').then((m) => ({ default: m.CustomerPortalView }))
+);
+const DashboardView = lazy(() =>
+  import('./components/DashboardView').then((m) => ({ default: m.DashboardView }))
+);
+const MultiBranchOverview = lazy(() =>
+  import('./components/MultiBranchOverview').then((m) => ({ default: m.MultiBranchOverview }))
+);
+const PosView = lazy(() => import('./components/PosView').then((m) => ({ default: m.PosView })));
+const CustomersView = lazy(() =>
+  import('./components/CustomersView').then((m) => ({ default: m.CustomersView }))
+);
+const CashboxView = lazy(() =>
+  import('./components/CashboxView').then((m) => ({ default: m.CashboxView }))
+);
+const InventoryView = lazy(() =>
+  import('./components/InventoryView').then((m) => ({ default: m.InventoryView }))
+);
+const PurchasesView = lazy(() =>
+  import('./components/PurchasesView').then((m) => ({ default: m.PurchasesView }))
+);
+const NotesView = lazy(() =>
+  import('./components/NotesView').then((m) => ({ default: m.NotesView }))
+);
+const QrAndSyncView = lazy(() =>
+  import('./components/QrAndSyncView').then((m) => ({ default: m.QrAndSyncView }))
+);
+const OwnerCapitalView = lazy(() =>
+  import('./components/OwnerCapitalView').then((m) => ({ default: m.OwnerCapitalView }))
+);
+const StaffAndBranchesView = lazy(() =>
+  import('./components/StaffAndBranchesView').then((m) => ({ default: m.StaffAndBranchesView }))
+);
+const ReportsView = lazy(() =>
+  import('./components/ReportsView').then((m) => ({ default: m.ReportsView }))
+);
+const VoucherModal = lazy(() =>
+  import('./components/VoucherModal').then((m) => ({ default: m.VoucherModal }))
+);
+const StoreSettingsModal = lazy(() =>
+  import('./components/StoreSettingsModal').then((m) => ({ default: m.StoreSettingsModal }))
+);
+
+const ViewFallback: React.FC<{ lang: Language }> = ({ lang }) => (
+  <div className="py-16 flex flex-col items-center justify-center gap-2.5 text-xs font-semibold text-slate-500">
+    <span className="w-6 h-6 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin" />
+    <span>{lang === 'bn' ? 'লোড হচ্ছে...' : 'Loading...'}</span>
+  </div>
+);
 
 interface ToastItem {
   id: number;
@@ -190,6 +229,11 @@ export default function App() {
 
   const [activeVoucher, setActiveVoucher] = useState<PrintableVoucher | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [pinSetupDismissed, setPinSetupDismissed] = useState(false);
+  const [setupPin, setSetupPin] = useState('');
+  const [setupPinConfirm, setSetupPinConfirm] = useState('');
+  const [showSetupPin, setShowSetupPin] = useState(false);
+  const [savingSetupPin, setSavingSetupPin] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [showExitConfirm, setShowExitConfirm] = useState(false);
   const [appExited, setAppExited] = useState(false);
@@ -241,11 +285,13 @@ export default function App() {
     return sorted;
   };
 
-  const runSeedForUser = async (targetUser: User) => {
+  const runSeedForUser = async (targetUser: User, customOwnerPin?: string) => {
     setSeeding(true);
     setSeedError(null);
     try {
-      await ensureMultiBranchSeeded(targetUser.uid, targetUser.email || '');
+      const { ensureMultiBranchSeeded } = await import('./data/seedStore');
+      await ensureMultiBranchSeeded(targetUser.uid, targetUser.email || '', customOwnerPin);
+      localStorage.setItem(`mudi_seeded_v2_${targetUser.uid}`, '1');
       await hydrateStoresNow(targetUser);
     } catch (err) {
       console.error(err);
@@ -255,10 +301,19 @@ export default function App() {
     }
   };
 
-  const syncSignedInUser = async (targetUser: User) => {
-    setSeeding(true);
+  const syncSignedInUser = async (targetUser: User, customOwnerPin?: string) => {
+    const fastCached = !customOwnerPin && localStorage.getItem(`mudi_seeded_v2_${targetUser.uid}`) === '1';
+    if (!fastCached) {
+      setSeeding(true);
+    }
     setSeedError(null);
     try {
+      if (fastCached) {
+        // Live onSnapshot listeners hydrate instantly from IndexedDB persistent cache
+        setSeeding(false);
+        return;
+      }
+
       const [profileSnap, reqSnap] = await Promise.all([
         getDoc(doc(db, 'users', targetUser.uid)),
         getDoc(doc(db, 'approvalRequests', targetUser.uid)),
@@ -273,7 +328,7 @@ export default function App() {
 
       const shouldSeedAsOwner = prof?.role === 'owner' || (!prof && !req);
       if (shouldSeedAsOwner) {
-        await runSeedForUser(targetUser);
+        await runSeedForUser(targetUser, customOwnerPin);
       } else {
         await hydrateStoresNow(targetUser);
         setSeeding(false);
@@ -289,10 +344,10 @@ export default function App() {
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
       if (nextUser) {
-        setSeeding(true);
+        const fastCached = localStorage.getItem(`mudi_seeded_v2_${nextUser.uid}`) === '1';
+        setSeeding(!fastCached);
         setUser(nextUser);
         setAuthReady(true);
-        testFirestoreConnection();
         if (!registrationInProgressRef.current) {
           await syncSignedInUser(nextUser);
         }
@@ -309,6 +364,10 @@ export default function App() {
         setOwnerApprovalRequests([]);
         setVerifyCodeInput('');
         setVerifyCodeError(null);
+        setPinSetupDismissed(false);
+        setSetupPin('');
+        setSetupPinConfirm('');
+        setShowSetupPin(false);
       }
     });
     return () => unsub();
@@ -380,6 +439,16 @@ export default function App() {
       (snap) => {
         ownedList = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StoreConfig, 'id'>) }));
         setSeedError(null);
+        if (ownedList.length > 0 && ownedList.every((s) => s.seeded)) {
+          localStorage.setItem(`mudi_seeded_v2_${uid}`, '1');
+          setSeeding(false);
+        } else if (
+          !snap.metadata.fromCache &&
+          ownedList.length === 0 &&
+          localStorage.getItem(`mudi_seeded_v2_${uid}`) === '1'
+        ) {
+          localStorage.removeItem(`mudi_seeded_v2_${uid}`);
+        }
         mergeAndSet();
       },
       (err) => {
@@ -395,6 +464,9 @@ export default function App() {
           (snap) => {
             staffList = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StoreConfig, 'id'>) }));
             setSeedError(null);
+            if (staffList.length > 0) {
+              setSeeding(false);
+            }
             mergeAndSet();
           },
           (err) => {
@@ -413,15 +485,28 @@ export default function App() {
 
   // Determine user's highest role for each store and overall
   const userEmailLower = (user?.email || '').trim().toLowerCase();
-  const isOwnerAny = useMemo(
-    () => Boolean(user && stores.some((s) => s.ownerUid === user.uid)),
+  const ownedStores = useMemo(
+    () => (user ? stores.filter((s) => s.ownerUid === user.uid) : []),
     [stores, user]
+  );
+  const isOwnerAny = ownedStores.length > 0;
+  const needsFirstPinSetup = Boolean(
+    user &&
+      isOwnerAny &&
+      !seeding &&
+      !pinSetupDismissed &&
+      localStorage.getItem(`mudi_pin_configured_${user.uid}`) !== '1' &&
+      ownedStores.every((s) => !s.ownerPin || s.ownerPin === '1234')
   );
 
   // Step-by-step Back / Backspace handler (Modals -> Customer Detail -> Home -> All Stores -> Exit Prompt)
   handleStepBackRef.current = () => {
     if (mobileSidebarOpen) {
       setMobileSidebarOpen(false);
+      return;
+    }
+    if (needsFirstPinSetup) {
+      setPinSetupDismissed(true);
       return;
     }
     if (activeVoucher) {
@@ -523,6 +608,26 @@ export default function App() {
     if (!authReady || !user || stores.length === 0) return;
 
     const unsubs: (() => void)[] = [];
+    const pendingPatches: Array<{
+      storeId: string;
+      store: StoreConfig;
+      updater: (curr: BranchSnapshot) => BranchSnapshot;
+    }> = [];
+    let rafId = 0;
+
+    const flushPatches = () => {
+      rafId = 0;
+      if (pendingPatches.length === 0) return;
+      const batch = pendingPatches.splice(0, pendingPatches.length);
+      setBranchDataMap((prev) => {
+        const next: Record<string, BranchSnapshot> = { ...prev };
+        batch.forEach(({ storeId, store: stObj, updater }) => {
+          const curr = next[storeId] || emptySnapshot(stObj);
+          next[storeId] = updater(curr);
+        });
+        return next;
+      });
+    };
 
     // Initialize map entries for all stores
     setBranchDataMap((prev) => {
@@ -539,10 +644,10 @@ export default function App() {
       const isStoreManager = (st.managerEmails || []).includes(userEmailLower);
 
       const patchBranch = (updater: (curr: BranchSnapshot) => BranchSnapshot) => {
-        setBranchDataMap((prev) => {
-          const curr = prev[storeId] || emptySnapshot(st);
-          return { ...prev, [storeId]: updater(curr) };
-        });
+        pendingPatches.push({ storeId, store: st, updater });
+        if (!rafId) {
+          rafId = requestAnimationFrame(flushPatches);
+        }
       };
 
       const watchCol = <T extends { id: string }>(
@@ -604,6 +709,7 @@ export default function App() {
     });
 
     return () => {
+      if (rafId) cancelAnimationFrame(rafId);
       unsubs.forEach((fn) => fn());
     };
   }, [authReady, user, userEmailLower, storeIdsKey]);
@@ -646,6 +752,18 @@ export default function App() {
 
     const cleanEmail = payload.email.trim().toLowerCase();
     const cleanOwnerEmail = payload.ownerEmail.trim().toLowerCase();
+    const cleanPin = bnToEnDigits((payload.ownerPin || '').trim());
+
+    if (payload.role === 'owner' && (cleanPin.length < 4 || cleanPin.length > 12)) {
+      registrationInProgressRef.current = false;
+      setAuthLoading(false);
+      setAuthError(
+        lang === 'bn'
+          ? 'মালিকের ব্যক্তিগত নিরাপত্তা পিন কমপক্ষে ৪ সংখ্যার দিন (সর্বোচ্চ ১২)।'
+          : 'Please enter a 4-12 character private Owner PIN.'
+      );
+      return;
+    }
 
     if (payload.role !== 'owner' && (!cleanOwnerEmail || !cleanOwnerEmail.includes('@'))) {
       registrationInProgressRef.current = false;
@@ -698,9 +816,11 @@ export default function App() {
           createdAt: ts,
           updatedAt: ts,
         });
+      } else {
+        localStorage.setItem(`mudi_pin_configured_${uid}`, '1');
       }
 
-      await syncSignedInUser(cred.user);
+      await syncSignedInUser(cred.user, payload.role === 'owner' ? cleanPin : undefined);
       localStorage.setItem('mudi_last_email', cleanEmail);
     } catch (err) {
       setAuthError(formatAuthError(err, lang));
@@ -858,19 +978,61 @@ export default function App() {
     setProfileLoaded(false);
     setMyApprovalRequest(null);
     setOwnerApprovalRequests([]);
+    setPinSetupDismissed(false);
+    setSetupPin('');
+    setSetupPinConfirm('');
+    setShowSetupPin(false);
+  };
+
+  const handleSaveInitialOwnerPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || ownedStores.length === 0 || savingSetupPin) return;
+    const cleanPin = bnToEnDigits(setupPin.trim());
+    const cleanConfirm = bnToEnDigits(setupPinConfirm.trim());
+    if (cleanPin.length < 4 || cleanPin.length > 12) {
+      addToast(
+        lang === 'bn' ? 'কমপক্ষে ৪ সংখ্যার প্রাইভেট পিন দিন (সর্বোচ্চ ১২)' : 'PIN must be 4–12 characters',
+        'warning'
+      );
+      return;
+    }
+    if (cleanPin !== cleanConfirm) {
+      addToast(lang === 'bn' ? 'দুই বার লেখা পিন মেলেনি' : 'PINs do not match', 'warning');
+      return;
+    }
+    setSavingSetupPin(true);
+    try {
+      const batch = writeBatch(db);
+      const ts = serverTimestamp();
+      ownedStores.forEach((s) => {
+        batch.update(doc(db, 'stores', s.id), { ownerPin: cleanPin, updatedAt: ts });
+      });
+      await batch.commit();
+      localStorage.setItem(`mudi_pin_configured_${user.uid}`, '1');
+      setSetupPin('');
+      setSetupPinConfirm('');
+      setPinSetupDismissed(true);
+      addToast(lang === 'bn' ? 'মালিকের ব্যক্তিগত পিন সংরক্ষণ হয়েছে!' : 'Owner private PIN saved!');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `stores/${ownedStores[0].id}`);
+    } finally {
+      setSavingSetupPin(false);
+    }
   };
 
   if (portalShopId) {
     return (
-      <CustomerPortalView
-        shopId={portalShopId}
-        lang={lang}
-        onSetLang={handleSetLang}
-        onExitPortal={() => {
-          setPortalShopId(null);
-          window.history.replaceState({}, '', '/');
-        }}
-      />
+      <Suspense fallback={<ViewFallback lang={lang} />}>
+        <CustomerPortalView
+          shopId={portalShopId}
+          lang={lang}
+          onSetLang={handleSetLang}
+          onExitPortal={() => {
+            setPortalShopId(null);
+            window.history.replaceState({}, '', '/');
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -1309,7 +1471,7 @@ export default function App() {
         </nav>
 
         <div className="p-3.5 border-t border-slate-200 space-y-2">
-          {currentRole === 'owner' && selectedStoreId !== 'ALL' && (
+          {currentRole === 'owner' && (
             <button
               onClick={() => setShowSettings(true)}
               className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 flex items-center justify-between"
@@ -1410,7 +1572,7 @@ export default function App() {
             </nav>
 
             <div className="p-3.5 border-t border-slate-200 space-y-2">
-              {currentRole === 'owner' && selectedStoreId !== 'ALL' && (
+              {currentRole === 'owner' && (
                 <button
                   onClick={() => {
                     setMobileSidebarOpen(false);
@@ -1457,7 +1619,7 @@ export default function App() {
                 <Menu className="w-4 h-4" />
               </button>
               <button
-                onClick={() => (currentRole === 'owner' && selectedStoreId !== 'ALL' ? setShowSettings(true) : undefined)}
+                onClick={() => (currentRole === 'owner' ? setShowSettings(true) : undefined)}
                 className="lg:hidden w-8 h-8 rounded-lg bg-white p-0.5 border border-white/40 flex items-center justify-center shrink-0 shadow-xs"
                 aria-label="Store Logo"
               >
@@ -1589,145 +1751,149 @@ export default function App() {
 
         {/* Workspace View */}
         <main className="flex-1 p-4 lg:p-8 pb-6 lg:pb-10 max-w-7xl w-full mx-auto">
-          {activeTab === 'dashboard' && selectedStoreId === 'ALL' && isOwnerAny ? (
-            <MultiBranchOverview
-              branches={branches}
-              ownerUid={user.uid}
-              ownerEmail={user.email || ''}
-              lang={lang}
-              onSelectBranch={(id, nextTab) => {
-                setSelectedStoreId(id);
-                if (nextTab) setActiveTab(nextTab);
-              }}
-              onToast={addToast}
-            />
-          ) : (
-            <>
-              {activeTab === 'dashboard' && (
-                <DashboardView
-                  products={activeBranchSnapshot.products}
-                  customers={activeBranchSnapshot.customers}
-                  sales={activeBranchSnapshot.sales}
-                  payments={activeBranchSnapshot.payments}
-                  cashbox={activeBranchSnapshot.cashbox}
-                  userRole={currentRole}
-                  lang={lang}
-                  onNavigate={handleNavClick}
-                  onOpenVoucher={(s) => setActiveVoucher(s)}
-                />
-              )}
-              {activeTab === 'pos' && (
-                <PosView
-                  store={store}
-                  products={activeBranchSnapshot.products}
-                  purchases={activeBranchSnapshot.purchases}
-                  customers={activeBranchSnapshot.customers}
-                  staff={activeBranchSnapshot.staff}
-                  userRole={currentRole}
-                  currentUserEmail={user.email || ''}
-                  salesCount={activeBranchSnapshot.sales.length}
-                  lang={lang}
-                  onSaleCreated={(sale) => setActiveVoucher(sale)}
-                  onToast={addToast}
-                />
-              )}
-              {activeTab === 'customers' && (
-                <CustomersView
-                  store={store}
-                  customers={activeBranchSnapshot.customers}
-                  sales={activeBranchSnapshot.sales}
-                  payments={activeBranchSnapshot.payments}
-                  products={activeBranchSnapshot.products}
-                  purchases={activeBranchSnapshot.purchases}
-                  notes={activeBranchSnapshot.notes}
-                  userRole={currentRole}
-                  currentUserEmail={user.email || ''}
-                  lang={lang}
-                  onOpenVoucher={(s) => setActiveVoucher(s)}
-                  onRegisterBackHandler={(fn) => {
-                    customerBackRef.current = fn;
-                  }}
-                  onToast={addToast}
-                />
-              )}
-              {activeTab === 'cashbox' && (
-                <CashboxView
-                  store={store}
-                  cashbox={activeBranchSnapshot.cashbox}
-                  sales={activeBranchSnapshot.sales}
-                  payments={activeBranchSnapshot.payments}
-                  lang={lang}
-                  onToast={addToast}
-                />
-              )}
-              {activeTab === 'inventory' && (
-                <InventoryView
-                  store={store}
-                  products={activeBranchSnapshot.products}
-                  userRole={currentRole}
-                  lang={lang}
-                  onToast={addToast}
-                />
-              )}
-              {activeTab === 'purchases' && (currentRole === 'owner' || currentRole === 'manager') && (
-                <PurchasesView
-                  store={store}
-                  products={activeBranchSnapshot.products}
-                  suppliers={activeBranchSnapshot.suppliers}
-                  purchases={activeBranchSnapshot.purchases}
-                  lang={lang}
-                  onToast={addToast}
-                />
-              )}
-              {activeTab === 'notes' && (
-                <NotesView store={store} notes={activeBranchSnapshot.notes} lang={lang} onToast={addToast} />
-              )}
-              {activeTab === 'staff' && isOwnerAny && (
-                <StaffAndBranchesView
-                  branches={branches}
-                  approvalRequests={ownerApprovalRequests}
-                  ownerEmail={user.email || ''}
-                  lang={lang}
-                  onToast={addToast}
-                />
-              )}
-              {activeTab === 'qr' && (currentRole === 'owner' || currentRole === 'manager') && (
-                <QrAndSyncView
-                  store={store}
-                  customers={activeBranchSnapshot.customers}
-                  sales={activeBranchSnapshot.sales}
-                  userRole={currentRole}
-                  lang={lang}
-                  onToast={addToast}
-                />
-              )}
-              {activeTab === 'owner' && currentRole === 'owner' && (
-                <OwnerCapitalView
-                  store={store}
-                  ownerFinance={activeBranchSnapshot.ownerFinance}
-                  capitalLogs={activeBranchSnapshot.capitalLogs}
-                  products={activeBranchSnapshot.products}
-                  sales={activeBranchSnapshot.sales}
-                  customers={activeBranchSnapshot.customers}
-                  suppliers={activeBranchSnapshot.suppliers}
-                  cashbox={activeBranchSnapshot.cashbox}
-                  lang={lang}
-                  onToast={addToast}
-                />
-              )}
-              {activeTab === 'reports' && (
-                <ReportsView
-                  store={store}
-                  sales={activeBranchSnapshot.sales}
-                  purchases={activeBranchSnapshot.purchases}
-                  cashbox={activeBranchSnapshot.cashbox}
-                  lang={lang}
-                  onOpenVoucher={(s) => setActiveVoucher(s)}
-                  onToast={addToast}
-                />
-              )}
-            </>
-          )}
+          <Suspense fallback={<ViewFallback lang={lang} />}>
+            {activeTab === 'dashboard' && selectedStoreId === 'ALL' && isOwnerAny ? (
+              <MultiBranchOverview
+                branches={branches}
+                ownerUid={user.uid}
+                ownerEmail={user.email || ''}
+                lang={lang}
+                onSelectBranch={(id, nextTab) => {
+                  setSelectedStoreId(id);
+                  if (nextTab) setActiveTab(nextTab);
+                }}
+                onToast={addToast}
+              />
+            ) : (
+              <>
+                {activeTab === 'dashboard' && (
+                  <DashboardView
+                    products={activeBranchSnapshot.products}
+                    customers={activeBranchSnapshot.customers}
+                    sales={activeBranchSnapshot.sales}
+                    payments={activeBranchSnapshot.payments}
+                    cashbox={activeBranchSnapshot.cashbox}
+                    userRole={currentRole}
+                    lang={lang}
+                    onNavigate={handleNavClick}
+                    onOpenVoucher={(s) => setActiveVoucher(s)}
+                  />
+                )}
+                {activeTab === 'pos' && (
+                  <PosView
+                    store={store}
+                    products={activeBranchSnapshot.products}
+                    purchases={activeBranchSnapshot.purchases}
+                    customers={activeBranchSnapshot.customers}
+                    staff={activeBranchSnapshot.staff}
+                    userRole={currentRole}
+                    currentUserEmail={user.email || ''}
+                    salesCount={activeBranchSnapshot.sales.length}
+                    lang={lang}
+                    onSaleCreated={(sale) => setActiveVoucher(sale)}
+                    onToast={addToast}
+                  />
+                )}
+                {activeTab === 'customers' && (
+                  <CustomersView
+                    store={store}
+                    customers={activeBranchSnapshot.customers}
+                    sales={activeBranchSnapshot.sales}
+                    payments={activeBranchSnapshot.payments}
+                    products={activeBranchSnapshot.products}
+                    purchases={activeBranchSnapshot.purchases}
+                    notes={activeBranchSnapshot.notes}
+                    userRole={currentRole}
+                    currentUserEmail={user.email || ''}
+                    lang={lang}
+                    onOpenVoucher={(s) => setActiveVoucher(s)}
+                    onRegisterBackHandler={(fn) => {
+                      customerBackRef.current = fn;
+                    }}
+                    onToast={addToast}
+                  />
+                )}
+                {activeTab === 'cashbox' && (
+                  <CashboxView
+                    store={store}
+                    cashbox={activeBranchSnapshot.cashbox}
+                    sales={activeBranchSnapshot.sales}
+                    payments={activeBranchSnapshot.payments}
+                    notes={activeBranchSnapshot.notes}
+                    lang={lang}
+                    onToast={addToast}
+                  />
+                )}
+                {activeTab === 'inventory' && (
+                  <InventoryView
+                    store={store}
+                    products={activeBranchSnapshot.products}
+                    userRole={currentRole}
+                    lang={lang}
+                    onToast={addToast}
+                  />
+                )}
+                {activeTab === 'purchases' && (currentRole === 'owner' || currentRole === 'manager') && (
+                  <PurchasesView
+                    store={store}
+                    products={activeBranchSnapshot.products}
+                    suppliers={activeBranchSnapshot.suppliers}
+                    purchases={activeBranchSnapshot.purchases}
+                    lang={lang}
+                    onToast={addToast}
+                  />
+                )}
+                {activeTab === 'notes' && (
+                  <NotesView store={store} notes={activeBranchSnapshot.notes} lang={lang} onToast={addToast} />
+                )}
+                {activeTab === 'staff' && isOwnerAny && (
+                  <StaffAndBranchesView
+                    branches={branches}
+                    approvalRequests={ownerApprovalRequests}
+                    ownerEmail={user.email || ''}
+                    lang={lang}
+                    onToast={addToast}
+                  />
+                )}
+                {activeTab === 'qr' && (currentRole === 'owner' || currentRole === 'manager') && (
+                  <QrAndSyncView
+                    store={store}
+                    customers={activeBranchSnapshot.customers}
+                    sales={activeBranchSnapshot.sales}
+                    userRole={currentRole}
+                    lang={lang}
+                    onToast={addToast}
+                  />
+                )}
+                {activeTab === 'owner' && currentRole === 'owner' && (
+                  <OwnerCapitalView
+                    store={store}
+                    allStores={stores}
+                    ownerFinance={activeBranchSnapshot.ownerFinance}
+                    capitalLogs={activeBranchSnapshot.capitalLogs}
+                    products={activeBranchSnapshot.products}
+                    sales={activeBranchSnapshot.sales}
+                    customers={activeBranchSnapshot.customers}
+                    suppliers={activeBranchSnapshot.suppliers}
+                    cashbox={activeBranchSnapshot.cashbox}
+                    lang={lang}
+                    onToast={addToast}
+                  />
+                )}
+                {activeTab === 'reports' && (
+                  <ReportsView
+                    store={store}
+                    sales={activeBranchSnapshot.sales}
+                    purchases={activeBranchSnapshot.purchases}
+                    cashbox={activeBranchSnapshot.cashbox}
+                    lang={lang}
+                    onOpenVoucher={(s) => setActiveVoucher(s)}
+                    onToast={addToast}
+                  />
+                )}
+              </>
+            )}
+          </Suspense>
         </main>
 
         <AppFooter className="pb-4 lg:pb-3" />
@@ -1750,23 +1916,126 @@ export default function App() {
           customerSerialNo: custIdentity?.serialNo || activeVoucher.customerSerialNo,
         };
         return (
-          <VoucherModal
-            voucher={enrichedVoucher}
-            store={store}
-            lang={lang}
-            onClose={() => setActiveVoucher(null)}
-            onToast={(msg) => addToast(msg)}
-          />
+          <Suspense fallback={null}>
+            <VoucherModal
+              voucher={enrichedVoucher}
+              store={store}
+              lang={lang}
+              onClose={() => setActiveVoucher(null)}
+              onToast={(msg) => addToast(msg)}
+            />
+          </Suspense>
         );
       })()}
 
       {showSettings && currentRole === 'owner' && (
-        <StoreSettingsModal
-          store={store}
-          lang={lang}
-          onClose={() => setShowSettings(false)}
-          onToast={(msg) => addToast(msg)}
-        />
+        <Suspense fallback={null}>
+          <StoreSettingsModal
+            store={store}
+            allStores={stores}
+            lang={lang}
+            onClose={() => setShowSettings(false)}
+            onToast={addToast}
+          />
+        </Suspense>
+      )}
+
+      {/* First-Time Install / First-Login Owner Private PIN Setup Modal */}
+      {needsFirstPinSetup && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveInitialOwnerPin}
+            className="w-full max-w-sm bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-extrabold text-slate-900">
+                    {lang === 'bn' ? 'মালিকের ব্যক্তিগত পিন সেট করুন' : 'Set Owner Private PIN'}
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {lang === 'bn'
+                      ? 'লাভ-ক্ষতি দেখা এবং যেকোনো তথ্য ডিলিট করতে এই প্রাইভেট পিন প্রয়োজন হবে।'
+                      : 'Required to view Owner P&L and confirm any deletions.'}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {lang === 'bn' ? 'নতুন ৪ সংখ্যার পিন (যেমন নিজের পছন্দের ৪ ডিজিট) *' : 'New 4-Digit Private PIN *'}
+                </label>
+                <div className="relative">
+                  <input
+                    type={showSetupPin ? 'text' : 'password'}
+                    inputMode="numeric"
+                    required
+                    minLength={4}
+                    maxLength={12}
+                    autoFocus
+                    value={setupPin}
+                    onChange={(e) => setSetupPin(bnToEnDigits(e.target.value))}
+                    placeholder="••••"
+                    className="w-full min-h-[44px] pl-3.5 pr-10 rounded-xl border border-slate-200 text-base font-bold tracking-widest focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowSetupPin((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-700"
+                    aria-label={showSetupPin ? 'Hide PIN' : 'Show PIN'}
+                  >
+                    {showSetupPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {lang === 'bn' ? 'পিন নিশ্চিত করুন *' : 'Confirm Private PIN *'}
+                </label>
+                <input
+                  type={showSetupPin ? 'text' : 'password'}
+                  inputMode="numeric"
+                  required
+                  minLength={4}
+                  maxLength={12}
+                  value={setupPinConfirm}
+                  onChange={(e) => setSetupPinConfirm(bnToEnDigits(e.target.value))}
+                  placeholder="••••"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-base font-bold tracking-widest focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2 pt-1">
+              <button
+                type="submit"
+                disabled={savingSetupPin}
+                className="flex-1 min-h-[42px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white text-xs font-bold"
+              >
+                {savingSetupPin
+                  ? lang === 'bn'
+                    ? 'সংরক্ষণ হচ্ছে...'
+                    : 'Saving...'
+                  : lang === 'bn'
+                  ? 'পিন সেভ করুন'
+                  : 'Save Private PIN'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPinSetupDismissed(true)}
+                className="min-h-[42px] px-4 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-600"
+              >
+                {lang === 'bn' ? 'পরে সেটিংস থেকে করব' : 'Later'}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       {/* App Exit Confirmation Modal (on Root Back Press) */}

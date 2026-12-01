@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
 import { RefreshCw, ShieldCheck, Sparkles, X } from 'lucide-react';
 import { Language } from '../types';
@@ -13,6 +13,7 @@ export const AppUpdateManager: React.FC<Props> = ({ lang }) => {
   const [dismissed, setDismissed] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [swRegistration, setSwRegistration] = useState<ServiceWorkerRegistration | null>(null);
+  const lastCheckAtRef = useRef<number>(0);
 
   const {
     needRefresh: [needRefresh, setNeedRefresh],
@@ -28,39 +29,50 @@ export const AppUpdateManager: React.FC<Props> = ({ lang }) => {
     },
   });
 
-  const checkForUpdates = useCallback(async () => {
-    try {
-      const res = await fetch(`/version.json?t=${Date.now()}`, {
-        cache: 'no-store',
-        headers: { 'Cache-Control': 'no-cache' },
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { version?: number };
-        if (typeof data.version === 'number' && data.version > APP_VERSION) {
-          setRemoteVersion(data.version);
-          setDismissed(false);
+  const checkForUpdates = useCallback(
+    async (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastCheckAtRef.current < 2 * 60 * 1000) {
+        return;
+      }
+      lastCheckAtRef.current = now;
+
+      try {
+        const res = await fetch(`/version.json?t=${now}`, {
+          cache: 'no-store',
+          headers: { 'Cache-Control': 'no-cache' },
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { version?: number };
+          if (typeof data.version === 'number' && data.version > APP_VERSION) {
+            setRemoteVersion(data.version);
+            setDismissed(false);
+          }
+        }
+      } catch {
+        // Ignore transient offline/network errors
+      }
+
+      if (swRegistration) {
+        try {
+          await swRegistration.update();
+        } catch {
+          // Ignore transient SW check errors
         }
       }
-    } catch {
-      // Ignore transient offline/network errors
-    }
-
-    if (swRegistration) {
-      try {
-        await swRegistration.update();
-      } catch {
-        // Ignore transient SW check errors
-      }
-    }
-  }, [swRegistration]);
+    },
+    [swRegistration]
+  );
 
   useEffect(() => {
-    checkForUpdates();
+    const timer = setTimeout(() => {
+      checkForUpdates(true);
+    }, 1500);
 
-    const interval = setInterval(checkForUpdates, 60 * 1000);
+    const interval = setInterval(() => checkForUpdates(false), 3 * 60 * 1000);
     const onFocusOrVisible = () => {
       if (document.visibilityState === 'visible') {
-        checkForUpdates();
+        checkForUpdates(false);
       }
     };
 
@@ -68,6 +80,7 @@ export const AppUpdateManager: React.FC<Props> = ({ lang }) => {
     document.addEventListener('visibilitychange', onFocusOrVisible);
 
     return () => {
+      clearTimeout(timer);
       clearInterval(interval);
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);

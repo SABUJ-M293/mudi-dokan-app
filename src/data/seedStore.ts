@@ -11,6 +11,7 @@ import { db, handleFirestoreError, OperationType } from '../firebase';
 import { getTodayISO, maskPhone } from '../i18n';
 import { StaffMember } from '../types';
 import { STORE_BRAND } from '../constants/storeBranding';
+import { bnToEnDigits } from '../utils/numberInput';
 
 interface BranchSeedInput {
   storeId: string;
@@ -22,6 +23,7 @@ interface BranchSeedInput {
   phone: string;
   address: string;
   area: string;
+  ownerPin?: string;
   initialCapital: number;
   openingCash: number;
   manager: { id: string; name: string; phone: string; email: string };
@@ -70,7 +72,7 @@ function addStoreDocToBatch(
     nameEn: cfg.nameEn,
     phone: cfg.phone,
     address: cfg.address,
-    ownerPin: '1234',
+    ownerPin: cfg.ownerPin || '1234',
     bkashNumber: STORE_BRAND.primaryPhone,
     nagadNumber: STORE_BRAND.secondaryPhone,
     publicPortalEnabled: true,
@@ -351,9 +353,15 @@ function addBranchSubcollectionsToBatch(
   });
 }
 
-export async function ensureMultiBranchSeeded(uid: string, rawEmail: string): Promise<void> {
+export async function ensureMultiBranchSeeded(
+  uid: string,
+  rawEmail: string,
+  customOwnerPin?: string
+): Promise<void> {
   const email = (rawEmail || '').trim().toLowerCase();
   if (!uid || !email) return;
+  const cleanPin = bnToEnDigits((customOwnerPin || '').trim());
+  const resolvedPin = cleanPin.length >= 4 && cleanPin.length <= 12 ? cleanPin : '1234';
 
   const branch1Id = `branch_1_${uid}`;
   const branch2Id = `branch_2_${uid}`;
@@ -483,6 +491,7 @@ export async function ensureMultiBranchSeeded(uid: string, rawEmail: string): Pr
     phone: STORE_BRAND.phonesShort,
     address: STORE_BRAND.addressBn,
     area: 'কাশিমপুর, গাজীপুর সিটি',
+    ownerPin: resolvedPin,
     initialCapital: 180000,
     openingCash: 6500,
     manager: {
@@ -502,7 +511,7 @@ export async function ensureMultiBranchSeeded(uid: string, rawEmail: string): Pr
       items: 'মিনিকেট চাল ৩ বস্তা, তীর সয়াবিন তেল ২ কার্টন, চিনি ৫০ কেজি',
     },
     customers: [
-      { id: 'c1', name: 'মোঃ রহিম উদ্দিন', phone: '01712345678', address: 'ব্লক-বি, মিরপুর-১০', totalPurchased: 1550, totalPaid: 650, due: 900 },
+      { id: 'c1', name: 'মোঃ রহিম উদ্দিন', phone: '01712345678', address: 'ব্লক-বি, মিরপুর-১০', totalPurchased: 1020, totalPaid: 320, due: 700 },
       { id: 'c2', name: 'সালমা বেগম', phone: '01819876543', address: 'সেনপাড়া পর্বতা', totalPurchased: 980, totalPaid: 500, due: 480 },
     ],
     sales: [
@@ -542,6 +551,24 @@ export async function ensureMultiBranchSeeded(uid: string, rawEmail: string): Pr
         paid: 320,
         due: 700,
       },
+      {
+        id: 'INV-1003',
+        date: yesterday,
+        voucherType: 'credit',
+        customerId: 'c2',
+        customerName: 'সালমা বেগম',
+        customerPhone: '01819876543',
+        paymentMethod: 'due',
+        salesmanName: b1Salesmen[0].name,
+        salesmanEmail: b1Salesmen[0].email,
+        items: [
+          { productId: 'p4', name: 'রূপচাঁদা সয়াবিন তেল (৫ লিটার)', unit: 'bottle', qty: 1, price: 855, purchasePrice: 810, itemDiscount: 0, total: 855 },
+          { productId: 'p10', name: 'এসিআই পিওর লবণ (১ কেজি)', unit: 'pkt', qty: 3, price: 42, purchasePrice: 36, itemDiscount: 1, total: 125 },
+        ],
+        total: 980,
+        paid: 500,
+        due: 480,
+      },
     ],
     stockMultiplier: 1,
   };
@@ -566,6 +593,7 @@ export async function ensureMultiBranchSeeded(uid: string, rawEmail: string): Pr
     phone: STORE_BRAND.phonesShort,
     address: STORE_BRAND.addressBn,
     area: 'কাশিমপুর, গাজীপুর সিটি',
+    ownerPin: resolvedPin,
     initialCapital: 140000,
     openingCash: 4800,
     manager: {
@@ -585,7 +613,7 @@ export async function ensureMultiBranchSeeded(uid: string, rawEmail: string): Pr
       items: 'নাজিরশাইল চাল ২ বস্তা, ফ্রেশ চিনি ৪০ কেজি, লাক্স সাবান ও শ্যাম্পু',
     },
     customers: [
-      { id: 'c2_1', name: 'আনোয়ার হোসেন', phone: '01912556677', address: 'রোড-১২, সেক্টর-৭', totalPurchased: 1280, totalPaid: 500, due: 780 },
+      { id: 'c2_1', name: 'আনোয়ার হোসেন', phone: '01912556677', address: 'রোড-১২, সেক্টর-৭', totalPurchased: 742, totalPaid: 200, due: 542 },
     ],
     sales: [
       {

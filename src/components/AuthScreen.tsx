@@ -13,6 +13,7 @@ import {
 import { Language, UserRole } from '../types';
 import { AppFooter } from './AppFooter';
 import { STORE_BRAND } from '../constants/storeBranding';
+import { bnToEnDigits } from '../utils/numberInput';
 
 export type AuthMode = 'login' | 'register' | 'approve_admin';
 
@@ -24,6 +25,7 @@ export interface RegisterPayload {
   role: UserRole;
   branchNumber: 1 | 2;
   ownerEmail: string;
+  ownerPin?: string;
 }
 
 interface Props {
@@ -69,6 +71,7 @@ export const AuthScreen: React.FC<Props> = ({
   const [regRole, setRegRole] = useState<UserRole>('owner');
   const [regBranch, setRegBranch] = useState<1 | 2>(1);
   const [regOwnerEmail, setRegOwnerEmail] = useState('');
+  const [regOwnerPin, setRegOwnerPin] = useState('');
 
   const switchMode = (nextMode: AuthMode) => {
     onClearMessages?.();
@@ -90,6 +93,8 @@ export const AuthScreen: React.FC<Props> = ({
   const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!regName.trim() || !regPhone.trim() || !regEmail.trim() || regPassword.length < 6) return;
+    const cleanPin = bnToEnDigits(regOwnerPin.trim());
+    if (regRole === 'owner' && (cleanPin.length < 4 || cleanPin.length > 12)) return;
     await onRegister({
       name: regName.trim(),
       phone: regPhone.trim(),
@@ -98,6 +103,7 @@ export const AuthScreen: React.FC<Props> = ({
       role: regRole,
       branchNumber: regBranch,
       ownerEmail: regOwnerEmail.trim(),
+      ownerPin: regRole === 'owner' ? cleanPin : undefined,
     });
   };
 
@@ -529,6 +535,35 @@ export const AuthScreen: React.FC<Props> = ({
                     ))}
                   </div>
                 </div>
+
+                {regRole === 'owner' && (
+                  <div className="p-3 rounded-xl bg-rose-50/70 border border-rose-200 space-y-1.5">
+                    <label className="block text-xs font-bold text-rose-950 flex items-center gap-1.5">
+                      <KeyRound className="w-3.5 h-3.5 text-rose-600" />
+                      <span>
+                        {lang === 'bn'
+                          ? 'মালিকের পুঁজি, লাভ-ক্ষতি ও ডিলিট পিন সেট করুন (৪+ সংখ্যা) *'
+                          : 'Set Private Owner PIN (4+ digits) *'}
+                      </span>
+                    </label>
+                    <input
+                      type={showPass ? 'text' : 'password'}
+                      inputMode="numeric"
+                      required
+                      minLength={4}
+                      maxLength={12}
+                      value={regOwnerPin}
+                      onChange={(e) => setRegOwnerPin(e.target.value)}
+                      placeholder="••••"
+                      className="w-full min-h-[40px] px-3 rounded-xl border border-rose-200 bg-white text-sm font-mono font-bold tracking-widest"
+                    />
+                    <p className="text-[10px] text-slate-600 leading-relaxed">
+                      {lang === 'bn'
+                        ? 'নতুন অ্যাকাউন্ট খোলার সাথে সাথেই আপনার গোপন ৪-সংখ্যার পিন সেভ হবে। পরে দোকান সেটিংস থেকে পরিবর্তন করতে পারবেন।'
+                        : 'Saved immediately for confidential profit/loss & delete security. Change anytime in Store Settings.'}
+                    </p>
+                  </div>
+                )}
 
                 {regRole !== 'owner' && (
                   <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2.5">

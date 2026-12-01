@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
-import { KeyRound, Lock, PlusCircle, ShieldAlert, TrendingUp, Unlock } from 'lucide-react';
+import { Eye, EyeOff, KeyRound, Lock, PlusCircle, ShieldAlert, TrendingUp, Unlock } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
   CapitalLog,
@@ -18,6 +18,7 @@ import { bnToEnDigits, parseFlexNumber, sanitizeFlexDecimalInput } from '../util
 
 interface Props {
   store: StoreConfig;
+  allStores?: StoreConfig[];
   ownerFinance: OwnerFinance | null;
   capitalLogs: CapitalLog[];
   products: Product[];
@@ -31,6 +32,7 @@ interface Props {
 
 export const OwnerCapitalView: React.FC<Props> = ({
   store,
+  allStores = [],
   ownerFinance,
   capitalLogs,
   products,
@@ -43,6 +45,13 @@ export const OwnerCapitalView: React.FC<Props> = ({
 }) => {
   const [unlocked, setUnlocked] = useState(false);
   const [pinInput, setPinInput] = useState('');
+  const [showUnlockPin, setShowUnlockPin] = useState(false);
+  const [showPinEditor, setShowPinEditor] = useState(false);
+  const [newOwnerPin, setNewOwnerPin] = useState('');
+  const [confirmNewPin, setConfirmNewPin] = useState('');
+  const [showNewPin, setShowNewPin] = useState(false);
+  const [savingPin, setSavingPin] = useState(false);
+
   const [capType, setCapType] = useState<'add' | 'withdraw'>('add');
   const [capAmount, setCapAmount] = useState('');
   const [capNote, setCapNote] = useState('');
@@ -50,11 +59,75 @@ export const OwnerCapitalView: React.FC<Props> = ({
 
   const handleUnlock = (e: React.FormEvent) => {
     e.preventDefault();
-    if (bnToEnDigits(pinInput.trim()) === bnToEnDigits(store.ownerPin || '1234')) {
+    const expected = bnToEnDigits((store.ownerPin || '').trim());
+    if (!expected) {
+      onToast(
+        lang === 'bn'
+          ? 'আগে সাইডবারের "দোকান সেটিংস ও পিন" থেকে ৪-সংখ্যার পিন সেট করুন।'
+          : 'Please set Owner PIN in Store Settings & PIN first.',
+        'warning'
+      );
+      return;
+    }
+    if (bnToEnDigits(pinInput.trim()) === expected) {
       setUnlocked(true);
       setPinInput('');
     } else {
-      onToast(lang === 'bn' ? 'ভুল পিন কোড! (ডিফল্ট পিন: 1234)' : 'Incorrect PIN (Default: 1234)', 'error');
+      onToast(
+        lang === 'bn' ? 'ভুল পিন কোড! মালিকের ৪-সংখ্যার প্রাইভেট পিন দিন।' : 'Incorrect Owner PIN!',
+        'error'
+      );
+    }
+  };
+
+  const handleUpdateOwnerPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanNew = bnToEnDigits(newOwnerPin.trim());
+    const cleanConfirm = bnToEnDigits(confirmNewPin.trim());
+    if (cleanNew.length < 4 || cleanNew.length > 12) {
+      onToast(
+        lang === 'bn' ? 'কমপক্ষে ৪ সংখ্যার নতুন পিন লিখুন (সর্বোচ্চ ১২)' : 'PIN must be 4–12 characters',
+        'warning'
+      );
+      return;
+    }
+    if (cleanNew !== cleanConfirm) {
+      onToast(
+        lang === 'bn' ? 'দুইটি পিন মেলেনি — আবার ঠিকভাবে লিখুন' : 'PINs do not match',
+        'warning'
+      );
+      return;
+    }
+    if (savingPin) return;
+    setSavingPin(true);
+    try {
+      const ts = serverTimestamp();
+      const batch = writeBatch(db);
+      const targets =
+        allStores.length > 0
+          ? allStores.filter((s) => s.ownerUid === store.ownerUid)
+          : [store];
+      const uniqueTargets = targets.some((t) => t.id === store.id) ? targets : [store, ...targets];
+      uniqueTargets.forEach((s) => {
+        batch.update(doc(db, 'stores', s.id), {
+          ownerPin: cleanNew,
+          updatedAt: ts,
+        });
+      });
+      await batch.commit();
+      localStorage.setItem(`mudi_pin_configured_${store.ownerUid}`, '1');
+      setNewOwnerPin('');
+      setConfirmNewPin('');
+      setShowPinEditor(false);
+      onToast(
+        lang === 'bn'
+          ? 'মালিকের প্রাইভেট পিন সফলভাবে আপডেট হয়েছে'
+          : 'Owner private PIN updated'
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `stores/${store.id}`);
+    } finally {
+      setSavingPin(false);
     }
   };
 
@@ -68,21 +141,31 @@ export const OwnerCapitalView: React.FC<Props> = ({
           <h2 className="text-lg font-bold text-slate-900">
             {lang === 'bn' ? 'মালিকের প্রাইভেট পুঁজি ও লাভ-ক্ষতি' : 'Owner-Only Capital & Profit/Loss'}
           </h2>
-          <p className="text-xs text-slate-500">
+          <p className="text-xs text-slate-500 leading-relaxed">
             {lang === 'bn'
-              ? 'দোকানের মোট পুঁজি, ক্রয় মূল্য এবং নিট লাভ-ক্ষতি শুধুমাত্র মালিকের দেখার জন্য। প্রবেশ করতে ৪-সংখ্যার পিন দিন (ডিফল্ট: 1234)।'
-              : 'Enter the 4-digit Owner PIN to unlock confidential capital and profit/loss reports (default: 1234).'}
+              ? 'দোকানের মোট পুঁজি, ক্রয় মূল্য এবং নিট লাভ-ক্ষতি শুধুমাত্র মালিকের দেখার জন্য। প্রবেশ করতে আপনার ৪-সংখ্যার প্রাইভেট পিন দিন।'
+              : 'Enter your private 4-digit Owner PIN to unlock confidential capital and profit/loss reports.'}
           </p>
         </div>
         <form onSubmit={handleUnlock} className="space-y-3">
-          <input
-            type="password"
-            inputMode="numeric"
-            value={pinInput}
-            onChange={(e) => setPinInput(e.target.value)}
-            placeholder="••••"
-            className="w-full min-h-[46px] text-center tracking-widest text-lg font-bold rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-rose-500/30"
-          />
+          <div className="relative">
+            <input
+              type={showUnlockPin ? 'text' : 'password'}
+              inputMode="numeric"
+              value={pinInput}
+              onChange={(e) => setPinInput(e.target.value)}
+              placeholder="••••"
+              className="w-full min-h-[46px] pl-10 pr-10 text-center tracking-widest text-lg font-bold rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-rose-500/30"
+            />
+            <button
+              type="button"
+              onClick={() => setShowUnlockPin((v) => !v)}
+              className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 text-slate-500 hover:text-slate-800"
+              aria-label="Toggle PIN visibility"
+            >
+              {showUnlockPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
           <button
             type="submit"
             className="w-full min-h-[46px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold flex items-center justify-center gap-2"
@@ -168,22 +251,103 @@ export const OwnerCapitalView: React.FC<Props> = ({
 
   return (
     <div className="space-y-6">
-      <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5 text-rose-900">
-          <ShieldAlert className="w-5 h-5 text-rose-600 shrink-0" />
-          <span className="text-xs font-semibold">
-            {lang === 'bn'
-              ? 'মালিকের গোপন হিসাব আনলক করা আছে। কাজ শেষে লক করে রাখুন।'
-              : 'Confidential owner financial report unlocked.'}
-          </span>
+      <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-rose-900">
+            <ShieldAlert className="w-5 h-5 text-rose-600 shrink-0" />
+            <span className="text-xs font-semibold">
+              {lang === 'bn'
+                ? 'মালিকের গোপন হিসাব আনলক করা আছে। কাজ শেষে লক করে রাখুন।'
+                : 'Confidential owner financial report unlocked.'}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowPinEditor((v) => !v)}
+              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white border border-rose-200 hover:bg-rose-100/60 text-xs font-bold text-slate-800 flex items-center gap-1"
+            >
+              <KeyRound className="w-3.5 h-3.5 text-rose-600" />
+              <span>{lang === 'bn' ? 'পিন পরিবর্তন' : 'Change PIN'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setUnlocked(false);
+                setShowPinEditor(false);
+              }}
+              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white border border-rose-200 text-xs font-bold text-rose-700 flex items-center gap-1"
+            >
+              <Unlock className="w-3.5 h-3.5" />
+              <span>{lang === 'bn' ? 'লক করুন' : 'Lock'}</span>
+            </button>
+          </div>
         </div>
-        <button
-          onClick={() => setUnlocked(false)}
-          className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white border border-rose-200 text-xs font-bold text-rose-700 flex items-center gap-1"
-        >
-          <Unlock className="w-3.5 h-3.5" />
-          <span>{lang === 'bn' ? 'লক করুন' : 'Lock'}</span>
-        </button>
+
+        {showPinEditor && (
+          <form
+            onSubmit={handleUpdateOwnerPin}
+            className="pt-3 border-t border-rose-200 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end"
+          >
+            <div className="sm:col-span-4">
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                {lang === 'bn' ? 'নতুন ৪-সংখ্যার পিন *' : 'New 4+ Digit PIN *'}
+              </label>
+              <div className="relative">
+                <input
+                  type={showNewPin ? 'text' : 'password'}
+                  inputMode="numeric"
+                  required
+                  minLength={4}
+                  maxLength={12}
+                  value={newOwnerPin}
+                  onChange={(e) => setNewOwnerPin(e.target.value)}
+                  placeholder="••••"
+                  className="w-full min-h-[38px] pl-3 pr-9 rounded-xl border border-rose-200 bg-white text-xs font-mono font-bold tracking-widest"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowNewPin((v) => !v)}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-500"
+                >
+                  {showNewPin ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+            </div>
+            <div className="sm:col-span-4">
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                {lang === 'bn' ? 'পুনরায় নতুন পিন দিন *' : 'Confirm New PIN *'}
+              </label>
+              <input
+                type={showNewPin ? 'text' : 'password'}
+                inputMode="numeric"
+                required
+                minLength={4}
+                maxLength={12}
+                value={confirmNewPin}
+                onChange={(e) => setConfirmNewPin(e.target.value)}
+                placeholder="••••"
+                className="w-full min-h-[38px] px-3 rounded-xl border border-rose-200 bg-white text-xs font-mono font-bold tracking-widest"
+              />
+            </div>
+            <div className="sm:col-span-4 flex items-center gap-2">
+              <button
+                type="submit"
+                disabled={savingPin}
+                className="flex-1 min-h-[38px] px-3 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold"
+              >
+                {savingPin ? '...' : lang === 'bn' ? 'পিন সেভ করুন' : 'Update PIN'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPinEditor(false)}
+                className="min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700"
+              >
+                {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+              </button>
+            </div>
+          </form>
+        )}
       </div>
 
       {/* Profit & Capital Summary Cards */}

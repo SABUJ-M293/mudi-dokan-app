@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { Camera, MapPin, Minus, Plus, ScanBarcode, Search, ShoppingBag, Trash2, UserCheck, UserPlus, X } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
@@ -8,8 +8,11 @@ import { findMatchByBarcode, resolveProductDisplay } from '../utils/productMeta'
 import { resolveCustomerIdentity, saveCustomerMetaOverride, suggestNextSerialNo } from '../utils/customerMeta';
 import { bnToEnDigits, parseFlexNumber, sanitizeFlexDecimalInput } from '../utils/numberInput';
 import { ProductThumb } from './ProductThumb';
-import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { CustomerPhotoModal } from './CustomerPhotoModal';
+
+const BarcodeScannerModal = lazy(() =>
+  import('./BarcodeScannerModal').then((m) => ({ default: m.BarcodeScannerModal }))
+);
 
 type CartDraftItem = SaleItem & {
   qtyText: string;
@@ -88,10 +91,11 @@ export const PosView: React.FC<Props> = ({
     setShowAddCustomer(true);
   };
 
-  // Inline "+ Add Item" inside Cart (Select from Stock OR Type Any Custom Item not in Stock)
+  // Inline "+ Add Item" inside Cart (Type Item Name with Stock Autocomplete OR Custom Item)
   const [showCartItemAdder, setShowCartItemAdder] = useState(false);
-  const [selectedStockPickId, setSelectedStockPickId] = useState('');
   const [customItemName, setCustomItemName] = useState('');
+  const [customItemFocused, setCustomItemFocused] = useState(false);
+  const [customItemMatchedProdId, setCustomItemMatchedProdId] = useState<string>('');
   const [customItemUnit, setCustomItemUnit] = useState('পিস');
   const [customItemQty, setCustomItemQty] = useState('1');
   const [customItemPrice, setCustomItemPrice] = useState('');
@@ -195,7 +199,7 @@ export const PosView: React.FC<Props> = ({
     }
     if (matched) {
       // Matched in catalog / metadata even if not in inventory stock -> populate Add Item form with price & discount
-      setSelectedStockPickId('');
+      setCustomItemMatchedProdId('');
       setCustomItemName(matched.name);
       setCustomItemUnit(matched.unit || 'পিস');
       setCustomItemQty('1');
@@ -218,19 +222,42 @@ export const PosView: React.FC<Props> = ({
     );
   };
 
-  // Every time a stock product is picked from the dropdown, directly add/increment +1 in cart!
-  const handleSelectStockOption = (prodId: string) => {
-    if (!prodId) return;
-    const found = products.find((p) => p.id === prodId);
-    setSelectedStockPickId('');
-    if (!found) return;
-    addProductToCart(found);
-    onToast(
-      lang === 'bn'
-        ? `${found.name} ঝুড়িতে যোগ/বৃদ্ধি করা হয়েছে`
-        : `${found.name} added/incremented in cart`
-    );
-  };
+  // Stock & Purchase autocomplete suggestions when typing inside "+ পণ্য যোগ" item name input
+  const adderStockMatches = React.useMemo(() => {
+    const q = customItemName.trim().toLowerCase();
+    return products
+      .filter((p) => {
+        const meta = resolveProductDisplay(store.id, p);
+        return (
+          !q ||
+          p.name.toLowerCase().includes(q) ||
+          meta.company.toLowerCase().includes(q) ||
+          (meta.barcode && meta.barcode.includes(q))
+        );
+      })
+      .slice(0, 8);
+  }, [products, store.id, customItemName]);
+
+  const adderPurchasedMatches = React.useMemo(() => {
+    const prodNames = new Set(products.map((p) => p.name.trim().toLowerCase()));
+    const map = new Map<string, string>();
+    purchases.forEach((pur) => {
+      String(pur.items || '')
+        .split(/[,|\n;]+/)
+        .map((s) => s.replace(/\s*\([^)]*\)\s*/g, '').trim())
+        .filter((s) => s.length >= 2)
+        .forEach((rawName) => {
+          const key = rawName.toLowerCase();
+          if (!prodNames.has(key) && !map.has(key)) {
+            map.set(key, rawName);
+          }
+        });
+    });
+    const q = customItemName.trim().toLowerCase();
+    return Array.from(map.values())
+      .filter((name) => !q || name.toLowerCase().includes(q))
+      .slice(0, 4);
+  }, [purchases, products, customItemName]);
 
   const addCustomItemToCart = (e: React.FormEvent) => {
     e.preventDefault();
@@ -244,46 +271,104 @@ export const PosView: React.FC<Props> = ({
       return;
     }
 
-    const existingIdx = cart.findIndex(
-      (c) => c.name.trim().toLowerCase() === cleanName.toLowerCase() && c.price === price
-    );
-    if (existingIdx >= 0) {
-      const curr = cart[existingIdx];
-      const nextQty = Number((curr.qty + qty).toFixed(2));
-      const gross = nextQty * price;
-      const nextDisc = Math.min(gross, Number(((curr.itemDiscount || 0) + disc).toFixed(2)));
-      updateCartDraftLine(existingIdx, {
-        qty: nextQty,
-        qtyText: String(nextQty),
-        itemDiscount: nextDisc,
-        discountText: nextDisc > 0 ? String(nextDisc) : '',
-      });
-    } else {
-      const gross = qty * price;
-      const safeDisc = Math.min(gross, disc);
-      const lineTotal = Math.max(0, Number((gross - safeDisc).toFixed(2)));
-      setCart((prev) => [
-        ...prev,
-        {
-          productId: generateDocId('custom'),
-          name: cleanName,
-          unit: customItemUnit.trim() || 'পিস',
-          qty,
-          qtyText: String(qty),
+    const linkedProduct =
+      (customItemMatchedProdId && products.find((p) => p.id === customItemMatchedProdId)) ||
+      products.find((p) => p.name.trim().toLowerCase() === cleanName.toLowerCase()) ||
+      null;
+
+    if (linkedProduct) {
+      if (linkedProduct.stock <= 0) {
+        onToast(lang === 'bn' ? 'স্টক শেষ!' : 'Out of stock!', 'warning');
+        return;
+      }
+      const existingStockIdx = cart.findIndex((c) => c.productId === linkedProduct.id);
+      const alreadyQty = existingStockIdx >= 0 ? cart[existingStockIdx].qty : 0;
+      if (alreadyQty + qty > linkedProduct.stock) {
+        onToast(
+          lang === 'bn'
+            ? `স্টকে সর্বোচ্চ ${linkedProduct.stock} ${linkedProduct.unit} আছে`
+            : `Max stock is ${linkedProduct.stock} ${linkedProduct.unit}`,
+          'warning'
+        );
+        return;
+      }
+      if (existingStockIdx >= 0) {
+        const curr = cart[existingStockIdx];
+        const nextQty = Number((curr.qty + qty).toFixed(2));
+        const gross = nextQty * curr.price;
+        const nextDisc = Math.min(gross, Number(((curr.itemDiscount || 0) + disc).toFixed(2)));
+        updateCartDraftLine(existingStockIdx, {
+          qty: nextQty,
+          qtyText: String(nextQty),
           price,
           priceText: price > 0 ? String(price) : '',
-          purchasePrice: price * 0.85,
-          itemDiscount: safeDisc,
-          discountText: safeDisc > 0 ? String(safeDisc) : '',
-          total: lineTotal,
-        },
-      ]);
+          itemDiscount: nextDisc,
+          discountText: nextDisc > 0 ? String(nextDisc) : '',
+        });
+      } else {
+        const gross = qty * price;
+        const safeDisc = Math.min(gross, disc);
+        const lineTotal = Math.max(0, Number((gross - safeDisc).toFixed(2)));
+        setCart((prev) => [
+          ...prev,
+          {
+            productId: linkedProduct.id,
+            name: linkedProduct.name,
+            unit: customItemUnit.trim() || linkedProduct.unit || 'পিস',
+            qty,
+            qtyText: String(qty),
+            price,
+            priceText: price > 0 ? String(price) : '',
+            purchasePrice: linkedProduct.purchasePrice,
+            itemDiscount: safeDisc,
+            discountText: safeDisc > 0 ? String(safeDisc) : '',
+            total: lineTotal,
+          },
+        ]);
+      }
+    } else {
+      const existingIdx = cart.findIndex(
+        (c) => c.name.trim().toLowerCase() === cleanName.toLowerCase() && c.price === price
+      );
+      if (existingIdx >= 0) {
+        const curr = cart[existingIdx];
+        const nextQty = Number((curr.qty + qty).toFixed(2));
+        const gross = nextQty * price;
+        const nextDisc = Math.min(gross, Number(((curr.itemDiscount || 0) + disc).toFixed(2)));
+        updateCartDraftLine(existingIdx, {
+          qty: nextQty,
+          qtyText: String(nextQty),
+          itemDiscount: nextDisc,
+          discountText: nextDisc > 0 ? String(nextDisc) : '',
+        });
+      } else {
+        const gross = qty * price;
+        const safeDisc = Math.min(gross, disc);
+        const lineTotal = Math.max(0, Number((gross - safeDisc).toFixed(2)));
+        setCart((prev) => [
+          ...prev,
+          {
+            productId: generateDocId('custom'),
+            name: cleanName,
+            unit: customItemUnit.trim() || 'পিস',
+            qty,
+            qtyText: String(qty),
+            price,
+            priceText: price > 0 ? String(price) : '',
+            purchasePrice: price * 0.85,
+            itemDiscount: safeDisc,
+            discountText: safeDisc > 0 ? String(safeDisc) : '',
+            total: lineTotal,
+          },
+        ]);
+      }
     }
-    setSelectedStockPickId('');
+    setCustomItemMatchedProdId('');
     setCustomItemName('');
     setCustomItemPrice('');
     setCustomItemQty('1');
     setCustomItemDiscount('');
+    setCustomItemFocused(false);
     setShowCartItemAdder(false);
     onToast(lang === 'bn' ? 'পণ্য ঝুড়িতে যোগ হয়েছে' : 'Item added to cart');
   };
@@ -580,7 +665,7 @@ export const PosView: React.FC<Props> = ({
   };
 
   const openManualAddWithQuery = (prefillName: string) => {
-    setSelectedStockPickId('');
+    setCustomItemMatchedProdId('');
     setCustomItemName(prefillName.trim());
     setCustomItemUnit('পিস');
     setCustomItemQty('1');
@@ -897,56 +982,121 @@ export const PosView: React.FC<Props> = ({
           ))}
         </datalist>
 
-        {/* Inline "+ পণ্য যোগ" Drawer: Stock Auto-Increment Picker + Custom Bangla/English Item Entry */}
+        {/* Inline "+ পণ্য যোগ" Drawer: Typing Product Name Matches Uploaded/Purchased Stock Live */}
         {showCartItemAdder && (
           <div className="p-3.5 bg-indigo-50/70 border-b border-indigo-200 space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-indigo-900">
                 {lang === 'bn'
-                  ? 'স্টক থেকে সিলেক্ট করলেই ঝুড়িতে +১ যোগ হবে অথবা নিচে হাতে লিখুন'
-                  : 'Pick stock to add (+1 per select) or type a custom item'}
+                  ? 'পণ্যের নাম লিখুন (স্টক/কেনা পণ্যের সাথে মিলবে বা নতুন লিখুন)'
+                  : 'Type item name (matches stock/purchased items or enter custom)'}
               </span>
-              <button type="button" onClick={() => setShowCartItemAdder(false)} className="text-slate-500 hover:text-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCartItemAdder(false);
+                  setCustomItemFocused(false);
+                }}
+                className="text-slate-500 hover:text-slate-800"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="space-y-1">
-              <label className="block text-[11px] font-bold text-indigo-950">
-                {lang === 'bn' ? 'স্টক থেকে দ্রুত সিলেক্ট (যতবার সিলেক্ট করবেন তত পরিমাণ বাড়বে)' : 'Quick Select from Stock (+1 each pick)'}
-              </label>
-              <select
-                value={selectedStockPickId}
-                onChange={(e) => handleSelectStockOption(e.target.value)}
-                className="w-full min-h-[38px] px-2.5 rounded-lg border border-indigo-300 bg-white text-xs font-semibold text-slate-900"
-              >
-                <option value="">
-                  {lang === 'bn' ? '-- স্টক থেকে পণ্য সিলেক্ট করলে +১ যোগ হবে --' : '-- Select stock item to add +1 --'}
-                </option>
-                {products.map((p) => {
-                  const qtyInCart = cart.find((c) => c.productId === p.id)?.qty || 0;
-                  return (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({formatMoney(p.sellingPrice)}/{p.unit}){qtyInCart > 0 ? ` — ঝুড়িতে: ${qtyInCart}` : ''}
-                    </option>
-                  );
-                })}
-              </select>
-            </div>
-
-            <form onSubmit={addCustomItemToCart} className="grid grid-cols-12 gap-2 pt-1 border-t border-indigo-200/80">
-              <div className="col-span-12">
+            <form onSubmit={addCustomItemToCart} className="grid grid-cols-12 gap-2">
+              <div className="relative col-span-12">
                 <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                  {lang === 'bn' ? 'অথবা নিজে পণ্যের নাম লিখুন (বাংলা/ইংরেজি) *' : 'Or Type Custom Item Name *'}
+                  {lang === 'bn' ? 'পণ্যের নাম লিখুন (বাংলা/ইংরেজি) *' : 'Item Name *'}
                 </label>
                 <input
                   type="text"
                   required
                   value={customItemName}
-                  onChange={(e) => setCustomItemName(e.target.value)}
+                  onFocus={() => setCustomItemFocused(true)}
+                  onBlur={() => setTimeout(() => setCustomItemFocused(false), 180)}
+                  onChange={(e) => {
+                    setCustomItemName(e.target.value);
+                    setCustomItemMatchedProdId('');
+                    setCustomItemFocused(true);
+                  }}
                   placeholder={lang === 'bn' ? 'পণ্যের নাম লিখুন *' : 'Type item name *'}
-                  className="w-full min-h-[36px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs"
+                  className="w-full min-h-[38px] px-3 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
                 />
+
+                {customItemFocused && (adderStockMatches.length > 0 || adderPurchasedMatches.length > 0) && (
+                  <div className="absolute left-0 right-0 top-full mt-1 z-30 bg-white border border-indigo-200 rounded-xl shadow-xl max-h-60 overflow-y-auto divide-y divide-slate-100">
+                    {adderStockMatches.map((p) => {
+                      const meta = resolveProductDisplay(store.id, p);
+                      const inCartCount = cart.find((c) => c.productId === p.id)?.qty || 0;
+                      return (
+                        <div
+                          key={p.id}
+                          className="px-3 py-2 hover:bg-emerald-50/70 flex items-center justify-between gap-2"
+                        >
+                          <button
+                            type="button"
+                            onMouseDown={(ev) => ev.preventDefault()}
+                            onClick={() => {
+                              setCustomItemMatchedProdId(p.id);
+                              setCustomItemName(p.name);
+                              setCustomItemUnit(p.unit || 'পিস');
+                              setCustomItemPrice(p.sellingPrice > 0 ? String(p.sellingPrice) : '');
+                              setCustomItemDiscount(meta.defaultDiscount > 0 ? String(meta.defaultDiscount) : '');
+                              setCustomItemFocused(false);
+                            }}
+                            className="flex-1 min-w-0 text-left"
+                          >
+                            <div className="text-xs font-bold text-slate-900 truncate flex items-center gap-1.5">
+                              <span className="truncate">{p.name}</span>
+                              {inCartCount > 0 && (
+                                <span className="px-1.5 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold shrink-0">
+                                  ×{inCartCount}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-slate-500 truncate tabular-nums">
+                              {meta.company} · {lang === 'bn' ? 'স্টক' : 'Stock'}: {p.stock} {p.unit} · {formatMoney(p.sellingPrice)}/{p.unit}
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={p.stock <= 0}
+                            onMouseDown={(ev) => ev.preventDefault()}
+                            onClick={() => {
+                              addProductToCart(p);
+                              onToast(
+                                lang === 'bn'
+                                  ? `${p.name} ঝুড়িতে +১ যোগ হয়েছে`
+                                  : `${p.name} +1 added`
+                              );
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-[11px] font-bold shrink-0"
+                          >
+                            +১
+                          </button>
+                        </div>
+                      );
+                    })}
+                    {adderPurchasedMatches.map((itemName) => (
+                      <button
+                        key={`add-pur-${itemName}`}
+                        type="button"
+                        onMouseDown={(ev) => ev.preventDefault()}
+                        onClick={() => {
+                          setCustomItemMatchedProdId('');
+                          setCustomItemName(itemName);
+                          setCustomItemFocused(false);
+                        }}
+                        className="w-full px-3 py-2 text-left hover:bg-indigo-50/70 flex items-center justify-between gap-2"
+                      >
+                        <span className="text-xs font-bold text-indigo-900 truncate">{itemName}</span>
+                        <span className="text-[10px] font-semibold text-indigo-600 shrink-0">
+                          {lang === 'bn' ? 'ক্রয় তালিকা' : 'Purchased'}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="col-span-4 sm:col-span-3">
@@ -1366,11 +1516,13 @@ export const PosView: React.FC<Props> = ({
       </div>
 
       {showScanner && (
-        <BarcodeScannerModal
-          lang={lang}
-          onDetected={handleBarcodeDetected}
-          onClose={() => setShowScanner(false)}
-        />
+        <Suspense fallback={null}>
+          <BarcodeScannerModal
+            lang={lang}
+            onDetected={handleBarcodeDetected}
+            onClose={() => setShowScanner(false)}
+          />
+        </Suspense>
       )}
 
       {showAddCustomer && (

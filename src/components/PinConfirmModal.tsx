@@ -38,16 +38,24 @@ export const PinConfirmModal: React.FC<Props> = ({
 
   if (!open) return null;
 
-  const targetPin = bnToEnDigits((expectedPin || '1234').trim());
+  const targetPin = bnToEnDigits((expectedPin || '').trim());
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
+    if (!targetPin) {
+      setError(
+        lang === 'bn'
+          ? 'দোকান সেটিংস ও পিন থেকে আগে মালিকের ৪-সংখ্যার পিন সেট করুন।'
+          : 'Please set Owner PIN first in Store Settings & PIN.'
+      );
+      return;
+    }
     if (bnToEnDigits(pin.trim()) !== targetPin) {
       setError(
         lang === 'bn'
-          ? 'ভুল সিকিউরিটি পিন! মালিকের পুঁজি ও লাভ পিন দিন (ডিফল্ট: 1234)।'
-          : 'Incorrect Owner PIN! Enter Owner Capital & P&L PIN.'
+          ? 'ভুল সিকিউরিটি পিন! মালিকের পুঁজি ও লাভের গোপন পিন দিন।'
+          : 'Incorrect Owner PIN! Enter the private Owner PIN.'
       );
       return;
     }

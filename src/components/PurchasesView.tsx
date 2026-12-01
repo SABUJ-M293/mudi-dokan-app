@@ -1,6 +1,19 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
-import { CheckCircle2, Plus, ScanBarcode, Search, Trash2, X } from 'lucide-react';
+import {
+  BarChart3,
+  Calendar,
+  CheckCircle2,
+  Lock,
+  Package,
+  Plus,
+  Printer,
+  ScanBarcode,
+  Search,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { Language, Product, Purchase, StoreConfig, Supplier } from '../types';
 import { CATEGORIES, UNITS, formatMoney, generateDocId, getCategoryLabel, getTodayISO } from '../i18n';
@@ -13,7 +26,10 @@ import {
 } from '../utils/productMeta';
 import { ProductThumb } from './ProductThumb';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
+import { PrinterSelectModal } from './PrinterSelectModal';
+import { PinConfirmModal } from './PinConfirmModal';
 import { bnToEnDigits, parseFlexNumber, sanitizeFlexDecimalInput } from '../utils/numberInput';
+import { formatShortDateLabel, formatTimeLabel, getTxTimestamp } from '../utils/customerArchive';
 
 interface Props {
   store: StoreConfig;
@@ -45,6 +61,72 @@ interface PurchaseLineItem {
   isCustomImage?: boolean;
 }
 
+interface ParsedPurchaseItem {
+  name: string;
+  qty: number;
+  unit: string;
+  unitPrice: number;
+  lineTotal: number;
+}
+
+function parsePurchaseItemsSummary(itemsStr: string, fallbackTotal: number): ParsedPurchaseItem[] {
+  const rawParts = String(itemsStr || '')
+    .split(/[,|\n;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (rawParts.length === 0) return [];
+
+  const preliminary = rawParts.map((part) => {
+    // Format: "নাম (qty unit × ৳price)" or "নাম (qty unit)"
+    const parenMatch = /^(.*?)\s*\(([^)]+)\)\s*$/.exec(part);
+    if (parenMatch) {
+      const cleanName = parenMatch[1].trim() || part;
+      const inner = parenMatch[2].trim();
+      const multSplit = inner.split(/[×x*]/i);
+      const qtySide = (multSplit[0] || '').trim();
+      const priceSide = (multSplit[1] || '').replace(/৳|tk|bdt/gi, '').trim();
+
+      const qtyMatch = /^([\d০-৯.,]+)\s*(.*)$/.exec(bnToEnDigits(qtySide));
+      const qty = qtyMatch ? Math.max(0, parseFlexNumber(qtyMatch[1])) : 1;
+      const unitRaw = qtyMatch ? qtyMatch[2].trim() : '';
+      // Extract original unit token from raw qtySide (may contain Bangla chars)
+      const origQtyParts = qtySide.split(/\s+/);
+      const unit = origQtyParts.length > 1 ? origQtyParts.slice(1).join(' ') : unitRaw || 'পিস';
+      const unitPrice = priceSide ? Math.max(0, parseFlexNumber(priceSide)) : 0;
+      const lineTotal = unitPrice > 0 ? Number((qty * unitPrice).toFixed(2)) : 0;
+
+      return {
+        name: cleanName,
+        qty: qty > 0 ? qty : 1,
+        unit,
+        unitPrice,
+        lineTotal,
+      };
+    }
+
+    return {
+      name: part,
+      qty: 1,
+      unit: '',
+      unitPrice: 0,
+      lineTotal: 0,
+    };
+  });
+
+  const knownSum = preliminary.reduce((s, i) => s + i.lineTotal, 0);
+  const unknownItems = preliminary.filter((i) => i.lineTotal <= 0);
+  if (unknownItems.length > 0 && fallbackTotal > knownSum) {
+    const rem = Number(((fallbackTotal - knownSum) / unknownItems.length).toFixed(2));
+    unknownItems.forEach((u) => {
+      u.lineTotal = rem;
+      u.unitPrice = u.qty > 0 ? Number((rem / u.qty).toFixed(2)) : rem;
+    });
+  }
+
+  return preliminary;
+}
+
 export const PurchasesView: React.FC<Props> = ({
   store,
   products,
@@ -53,7 +135,19 @@ export const PurchasesView: React.FC<Props> = ({
   lang,
   onToast,
 }) => {
-  const [subTab, setSubTab] = useState<'suppliers' | 'history'>('suppliers');
+  const today = getTodayISO(0);
+  const currentMonth = today.slice(0, 7);
+
+  const [subTab, setSubTab] = useState<'suppliers' | 'daily_monthly' | 'auto_summary' | 'history'>('suppliers');
+  const [selectedMonth, setSelectedMonth] = useState(currentMonth);
+  const [summaryScope, setSummaryScope] = useState<'today' | 'month' | 'all'>('month');
+  const [summaryFocus, setSummaryFocus] = useState<'both' | 'items' | 'suppliers'>('both');
+  const [expandedDayDate, setExpandedDayDate] = useState<string | null>(today);
+  const [pinRemoveSupTarget, setPinRemoveSupTarget] = useState<Supplier | null>(null);
+  const [pinDeletePurTarget, setPinDeletePurTarget] = useState<Purchase | null>(null);
+  const summaryPrintRef = useRef<HTMLDivElement>(null);
+  const [showPrinterModal, setShowPrinterModal] = useState(false);
+
   const [showModal, setShowModal] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
   const [payingSupplier, setPayingSupplier] = useState<Supplier | null>(null);
@@ -86,8 +180,212 @@ export const PurchasesView: React.FC<Props> = ({
   const [unknownSellPrice, setUnknownSellPrice] = useState('');
   const [unknownDiscount, setUnknownDiscount] = useState('');
 
-  const totalSupplierDue = suppliers.reduce((a, s) => a + s.dueAmount, 0);
+  const cleanedZeroSupRef = useRef<Set<string>>(new Set());
+
+  // ONLY show suppliers whom we actually owe money (dueAmount > 0)
+  const dueSuppliers = useMemo(
+    () => suppliers.filter((s) => s.dueAmount > 0),
+    [suppliers]
+  );
+
+  // Clean up any legacy 0-due supplier documents from Firestore automatically
+  useEffect(() => {
+    const zeroPaidSuppliers = suppliers.filter(
+      (s) => s.dueAmount <= 0 && !cleanedZeroSupRef.current.has(s.id)
+    );
+    if (zeroPaidSuppliers.length === 0) return;
+
+    const batch = writeBatch(db);
+    zeroPaidSuppliers.forEach((s) => {
+      cleanedZeroSupRef.current.add(s.id);
+      batch.delete(doc(db, 'stores', store.id, 'suppliers', s.id));
+    });
+    batch.commit().catch((err) => {
+      console.warn('Auto-remove paid-off supplier skipped:', err);
+    });
+  }, [suppliers, store.id]);
+
+  const totalSupplierDue = dueSuppliers.reduce((a, s) => a + s.dueAmount, 0);
   const totalPurchased = purchases.reduce((a, p) => a + p.totalAmount, 0);
+  const todayPurchases = useMemo(
+    () => purchases.filter((p) => p.date === today),
+    [purchases, today]
+  );
+  const todayTotalAmount = todayPurchases.reduce((a, p) => a + p.totalAmount, 0);
+
+  // Monthly & Daily Auto-Closed Breakdown
+  const monthPurchases = useMemo(
+    () => purchases.filter((p) => (p.date || '').startsWith(selectedMonth)),
+    [purchases, selectedMonth]
+  );
+
+  const monthStats = useMemo(() => {
+    const total = monthPurchases.reduce((s, p) => s + p.totalAmount, 0);
+    const paid = monthPurchases.reduce((s, p) => s + p.paidAmount, 0);
+    const due = monthPurchases.reduce((s, p) => s + p.dueAmount, 0);
+
+    const dayMap = new Map<
+      string,
+      {
+        date: string;
+        isAutoClosed: boolean;
+        entries: Purchase[];
+        total: number;
+        paid: number;
+        due: number;
+      }
+    >();
+
+    monthPurchases.forEach((p) => {
+      const existing = dayMap.get(p.date) || {
+        date: p.date,
+        isAutoClosed: p.date < today,
+        entries: [],
+        total: 0,
+        paid: 0,
+        due: 0,
+      };
+      existing.entries.push(p);
+      existing.total = Number((existing.total + p.totalAmount).toFixed(2));
+      existing.paid = Number((existing.paid + p.paidAmount).toFixed(2));
+      existing.due = Number((existing.due + p.dueAmount).toFixed(2));
+      dayMap.set(p.date, existing);
+    });
+
+    const dailyGroups = Array.from(dayMap.values()).sort((a, b) => b.date.localeCompare(a.date));
+    const autoClosedDaysCount = dailyGroups.filter((d) => d.isAutoClosed).length;
+
+    return {
+      total,
+      paid,
+      due,
+      dailyGroups,
+      autoClosedDaysCount,
+    };
+  }, [monthPurchases, today]);
+
+  const currentMonthTotal = useMemo(
+    () =>
+      purchases
+        .filter((p) => (p.date || '').startsWith(currentMonth))
+        .reduce((a, p) => a + p.totalAmount, 0),
+    [purchases, currentMonth]
+  );
+
+  // Automatic Item-wise & Supplier-wise Summary (Today / Selected Month / All Time)
+  const scopedPurchases = useMemo(() => {
+    if (summaryScope === 'today') return purchases.filter((p) => p.date === today);
+    if (summaryScope === 'month') return purchases.filter((p) => (p.date || '').startsWith(selectedMonth));
+    return purchases;
+  }, [purchases, summaryScope, today, selectedMonth]);
+
+  const autoSummaryData = useMemo(() => {
+    const itemMap = new Map<
+      string,
+      {
+        name: string;
+        qtyByUnit: Map<string, number>;
+        purchaseCount: number;
+        totalAmount: number;
+      }
+    >();
+
+    const supMap = new Map<
+      string,
+      {
+        key: string;
+        supplierName: string;
+        company: string;
+        phone: string;
+        purchaseCount: number;
+        totalAmount: number;
+        paidAmount: number;
+        dueAmount: number;
+        itemNames: Set<string>;
+      }
+    >();
+
+    scopedPurchases.forEach((p) => {
+      const parsedItems = parsePurchaseItemsSummary(p.items, p.totalAmount);
+      parsedItems.forEach((pi) => {
+        const key = pi.name.trim().toLowerCase();
+        const curr = itemMap.get(key) || {
+          name: pi.name.trim(),
+          qtyByUnit: new Map<string, number>(),
+          purchaseCount: 0,
+          totalAmount: 0,
+        };
+        const unitKey = pi.unit || (lang === 'bn' ? 'পিস' : 'pcs');
+        curr.qtyByUnit.set(unitKey, Number(((curr.qtyByUnit.get(unitKey) || 0) + pi.qty).toFixed(2)));
+        curr.purchaseCount += 1;
+        curr.totalAmount = Number((curr.totalAmount + pi.lineTotal).toFixed(2));
+        itemMap.set(key, curr);
+      });
+
+      const supKey = `${p.supplierName.trim().toLowerCase()}::${p.company.trim().toLowerCase()}`;
+      const curSup = supMap.get(supKey) || {
+        key: supKey,
+        supplierName: p.supplierName,
+        company: p.company,
+        phone: p.phone,
+        purchaseCount: 0,
+        totalAmount: 0,
+        paidAmount: 0,
+        dueAmount: 0,
+        itemNames: new Set<string>(),
+      };
+      curSup.purchaseCount += 1;
+      curSup.totalAmount = Number((curSup.totalAmount + p.totalAmount).toFixed(2));
+      curSup.paidAmount = Number((curSup.paidAmount + p.paidAmount).toFixed(2));
+      curSup.dueAmount = Number((curSup.dueAmount + p.dueAmount).toFixed(2));
+      parsedItems.forEach((pi) => curSup.itemNames.add(pi.name.trim()));
+      supMap.set(supKey, curSup);
+    });
+
+    const itemRows = Array.from(itemMap.values())
+      .map((entry) => {
+        const qtyLabel = Array.from(entry.qtyByUnit.entries())
+          .map(([u, q]) => `${q} ${u}`)
+          .join(' + ');
+        const totalQty = Array.from(entry.qtyByUnit.values()).reduce((s, q) => s + q, 0);
+        const avgPrice = totalQty > 0 ? Number((entry.totalAmount / totalQty).toFixed(2)) : 0;
+        return {
+          name: entry.name,
+          qtyLabel,
+          purchaseCount: entry.purchaseCount,
+          avgPrice,
+          totalAmount: entry.totalAmount,
+        };
+      })
+      .sort((a, b) => b.totalAmount - a.totalAmount);
+
+    const supplierRows = Array.from(supMap.values())
+      .map((s) => {
+        const liveDueSup = dueSuppliers.find(
+          (ds) =>
+            ds.name.trim().toLowerCase() === s.supplierName.trim().toLowerCase() &&
+            ds.company.trim().toLowerCase() === s.company.trim().toLowerCase()
+        );
+        return {
+          ...s,
+          itemsList: Array.from(s.itemNames).slice(0, 6).join(', '),
+          liveDue: liveDueSup ? liveDueSup.dueAmount : 0,
+        };
+      })
+      .sort((a, b) => b.totalAmount - a.totalAmount);
+
+    const totalScopeAmount = scopedPurchases.reduce((acc, p) => acc + p.totalAmount, 0);
+    const totalScopePaid = scopedPurchases.reduce((acc, p) => acc + p.paidAmount, 0);
+    const totalScopeDue = scopedPurchases.reduce((acc, p) => acc + p.dueAmount, 0);
+
+    return {
+      itemRows,
+      supplierRows,
+      totalScopeAmount,
+      totalScopePaid,
+      totalScopeDue,
+    };
+  }, [scopedPurchases, dueSuppliers, lang]);
 
   // Unified searchable list: branch products + Bangladeshi master catalog
   const unifiedCatalog = useMemo(() => {
@@ -205,7 +503,6 @@ export const PurchasesView: React.FC<Props> = ({
       return next;
     });
 
-    // Auto-fill Company field directly when a product is selected/scanned
     if (entry.company) {
       setSCompany((prev) => (prev.trim() ? prev : entry.company));
     }
@@ -245,7 +542,6 @@ export const PurchasesView: React.FC<Props> = ({
       return;
     }
 
-    // Unknown barcode -> detect GS1 prefix & prompt quick inline entry
     const detectedCompany = detectCompanyFromBarcodePrefix(code);
     setPendingUnknownBarcode(code);
     setShowManualEntry(false);
@@ -387,14 +683,21 @@ export const PurchasesView: React.FC<Props> = ({
         (resolvedPhone !== 'N/A' && s.phone === resolvedPhone)
     );
     const supId = existingSup ? existingSup.id : generateDocId('sup');
+
+    // ONLY add/keep supplier in Supplier Due Ledger if we actually owe them (dueAmount > 0)!
     if (existingSup) {
-      batch.update(doc(db, 'stores', store.id, 'suppliers', supId), {
-        totalAmount: existingSup.totalAmount + tot,
-        paidAmount: existingSup.paidAmount + paid,
-        dueAmount: existingSup.dueAmount + due,
-        updatedAt: ts,
-      });
-    } else {
+      const nextSupDue = Number((existingSup.dueAmount + due).toFixed(2));
+      if (nextSupDue <= 0) {
+        batch.delete(doc(db, 'stores', store.id, 'suppliers', supId));
+      } else {
+        batch.update(doc(db, 'stores', store.id, 'suppliers', supId), {
+          totalAmount: Number((existingSup.totalAmount + tot).toFixed(2)),
+          paidAmount: Number((existingSup.paidAmount + paid).toFixed(2)),
+          dueAmount: nextSupDue,
+          updatedAt: ts,
+        });
+      }
+    } else if (due > 0) {
       batch.set(doc(db, 'stores', store.id, 'suppliers', supId), {
         ownerUid: store.ownerUid,
         name: resolvedSupplierName,
@@ -499,13 +802,13 @@ export const PurchasesView: React.FC<Props> = ({
       setPendingUnknownBarcode(null);
       setShowManualEntry(false);
       onToast(
-        purchaseCart.length > 0
+        due === 0
           ? lang === 'bn'
-            ? 'ক্রয় হিসাব, স্টক ও বিক্রয় ছাড় সফলভাবে সংরক্ষিত হয়েছে!'
-            : 'Purchase, stock & POS discount updated!'
+            ? 'নগদ ক্রয় ও স্টক যোগ হয়েছে (বাকি না থাকায় সাপ্লায়ার খাতায় রাখা হয়নি)'
+            : 'Cash purchase & stock saved!'
           : lang === 'bn'
-          ? 'ক্রয় হিসাব সংরক্ষিত হয়েছে'
-          : 'Purchase recorded'
+          ? 'বাকি ক্রয়, স্টক ও সাপ্লায়ার খাতা আপডেট হয়েছে!'
+          : 'Credit purchase, stock & supplier ledger updated!'
       );
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `stores/${store.id}/purchases/${purId}`);
@@ -520,30 +823,88 @@ export const PurchasesView: React.FC<Props> = ({
 
     const ts = serverTimestamp();
     const batch = writeBatch(db);
-    batch.update(doc(db, 'stores', store.id, 'suppliers', payingSupplier.id), {
-      paidAmount: payingSupplier.paidAmount + amt,
-      dueAmount: Math.max(0, payingSupplier.dueAmount - amt),
-      updatedAt: ts,
-    });
+    const nextDue = Math.max(0, Number((payingSupplier.dueAmount - amt).toFixed(2)));
+
+    if (nextDue <= 0) {
+      // Fully paid -> automatically remove supplier from due ledger!
+      batch.delete(doc(db, 'stores', store.id, 'suppliers', payingSupplier.id));
+    } else {
+      batch.update(doc(db, 'stores', store.id, 'suppliers', payingSupplier.id), {
+        paidAmount: Number((payingSupplier.paidAmount + amt).toFixed(2)),
+        dueAmount: nextDue,
+        updatedAt: ts,
+      });
+    }
     try {
       await batch.commit();
       setPayingSupplier(null);
       setPayAmt('');
-      onToast(lang === 'bn' ? 'সাপ্লায়ার বাকি পরিশোধ হয়েছে' : 'Supplier due paid');
+      onToast(
+        nextDue <= 0
+          ? lang === 'bn'
+            ? 'সম্পূর্ণ টাকা পরিশোধ হয়েছে — সাপ্লায়ার তালিকা থেকে সরানো হয়েছে'
+            : 'Supplier fully paid and removed from due list'
+          : lang === 'bn'
+          ? 'সাপ্লায়ার বাকি পরিশোধ হয়েছে'
+          : 'Supplier due paid'
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `stores/${store.id}/suppliers/${payingSupplier.id}`);
     }
   };
 
+  const handleRemoveSupplier = async (sup: Supplier) => {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'stores', store.id, 'suppliers', sup.id));
+    try {
+      await batch.commit();
+      setPinRemoveSupTarget(null);
+      onToast(lang === 'bn' ? `${sup.name}-কে সাপ্লায়ার তালিকা থেকে সরানো হয়েছে` : 'Supplier removed');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `stores/${store.id}/suppliers/${sup.id}`);
+    }
+  };
+
+  const handleDeletePurchaseEntry = async (pur: Purchase) => {
+    const ts = serverTimestamp();
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'stores', store.id, 'purchases', pur.id));
+
+    const sup = suppliers.find((s) => s.id === pur.supplierId);
+    if (sup && pur.dueAmount > 0) {
+      const nextDue = Math.max(0, Number((sup.dueAmount - pur.dueAmount).toFixed(2)));
+      if (nextDue <= 0) {
+        batch.delete(doc(db, 'stores', store.id, 'suppliers', sup.id));
+      } else {
+        batch.update(doc(db, 'stores', store.id, 'suppliers', sup.id), {
+          totalAmount: Math.max(0, Number((sup.totalAmount - pur.totalAmount).toFixed(2))),
+          paidAmount: Math.max(0, Number((sup.paidAmount - pur.paidAmount).toFixed(2))),
+          dueAmount: nextDue,
+          updatedAt: ts,
+        });
+      }
+    }
+
+    try {
+      await batch.commit();
+      setPinDeletePurTarget(null);
+      onToast(lang === 'bn' ? 'ক্রয় এন্ট্রি মুছে ফেলা হয়েছে' : 'Purchase entry deleted');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `stores/${store.id}/purchases/${pur.id}`);
+    }
+  };
+
   return (
     <div className="space-y-5">
-      {/* Colorful Bordered Top Summary Dashboard for Purchases & Suppliers */}
+      {/* Top Summary Dashboard */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="bg-gradient-to-br from-blue-600 to-indigo-700 text-white border-2 border-blue-400 rounded-2xl p-4 shadow-sm">
-          <div className="text-xs font-bold text-blue-100">{lang === 'bn' ? 'মোট ক্রয়' : 'Total Purchased'}</div>
-          <div className="mt-1.5 text-2xl font-extrabold tabular-nums">{formatMoney(totalPurchased)}</div>
-          <div className="mt-1 text-[11px] font-semibold text-blue-100">
-            {purchases.length} {lang === 'bn' ? 'টি ক্রয় এন্ট্রি' : 'purchase entries'}
+          <div className="text-xs font-bold text-blue-100">
+            {lang === 'bn' ? 'মাসিক ক্রয় (অটো যোগ)' : 'Monthly Purchase (Auto)'}
+          </div>
+          <div className="mt-1.5 text-2xl font-extrabold tabular-nums">{formatMoney(currentMonthTotal)}</div>
+          <div className="mt-1 text-[11px] font-semibold text-blue-100 tabular-nums">
+            {lang === 'bn' ? `আজ: ${formatMoney(todayTotalAmount)} · মোট: ${formatMoney(totalPurchased)}` : `Today: ${formatMoney(todayTotalAmount)}`}
           </div>
         </div>
 
@@ -551,14 +912,16 @@ export const PurchasesView: React.FC<Props> = ({
           <div className="text-xs font-bold text-red-100">{lang === 'bn' ? 'সাপ্লায়ার বাকি (দেনা)' : 'Supplier Due'}</div>
           <div className="mt-1.5 text-2xl font-extrabold tabular-nums">{formatMoney(totalSupplierDue)}</div>
           <div className="mt-1 text-[11px] font-semibold text-red-100">
-            {lang === 'bn' ? 'মোট পরিশোধযোগ্য দেনা' : 'Total payable due'}
+            {lang === 'bn' ? 'শুধুমাত্র বাকি থাকা সাপ্লায়ারদের মোট দেনা' : 'Only suppliers with payable due'}
           </div>
         </div>
 
         <div className="bg-gradient-to-br from-emerald-600 to-teal-700 text-white border-2 border-emerald-400 rounded-2xl p-4 flex items-center justify-between gap-3 shadow-sm">
           <div>
-            <div className="text-xs font-bold text-emerald-100">{lang === 'bn' ? 'সাপ্লায়ার সংখ্যা' : 'Suppliers'}</div>
-            <div className="mt-1 text-2xl font-extrabold tabular-nums">{suppliers.length}</div>
+            <div className="text-xs font-bold text-emerald-100">
+              {lang === 'bn' ? 'বাকি পাওনাদার সাপ্লায়ার' : 'Due Suppliers'}
+            </div>
+            <div className="mt-1 text-2xl font-extrabold tabular-nums">{dueSuppliers.length}</div>
           </div>
           <button
             type="button"
@@ -572,77 +935,516 @@ export const PurchasesView: React.FC<Props> = ({
       </div>
 
       {/* Sub-Tabs */}
-      <div className="inline-flex items-center p-1 rounded-xl bg-slate-200/80 border border-slate-300">
-        <button
-          onClick={() => setSubTab('suppliers')}
-          className={`px-4 py-2 rounded-lg text-xs font-bold transition-colors ${
-            subTab === 'suppliers' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-700 hover:text-slate-900'
-          }`}
-        >
-          {lang === 'bn' ? 'সাপ্লায়ার খাতা' : 'Supplier Ledger'}
-        </button>
-        <button
-          onClick={() => setSubTab('history')}
-          className={`px-4 py-2 rounded-lg text-xs font-bold transition-colors ${
-            subTab === 'history' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-700 hover:text-slate-900'
-          }`}
-        >
-          {lang === 'bn' ? 'ক্রয়ের ইতিহাস' : 'Purchase History'}
-        </button>
+      <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-slate-200/80 border border-slate-300 w-fit">
+        {(
+          [
+            { id: 'suppliers', bn: `সাপ্লায়ার বাকি (${dueSuppliers.length})`, en: `Due Suppliers (${dueSuppliers.length})` },
+            { id: 'daily_monthly', bn: 'দৈনিক ও মাসিক (অটো)', en: 'Daily & Monthly (Auto)' },
+            { id: 'auto_summary', bn: 'অটো সামারি (আইটেম ও সাপ্লায়ার)', en: 'Auto Summary' },
+            { id: 'history', bn: `ক্রয়ের ইতিহাস (${purchases.length})`, en: `History (${purchases.length})` },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setSubTab(tab.id)}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
+              subTab === tab.id ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-700 hover:text-slate-900'
+            }`}
+          >
+            {lang === 'bn' ? tab.bn : tab.en}
+          </button>
+        ))}
       </div>
 
-      {/* List */}
-      <div className="bg-white border-2 border-slate-200 rounded-2xl overflow-hidden divide-y divide-slate-100">
-        {subTab === 'suppliers'
-          ? suppliers.map((s) => (
+      {/* TAB 1: Due Suppliers Only */}
+      {subTab === 'suppliers' && (
+        <div className="bg-white border-2 border-slate-200 rounded-2xl overflow-hidden divide-y divide-slate-100">
+          <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 flex-wrap">
+            <div className="text-xs font-bold text-slate-700">
+              {lang === 'bn'
+                ? 'শুধুমাত্র যাদের কাছে দোকানের বাকি (দেনা) আছে তাদের তালিকা — টাকা শোধ করলে অটো সরে যাবে'
+                : 'Showing only suppliers with payable due — paid-off suppliers are automatically removed'}
+            </div>
+          </div>
+
+          {dueSuppliers.length === 0 ? (
+            <div className="p-8 text-center text-sm text-slate-500">
+              {lang === 'bn'
+                ? 'কোনো সাপ্লায়ারের কাছে বাকি নেই। সকল দেনা পরিশোধিত!'
+                : 'No supplier dues remaining!'}
+            </div>
+          ) : (
+            dueSuppliers.map((s) => (
               <div key={s.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50">
-                <div>
-                  <div className="text-sm font-bold text-slate-900">
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-bold text-slate-900 break-words">
                     {s.name} <span className="font-semibold text-indigo-700">· {s.company}</span>
                   </div>
                   <div className="text-xs text-slate-500 tabular-nums mt-0.5">
                     {s.phone} · {lang === 'bn' ? 'মোট' : 'Total'}: {formatMoney(s.totalAmount)} · {lang === 'bn' ? 'জমা' : 'Paid'}: {formatMoney(s.paidAmount)}
                   </div>
                 </div>
-                <div className="flex items-center gap-3">
-                  <span className={`text-sm font-bold tabular-nums ${s.dueAmount > 0 ? 'text-red-600' : 'text-emerald-700'}`}>
-                    {formatMoney(s.dueAmount)}
+                <div className="flex items-center gap-2 flex-wrap shrink-0">
+                  <span className="text-sm font-extrabold tabular-nums text-red-600 mr-1">
+                    {lang === 'bn' ? 'দেনা:' : 'Due:'} {formatMoney(s.dueAmount)}
                   </span>
-                  {s.dueAmount > 0 && (
-                    <button
-                      onClick={() => {
-                        setPayingSupplier(s);
-                        setPayAmt(String(s.dueAmount));
-                      }}
-                      className="min-h-[36px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
-                    >
-                      {lang === 'bn' ? 'পরিশোধ' : 'Pay Due'}
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPayingSupplier(s);
+                      setPayAmt(String(s.dueAmount));
+                    }}
+                    className="min-h-[36px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                  >
+                    {lang === 'bn' ? 'পরিশোধ' : 'Pay Due'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPinRemoveSupTarget(s)}
+                    title={lang === 'bn' ? 'পিন দিয়ে সাপ্লায়ার সরান' : 'Remove supplier (PIN)'}
+                    className="min-h-[36px] px-2.5 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold flex items-center gap-1"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{lang === 'bn' ? 'সরান' : 'Remove'}</span>
+                  </button>
                 </div>
               </div>
             ))
-          : [...purchases]
-              .sort((a, b) => b.date.localeCompare(a.date))
-              .map((p) => (
-                <div key={p.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-slate-50">
-                  <div>
-                    <div className="text-sm font-bold text-slate-900">
-                      {p.supplierName} <span className="font-semibold text-indigo-700">· {p.company}</span>
-                    </div>
-                    <div className="text-xs text-slate-600 mt-0.5">{p.items}</div>
-                    <div className="text-[11px] text-slate-400 tabular-nums">{p.date} · {p.phone}</div>
-                  </div>
-                  <div className="text-right">
-                    <div className="text-sm font-bold tabular-nums">{formatMoney(p.totalAmount)}</div>
-                    <div className={`text-xs tabular-nums ${p.dueAmount > 0 ? 'text-red-600 font-semibold' : 'text-emerald-700'}`}>
-                      {lang === 'bn' ? 'জমা' : 'Paid'}: {formatMoney(p.paidAmount)}
-                      {p.dueAmount > 0 ? ` · ${lang === 'bn' ? 'বাকি' : 'Due'}: ${formatMoney(p.dueAmount)}` : ''}
-                    </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 2: Auto Daily Close + Auto Monthly Accumulation */}
+      {subTab === 'daily_monthly' && (
+        <div className="space-y-4">
+          {/* Today's Open Daily Purchase Box */}
+          <div className="bg-white border-2 border-emerald-200 rounded-2xl overflow-hidden shadow-xs">
+            <div className="px-4 py-3 bg-emerald-50 border-b border-emerald-200 flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-emerald-700" />
+                <span className="text-xs sm:text-sm font-extrabold text-emerald-950">
+                  {lang === 'bn' ? `আজকের দৈনিক ক্রয় হিসাব (${formatShortDateLabel(today)})` : `Today's Daily Purchases (${today})`}
+                </span>
+              </div>
+              <span className="px-2.5 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold">
+                {lang === 'bn' ? 'আজ চালু · দিন শেষে অটো ক্লোজ' : 'Open Today · Auto-Closes Daily'}
+              </span>
+            </div>
+
+            <div className="p-4 space-y-3">
+              <div className="grid grid-cols-3 gap-2 text-xs">
+                <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-[11px] text-slate-500">{lang === 'bn' ? 'আজকের মোট ক্রয়' : 'Today Total'}</div>
+                  <div className="font-extrabold text-slate-900 text-sm tabular-nums mt-0.5">
+                    {formatMoney(todayTotalAmount)}
                   </div>
                 </div>
-              ))}
-      </div>
+                <div className="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                  <div className="text-[11px] text-emerald-800">{lang === 'bn' ? 'আজ পরিশোধ' : 'Today Paid'}</div>
+                  <div className="font-extrabold text-emerald-700 text-sm tabular-nums mt-0.5">
+                    {formatMoney(todayPurchases.reduce((s, p) => s + p.paidAmount, 0))}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-xl bg-red-50/70 border border-red-200">
+                  <div className="text-[11px] text-red-800">{lang === 'bn' ? 'আজকের বাকি' : 'Today Due'}</div>
+                  <div className="font-extrabold text-red-700 text-sm tabular-nums mt-0.5">
+                    {formatMoney(todayPurchases.reduce((s, p) => s + p.dueAmount, 0))}
+                  </div>
+                </div>
+              </div>
+
+              {todayPurchases.length === 0 ? (
+                <div className="text-xs text-slate-500 py-2">
+                  {lang === 'bn' ? 'আজ এখনো কোনো ক্রয় এন্ট্রি করা হয়নি।' : 'No purchases recorded today yet.'}
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+                  {todayPurchases.map((p) => (
+                    <div key={p.id} className="p-3 flex items-center justify-between gap-2 text-xs bg-white">
+                      <div className="min-w-0">
+                        <div className="font-bold text-slate-900">
+                          {p.supplierName} <span className="text-indigo-700">· {p.company}</span>
+                        </div>
+                        <div className="text-slate-600 truncate mt-0.5">{p.items}</div>
+                      </div>
+                      <div className="text-right shrink-0 tabular-nums">
+                        <div className="font-extrabold text-slate-900">{formatMoney(p.totalAmount)}</div>
+                        <div className={`text-[10px] font-bold ${p.dueAmount > 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                          {p.dueAmount > 0 ? `${lang === 'bn' ? 'বাকি' : 'Due'}: ${formatMoney(p.dueAmount)}` : lang === 'bn' ? 'নগদ শোধ' : 'Paid'}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Monthly Auto-Accumulated Card + Auto-Closed Daily Archive */}
+          <div className="bg-white border-2 border-indigo-200 rounded-2xl overflow-hidden shadow-xs">
+            <div className="px-4 py-3 bg-indigo-50 border-b border-indigo-200 flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <h3 className="text-xs sm:text-sm font-extrabold text-indigo-950">
+                  {lang === 'bn' ? 'মাসিক ক্রয় হিসাব (দৈনিক অটো ক্লোজ হয়ে যোগ)' : 'Monthly Purchase Ledger (Auto-Accumulated)'}
+                </h3>
+                <p className="text-[11px] text-indigo-800">
+                  {lang === 'bn'
+                    ? 'প্রতিদিনের হিসাব রাত ১২টার পর অটো ক্লোজ হয়ে এই মাসের মোট হিসাবে যুক্ত হয়'
+                    : 'Every daily account auto-closes at day end and rolls into the monthly total'}
+                </p>
+              </div>
+              <input
+                type="month"
+                value={selectedMonth}
+                onChange={(e) => setSelectedMonth(e.target.value || currentMonth)}
+                className="min-h-[36px] px-2.5 rounded-xl border border-indigo-300 bg-white text-xs font-bold text-slate-800 tabular-nums"
+              />
+            </div>
+
+            <div className="p-4 space-y-4">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                <div className="p-3 rounded-xl bg-indigo-600 text-white">
+                  <div className="text-[11px] text-indigo-100">{lang === 'bn' ? 'মাসের মোট ক্রয়' : 'Monthly Total'}</div>
+                  <div className="text-base font-extrabold tabular-nums mt-0.5">{formatMoney(monthStats.total)}</div>
+                </div>
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200">
+                  <div className="text-[11px] text-emerald-800">{lang === 'bn' ? 'মাসের পরিশোধ' : 'Monthly Paid'}</div>
+                  <div className="text-base font-extrabold text-emerald-700 tabular-nums mt-0.5">{formatMoney(monthStats.paid)}</div>
+                </div>
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200">
+                  <div className="text-[11px] text-red-800">{lang === 'bn' ? 'মাসের বাকি' : 'Monthly Due'}</div>
+                  <div className="text-base font-extrabold text-red-700 tabular-nums mt-0.5">{formatMoney(monthStats.due)}</div>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-100 border border-slate-200">
+                  <div className="text-[11px] text-slate-600">{lang === 'bn' ? 'অটো-ক্লোজড দিন' : 'Auto-Closed Days'}</div>
+                  <div className="text-base font-extrabold text-slate-900 tabular-nums mt-0.5">
+                    {monthStats.autoClosedDaysCount} {lang === 'bn' ? 'দিন' : 'days'}
+                  </div>
+                </div>
+              </div>
+
+              {monthStats.dailyGroups.length === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-500">
+                  {lang === 'bn' ? 'এই মাসে কোনো ক্রয় হিসাব পাওয়া যায়নি।' : 'No purchases found for this month.'}
+                </div>
+              ) : (
+                <div className="border border-slate-200 rounded-xl divide-y divide-slate-200 overflow-hidden">
+                  {monthStats.dailyGroups.map((day) => {
+                    const isOpen = expandedDayDate === day.date;
+                    return (
+                      <div key={day.date} className="bg-white">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedDayDate(isOpen ? null : day.date)}
+                          className="w-full p-3.5 text-left flex items-center justify-between gap-2 hover:bg-slate-50 transition-colors"
+                        >
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-mono text-xs font-extrabold text-slate-900">
+                              {formatShortDateLabel(day.date)}
+                            </span>
+                            {day.isAutoClosed ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-200 text-slate-800 text-[10px] font-bold">
+                                <Lock className="w-2.5 h-2.5" />
+                                <span>{lang === 'bn' ? 'অটো ক্লোজড' : 'Auto-Closed'}</span>
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                {lang === 'bn' ? 'আজ চালু' : 'Open Today'}
+                              </span>
+                            )}
+                            <span className="text-[11px] text-slate-500 tabular-nums">
+                              ({day.entries.length} {lang === 'bn' ? 'টি ক্রয়' : 'entries'})
+                            </span>
+                          </div>
+                          <div className="text-right shrink-0 tabular-nums">
+                            <div className="text-xs font-extrabold text-slate-900">{formatMoney(day.total)}</div>
+                            <div className="text-[10px] text-slate-500">
+                              {lang === 'bn' ? 'বাকি:' : 'Due:'} {formatMoney(day.due)}
+                            </div>
+                          </div>
+                        </button>
+
+                        {isOpen && (
+                          <div className="border-t border-slate-100 bg-slate-50/70 divide-y divide-slate-100 px-3.5 py-1.5">
+                            {day.entries.map((p) => (
+                              <div key={p.id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                                <div className="min-w-0">
+                                  <div className="font-bold text-slate-900">
+                                    {p.supplierName} <span className="text-indigo-700">· {p.company}</span>
+                                  </div>
+                                  <div className="text-[11px] text-slate-600 break-words">{p.items}</div>
+                                </div>
+                                <div className="text-right shrink-0 tabular-nums">
+                                  <div className="font-bold text-slate-900">{formatMoney(p.totalAmount)}</div>
+                                  <div className="text-[10px] text-emerald-700">
+                                    {lang === 'bn' ? 'শোধ' : 'Paid'}: {formatMoney(p.paidAmount)}
+                                  </div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: Automatic Item-wise & Supplier-wise Summary */}
+      {subTab === 'auto_summary' && (
+        <div className="space-y-4">
+          <div className="bg-white border-2 border-slate-200 rounded-2xl p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2 flex-wrap">
+                <BarChart3 className="w-4 h-4 text-indigo-700" />
+                <span className="text-sm font-extrabold text-slate-900">
+                  {lang === 'bn' ? 'অটো ক্রয় সামারি (আইটেম ও সাপ্লায়ার ওয়াইজ)' : 'Auto Purchase Summary (Item & Supplier)'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <div className="inline-flex rounded-xl bg-slate-100 border border-slate-200 p-0.5 text-xs font-bold">
+                  {(
+                    [
+                      { id: 'today', bn: 'আজকের', en: 'Today' },
+                      { id: 'month', bn: 'মাসিক (অটো)', en: 'Monthly' },
+                      { id: 'all', bn: 'সর্বমোট', en: 'All Time' },
+                    ] as const
+                  ).map((sc) => (
+                    <button
+                      key={sc.id}
+                      type="button"
+                      onClick={() => setSummaryScope(sc.id)}
+                      className={`px-2.5 py-1 rounded-lg transition-colors ${
+                        summaryScope === sc.id ? 'bg-indigo-600 text-white' : 'text-slate-700'
+                      }`}
+                    >
+                      {lang === 'bn' ? sc.bn : sc.en}
+                    </button>
+                  ))}
+                </div>
+                {summaryScope === 'month' && (
+                  <input
+                    type="month"
+                    value={selectedMonth}
+                    onChange={(e) => setSelectedMonth(e.target.value || currentMonth)}
+                    className="min-h-[34px] px-2.5 rounded-xl border border-indigo-200 text-xs font-bold tabular-nums"
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowPrinterModal(true)}
+                  className="min-h-[34px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>{lang === 'bn' ? 'প্রিন্ট / প্রিন্টার' : 'Print'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Focus switcher */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 text-xs">
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setSummaryFocus('both')}
+                  className={`px-3 py-1 rounded-lg font-bold border ${
+                    summaryFocus === 'both' ? 'bg-slate-900 border-slate-900 text-white' : 'border-slate-200 text-slate-700'
+                  }`}
+                >
+                  {lang === 'bn' ? 'আইটেম + সাপ্লায়ার উভয়ই' : 'Both'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSummaryFocus('items')}
+                  className={`px-3 py-1 rounded-lg font-bold border flex items-center gap-1 ${
+                    summaryFocus === 'items' ? 'bg-emerald-600 border-emerald-600 text-white' : 'border-slate-200 text-slate-700'
+                  }`}
+                >
+                  <Package className="w-3.5 h-3.5" />
+                  <span>{lang === 'bn' ? `আইটেম ওয়াইজ (${autoSummaryData.itemRows.length})` : 'Item-Wise'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSummaryFocus('suppliers')}
+                  className={`px-3 py-1 rounded-lg font-bold border flex items-center gap-1 ${
+                    summaryFocus === 'suppliers' ? 'bg-indigo-600 border-indigo-600 text-white' : 'border-slate-200 text-slate-700'
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>{lang === 'bn' ? `সাপ্লায়ার ওয়াইজ (${autoSummaryData.supplierRows.length})` : 'Supplier-Wise'}</span>
+                </button>
+              </div>
+
+              <div className="font-bold text-slate-700 tabular-nums">
+                {lang === 'bn' ? 'মোট ক্রয়:' : 'Total:'} <span className="text-indigo-700">{formatMoney(autoSummaryData.totalScopeAmount)}</span> ·{' '}
+                {lang === 'bn' ? 'শোধ:' : 'Paid:'} <span className="text-emerald-700">{formatMoney(autoSummaryData.totalScopePaid)}</span> ·{' '}
+                {lang === 'bn' ? 'বাকি:' : 'Due:'} <span className="text-red-600">{formatMoney(autoSummaryData.totalScopeDue)}</span>
+              </div>
+            </div>
+          </div>
+
+          <div id="voucher-print-area" ref={summaryPrintRef} className="space-y-4">
+            {/* Item-Wise Auto Summary Table */}
+            {(summaryFocus === 'both' || summaryFocus === 'items') && (
+              <div className="bg-white border-2 border-emerald-200 rounded-2xl overflow-hidden shadow-xs">
+                <div className="px-4 py-3 bg-emerald-50 border-b border-emerald-200 flex items-center justify-between">
+                  <span className="text-xs sm:text-sm font-extrabold text-emerald-950">
+                    {lang === 'bn' ? '১. আইটেম / পণ্য ওয়াইজ অটো ক্রয় সামারি' : '1. Item-Wise Purchase Summary'}
+                  </span>
+                  <span className="text-[11px] font-bold text-emerald-800 tabular-nums">
+                    {autoSummaryData.itemRows.length} {lang === 'bn' ? 'টি আইটেম' : 'items'}
+                  </span>
+                </div>
+                {autoSummaryData.itemRows.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-slate-500">
+                    {lang === 'bn' ? 'নির্বাচিত সময়ে কোনো পণ্য ক্রয় নেই।' : 'No purchased items in this period.'}
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-100 border-b border-slate-200 text-[11px] font-bold text-slate-700">
+                          <th className="py-2.5 px-3 text-left w-12">{lang === 'bn' ? 'নং' : '#'}</th>
+                          <th className="py-2.5 px-3 text-left">{lang === 'bn' ? 'পণ্যের নাম' : 'Item Name'}</th>
+                          <th className="py-2.5 px-3 text-right whitespace-nowrap">{lang === 'bn' ? 'মোট পরিমাণ' : 'Total Qty'}</th>
+                          <th className="py-2.5 px-3 text-right whitespace-nowrap">{lang === 'bn' ? 'গড় দর' : 'Avg Rate'}</th>
+                          <th className="py-2.5 px-3 text-right whitespace-nowrap">{lang === 'bn' ? 'মোট টাকা' : 'Total'}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {autoSummaryData.itemRows.map((row, idx) => (
+                          <tr key={`${row.name}-${idx}`} className="hover:bg-slate-50">
+                            <td className="py-2.5 px-3 font-mono font-bold text-slate-500">{idx + 1}.</td>
+                            <td className="py-2.5 px-3 font-bold text-slate-900">
+                              {row.name}
+                              <span className="ml-1.5 text-[10px] font-normal text-slate-500">
+                                ({row.purchaseCount} {lang === 'bn' ? 'বার' : 'x'})
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-semibold text-slate-700 tabular-nums whitespace-nowrap">
+                              {row.qtyLabel}
+                            </td>
+                            <td className="py-2.5 px-3 text-right text-slate-600 tabular-nums whitespace-nowrap">
+                              {row.avgPrice > 0 ? formatMoney(row.avgPrice) : '—'}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-extrabold text-emerald-700 tabular-nums whitespace-nowrap">
+                              {formatMoney(row.totalAmount)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Supplier-Wise Auto Summary Table */}
+            {(summaryFocus === 'both' || summaryFocus === 'suppliers') && (
+              <div className="bg-white border-2 border-indigo-200 rounded-2xl overflow-hidden shadow-xs">
+                <div className="px-4 py-3 bg-indigo-50 border-b border-indigo-200 flex items-center justify-between">
+                  <span className="text-xs sm:text-sm font-extrabold text-indigo-950">
+                    {lang === 'bn' ? '২. সাপ্লায়ার ওয়াইজ অটো ক্রয় সামারি' : '2. Supplier-Wise Purchase Summary'}
+                  </span>
+                  <span className="text-[11px] font-bold text-indigo-800 tabular-nums">
+                    {autoSummaryData.supplierRows.length} {lang === 'bn' ? 'জন সাপ্লায়ার' : 'suppliers'}
+                  </span>
+                </div>
+                {autoSummaryData.supplierRows.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-slate-500">
+                    {lang === 'bn' ? 'নির্বাচিত সময়ে কোনো সাপ্লায়ার ক্রয় নেই।' : 'No supplier purchases in this period.'}
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {autoSummaryData.supplierRows.map((row, idx) => (
+                      <div key={row.key} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-slate-50 text-xs">
+                        <div className="min-w-0 flex-1">
+                          <div className="font-extrabold text-slate-900">
+                            {idx + 1}. {row.supplierName} <span className="font-semibold text-indigo-700">· {row.company}</span>
+                          </div>
+                          <div className="text-[11px] text-slate-600 mt-0.5 break-words">
+                            {lang === 'bn' ? 'ক্রয়কৃত পণ্য:' : 'Items:'} {row.itemsList || '—'}
+                          </div>
+                          <div className="text-[10px] text-slate-500 tabular-nums mt-0.5">
+                            {row.purchaseCount} {lang === 'bn' ? 'টি চালান' : 'invoices'} · {row.phone}
+                          </div>
+                        </div>
+                        <div className="text-left sm:text-right shrink-0 tabular-nums space-y-0.5">
+                          <div className="font-extrabold text-slate-900">
+                            {lang === 'bn' ? 'মোট ক্রয়:' : 'Total:'} {formatMoney(row.totalAmount)}
+                          </div>
+                          <div className="text-[11px] font-semibold text-emerald-700">
+                            {lang === 'bn' ? 'শোধ:' : 'Paid:'} {formatMoney(row.paidAmount)}
+                            {row.liveDue > 0 ? (
+                              <span className="text-red-600 ml-2">
+                                · {lang === 'bn' ? 'বর্তমান দেনা:' : 'Live Due:'} {formatMoney(row.liveDue)}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400 ml-2">· {lang === 'bn' ? 'বাকি নেই' : 'Cleared'}</span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: Purchase History */}
+      {subTab === 'history' && (
+        <div className="bg-white border-2 border-slate-200 rounded-2xl overflow-hidden divide-y divide-slate-100">
+          {purchases.length === 0 ? (
+            <div className="p-8 text-center text-sm text-slate-500">
+              {lang === 'bn' ? 'কোনো ক্রয়ের ইতিহাস নেই' : 'No purchase history'}
+            </div>
+          ) : (
+            [...purchases]
+              .sort((a, b) => b.date.localeCompare(a.date) || getTxTimestamp(b) - getTxTimestamp(a))
+              .map((p) => {
+                const pTime = formatTimeLabel(getTxTimestamp(p), lang);
+                return (
+                  <div key={p.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-slate-50">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-bold text-slate-900">
+                        {p.supplierName} <span className="font-semibold text-indigo-700">· {p.company}</span>
+                      </div>
+                      <div className="text-xs text-slate-600 mt-0.5 break-words">{p.items}</div>
+                      <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                        {formatShortDateLabel(p.date)}{pTime ? ` · ${pTime}` : ''} · {p.phone}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3 shrink-0">
+                      <div className="text-right">
+                        <div className="text-sm font-bold tabular-nums">{formatMoney(p.totalAmount)}</div>
+                        <div className={`text-xs tabular-nums ${p.dueAmount > 0 ? 'text-red-600 font-semibold' : 'text-emerald-700'}`}>
+                          {lang === 'bn' ? 'জমা' : 'Paid'}: {formatMoney(p.paidAmount)}
+                          {p.dueAmount > 0 ? ` · ${lang === 'bn' ? 'বাকি' : 'Due'}: ${formatMoney(p.dueAmount)}` : ''}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setPinDeletePurTarget(p)}
+                        className="p-2 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
+                        title={lang === 'bn' ? 'পিন দিয়ে এন্ট্রি মুছুন' : 'Delete purchase (PIN)'}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+          )}
+        </div>
+      )}
 
       {/* Record New Purchase Modal with Smart Barcode & Product Picker */}
       {showModal && (
@@ -725,7 +1527,6 @@ export const PurchasesView: React.FC<Props> = ({
                   </button>
                 </div>
 
-                {/* Searchable Product List Dropdown with Images & Company Names */}
                 {showProductDropdown && (
                   <div className="bg-white border border-indigo-200 rounded-xl overflow-hidden shadow-md">
                     <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-[11px] font-bold text-slate-600">
@@ -793,7 +1594,6 @@ export const PurchasesView: React.FC<Props> = ({
                   </div>
                 )}
 
-                {/* Quick Entry for Unknown Scanned Barcode OR Manual Product */}
                 {(pendingUnknownBarcode || showManualEntry) && (
                   <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 space-y-2">
                     <div className="flex items-center justify-between text-xs font-bold text-amber-950">
@@ -915,7 +1715,6 @@ export const PurchasesView: React.FC<Props> = ({
                   </div>
                 )}
 
-                {/* Added Scanned/Selected Purchase Items List with Category, Unit, Buy/Sell Price & Default Discount */}
                 {purchaseCart.length > 0 && (
                   <div className="bg-white border border-indigo-200 rounded-xl divide-y divide-slate-100">
                     {purchaseCart.map((item, idx) => (
@@ -1122,17 +1921,17 @@ export const PurchasesView: React.FC<Props> = ({
                   </div>
                 </div>
 
-                {purchaseSource === 'supplier' && suppliers.length > 0 && (
+                {purchaseSource === 'supplier' && dueSuppliers.length > 0 && (
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      {lang === 'bn' ? 'পূর্বের ডিলার/সাপ্লায়ার থেকে বাছাই (বা নিচে নতুন লিখুন)' : 'Quick Pick Existing Supplier'}
+                      {lang === 'bn' ? 'পূর্বের বাকি থাকা সাপ্লায়ার বাছাই (বা নিচে নতুন লিখুন)' : 'Pick Existing Due Supplier'}
                     </label>
                     <select
                       value={selectedExistingSupId}
                       onChange={(e) => {
                         const id = e.target.value;
                         setSelectedExistingSupId(id);
-                        const sup = suppliers.find((s) => s.id === id);
+                        const sup = dueSuppliers.find((s) => s.id === id);
                         if (sup) {
                           setSName(sup.name);
                           setSCompany(sup.company);
@@ -1142,9 +1941,9 @@ export const PurchasesView: React.FC<Props> = ({
                       className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white text-xs font-medium"
                     >
                       <option value="">{lang === 'bn' ? '-- নতুন ডিলার / সাপ্লায়ার --' : '-- New Supplier --'}</option>
-                      {suppliers.map((s) => (
+                      {dueSuppliers.map((s) => (
                         <option key={s.id} value={s.id}>
-                          {s.name} ({s.company}) · {s.phone}
+                          {s.name} ({s.company}) · {lang === 'bn' ? 'দেনা:' : 'Due:'} {formatMoney(s.dueAmount)}
                         </option>
                       ))}
                     </select>
@@ -1241,7 +2040,7 @@ export const PurchasesView: React.FC<Props> = ({
                     inputMode="decimal"
                     value={sPaid}
                     onChange={(e) => setSPaid(sanitizeFlexDecimalInput(e.target.value))}
-                    placeholder={lang === 'bn' ? 'জমা লিখুন (বাংলা/EN)' : 'Paid'}
+                    placeholder={lang === 'bn' ? 'বাকি থাকলে কম লিখুন' : 'Paid'}
                     className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm font-bold tabular-nums"
                   />
                 </div>
@@ -1295,7 +2094,9 @@ export const PurchasesView: React.FC<Props> = ({
                 placeholder={lang === 'bn' ? 'টাকা লিখুন (বাংলা/EN)' : 'Amount'}
                 className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm font-bold tabular-nums"
               />
-              <button type="submit" className="w-full min-h-[42px] rounded-xl bg-emerald-600 text-white text-xs font-bold">{lang === 'bn' ? 'পরিশোধ করুন' : 'Confirm Payment'}</button>
+              <button type="submit" className="w-full min-h-[42px] rounded-xl bg-emerald-600 text-white text-xs font-bold">
+                {lang === 'bn' ? 'পরিশোধ করুন (শোধ হলে খাতা থেকে সরবে)' : 'Confirm Payment'}
+              </button>
             </form>
           </div>
         </div>
@@ -1311,6 +2112,53 @@ export const PurchasesView: React.FC<Props> = ({
           <option key={c.id} value={lang === 'bn' ? c.bn : c.en} />
         ))}
       </datalist>
+
+      <PrinterSelectModal
+        open={showPrinterModal}
+        onClose={() => setShowPrinterModal(false)}
+        getSourceElement={() => summaryPrintRef.current}
+        title={lang === 'bn' ? 'ক্রয় অটো সামারি রিপোর্ট' : 'Purchase Auto Summary Report'}
+        defaultPaperSize="a4"
+        lang={lang}
+        onToast={(msg, type) => onToast(msg, type)}
+      />
+
+      <PinConfirmModal
+        open={Boolean(pinRemoveSupTarget || pinDeletePurTarget)}
+        expectedPin={store.ownerPin || ''}
+        lang={lang}
+        title={
+          pinRemoveSupTarget
+            ? lang === 'bn'
+              ? 'সাপ্লায়ার ডিলিট যাচাই'
+              : 'Remove Supplier (PIN)'
+            : lang === 'bn'
+            ? 'ক্রয় এন্ট্রি ডিলিট যাচাই'
+            : 'Delete Purchase (PIN)'
+        }
+        description={
+          pinRemoveSupTarget
+            ? lang === 'bn'
+              ? `"${pinRemoveSupTarget.name}" সাপ্লায়ারকে তালিকা থেকে সরাতে মালিকের পুঁজি ও লাভের গোপন পিন দিন।`
+              : `Enter Owner PIN to remove supplier "${pinRemoveSupTarget.name}".`
+            : pinDeletePurTarget
+            ? lang === 'bn'
+              ? `"${pinDeletePurTarget.supplierName}" (${formatMoney(pinDeletePurTarget.totalAmount)}) ক্রয় এন্ট্রি মুছতে মালিকের পুঁজি ও লাভের গোপন পিন দিন।`
+              : `Enter Owner PIN to delete purchase entry.`
+            : undefined
+        }
+        onConfirm={async () => {
+          if (pinRemoveSupTarget) {
+            await handleRemoveSupplier(pinRemoveSupTarget);
+          } else if (pinDeletePurTarget) {
+            await handleDeletePurchaseEntry(pinDeletePurTarget);
+          }
+        }}
+        onCancel={() => {
+          setPinRemoveSupTarget(null);
+          setPinDeletePurTarget(null);
+        }}
+      />
     </div>
   );
 };

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { Suspense, lazy, useRef, useState } from 'react';
 import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import { DownloadCloud, Edit2, ImagePlus, Plus, ScanBarcode, Search, Tag, Trash2 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
@@ -12,9 +12,12 @@ import {
   saveProductMetaOverride,
 } from '../utils/productMeta';
 import { ProductThumb } from './ProductThumb';
-import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { PinConfirmModal } from './PinConfirmModal';
 import { parseFlexNumber, sanitizeFlexDecimalInput } from '../utils/numberInput';
+
+const BarcodeScannerModal = lazy(() =>
+  import('./BarcodeScannerModal').then((m) => ({ default: m.BarcodeScannerModal }))
+);
 
 interface Props {
   store: StoreConfig;
@@ -691,11 +694,13 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
       )}
 
       {showScanner && (
-        <BarcodeScannerModal
-          lang={lang}
-          onDetected={handleBarcodeDetectedInModal}
-          onClose={() => setShowScanner(false)}
-        />
+        <Suspense fallback={null}>
+          <BarcodeScannerModal
+            lang={lang}
+            onDetected={handleBarcodeDetectedInModal}
+            onClose={() => setShowScanner(false)}
+          />
+        </Suspense>
       )}
 
       <PinConfirmModal

@@ -109,7 +109,7 @@ export const CustomerPortalView: React.FC<Props> = ({ shopId, lang, onSetLang, o
             <span>{lang === 'bn' ? 'ফিরে যান' : 'Back'}</span>
           </button>
           <img
-            src="/assets/aistudio/image_0fb7add2.png"
+            src="/store-logo.png"
             alt="মা-বাবার দোয়া জেনারেল স্টোর"
             className="w-9 h-9 rounded-xl bg-white p-0.5 object-contain border border-slate-200 shrink-0"
           />

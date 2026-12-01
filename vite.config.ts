@@ -12,7 +12,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'prompt',
-        includeAssets: ['assets/aistudio/image_0fb7add2.png', 'icon.svg', 'apple-touch-icon.png'],
+        includeAssets: ['store-logo.png', 'icon.svg', 'apple-touch-icon.png'],
         manifest: {
           id: '/',
           name: 'মা-বাবার দোয়া জেনারেল স্টোর — TallyKhata',
@@ -46,9 +46,9 @@ export default defineConfig(() => {
         },
         workbox: {
           cleanupOutdatedCaches: true,
-          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          globIgnores: ['**/version.json'],
+          globIgnores: ['**/version.json', 'assets/aistudio/**'],
           runtimeCaching: [
             {
               urlPattern: /\/version\.json(\?.*)?$/i,
@@ -89,16 +89,16 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
-      // Sync dist/version.json with APP_VERSION from src/version.ts & copy src/assets
+      // Sync dist/version.json with APP_VERSION from src/version.ts
       {
-        name: 'copy-unbundled-src-assets',
+        name: 'sync-version-json',
         apply: 'build',
         closeBundle(error?: Error): void {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const versionTsPath = path.resolve(__dirname, 'src/version.ts');
+          const distDir = path.resolve(import.meta.dirname, 'dist');
+          const versionTsPath = path.resolve(import.meta.dirname, 'src/version.ts');
           if (fs.existsSync(distDir) && fs.existsSync(versionTsPath)) {
             const raw = fs.readFileSync(versionTsPath, 'utf-8');
             const match = raw.match(/APP_VERSION\s*=\s*(\d+)/);
@@ -108,14 +108,23 @@ export default defineConfig(() => {
               JSON.stringify({ version: appVer }, null, 2) + '\n'
             );
           }
-          const srcAssets = path.resolve(__dirname, 'src/assets');
-          const distAssets = path.resolve(distDir, 'src/assets');
-          if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
-            fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
-          }
         },
       },
     ],
+    build: {
+      rolldownOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('node_modules/firebase')) return 'firebase';
+            if (id.includes('node_modules/lucide-react')) return 'icons';
+            if (id.includes('node_modules/html5-qrcode') || id.includes('node_modules/qrcode')) {
+              return 'qr-scanner';
+            }
+            if (id.includes('node_modules/react')) return 'react-vendor';
+          },
+        },
+      },
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
