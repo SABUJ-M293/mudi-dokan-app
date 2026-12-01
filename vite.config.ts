@@ -12,14 +12,21 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'prompt',
-        includeAssets: ['store-logo.png', 'icon.svg', 'apple-touch-icon.png'],
+        includeAssets: [
+          'store-logo.png',
+          'icon.svg',
+          'apple-touch-icon.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'pwa-maskable-512x512.png',
+        ],
         manifest: {
           id: '/',
           name: 'মা-বাবার দোয়া জেনারেল স্টোর — TallyKhata',
           short_name: 'মা-বাবার দোয়া',
           description: 'মা-বাবার দোয়া জেনারেল স্টোর — ১নং তোফায়েল মার্কেট, কাশিমপুর, গাজীপুর সিটি।',
-          theme_color: '#059669',
-          background_color: '#f8fafc',
+          theme_color: '#184453',
+          background_color: '#ffffff',
           display: 'standalone',
           start_url: '/',
           scope: '/',
@@ -127,7 +134,7 @@ export default defineConfig(() => {
     },
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
       },
     },
     server: {

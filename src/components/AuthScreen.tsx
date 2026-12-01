@@ -14,6 +14,7 @@ import { Language, UserRole } from '../types';
 import { AppFooter } from './AppFooter';
 import { STORE_BRAND } from '../constants/storeBranding';
 import { bnToEnDigits } from '../utils/numberInput';
+import { PWAInstallButton } from './PWAInstallBanner';
 
 export type AuthMode = 'login' | 'register' | 'approve_admin';
 
@@ -115,73 +116,76 @@ export const AuthScreen: React.FC<Props> = ({
 
   return (
     <div className="min-h-screen w-full flex flex-col bg-white text-slate-900">
-      {/* Full-Width Top Header (Light Gray + Green Mixed Shaded Bar) */}
-      <header className="w-full px-5 sm:px-8 lg:px-12 py-3.5 flex items-center justify-between border-b border-emerald-300/70 bg-gradient-to-r from-slate-200/90 via-emerald-100/85 to-slate-200/90 shadow-md shadow-slate-900/10 backdrop-blur-sm sticky top-0 z-20">
-        <div className="flex items-center gap-2.5">
+      {/* Full-Width Top Header (MB DGS Crest Theme: Deep Petrol-Teal & Crisp White) */}
+      <header className="w-full px-5 sm:px-8 lg:px-12 py-3.5 flex items-center justify-between gap-2 border-b border-[#184453]/30 bg-gradient-to-r from-[#14323A] via-[#184453] to-[#1e5365] text-white shadow-md sticky top-0 z-20">
+        <div className="flex items-center gap-2.5 min-w-0">
           <img
             src={STORE_BRAND.logoUrl}
             alt={STORE_BRAND.nameBn}
-            className="w-10 h-10 rounded-xl bg-white p-0.5 object-contain border border-emerald-300 shadow-xs shrink-0"
+            className="w-10 h-10 rounded-xl bg-white p-0.5 object-contain border border-white/60 shadow-xs shrink-0"
           />
           <div className="min-w-0">
-            <span className="block text-base sm:text-lg font-extrabold text-slate-900 tracking-tight truncate">
+            <span className="block text-base sm:text-lg font-extrabold text-white tracking-tight truncate">
               {lang === 'bn' ? STORE_BRAND.nameBn : STORE_BRAND.nameEn}
             </span>
-            <span className="block text-[11px] font-semibold text-emerald-800 truncate">
+            <span className="block text-[11px] font-semibold text-teal-100 truncate">
               {lang === 'bn' ? STORE_BRAND.proprietorBn : STORE_BRAND.proprietorEn}
             </span>
           </div>
         </div>
 
-        <div className="inline-flex items-center p-0.5 rounded-lg bg-white/80 border border-emerald-200/80 shadow-xs">
-          <button
-            type="button"
-            onClick={() => onSetLang('bn')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
-              lang === 'bn' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-700 hover:text-slate-900'
-            }`}
-          >
-            বাংলা
-          </button>
-          <button
-            type="button"
-            onClick={() => onSetLang('en')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
-              lang === 'en' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-700 hover:text-slate-900'
-            }`}
-          >
-            EN
-          </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <PWAInstallButton lang={lang} compact />
+          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-900/35 border border-white/25 shadow-xs">
+            <button
+              type="button"
+              onClick={() => onSetLang('bn')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+                lang === 'bn' ? 'bg-white text-[#184453] shadow-xs' : 'text-white/85 hover:text-white'
+              }`}
+            >
+              বাংলা
+            </button>
+            <button
+              type="button"
+              onClick={() => onSetLang('en')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+                lang === 'en' ? 'bg-white text-[#184453] shadow-xs' : 'text-white/85 hover:text-white'
+              }`}
+            >
+              EN
+            </button>
+          </div>
         </div>
       </header>
 
       {/* Full-Screen Split Workspace */}
       <main className="flex-1 w-full grid grid-cols-1 lg:grid-cols-12">
-        {/* Left Showcase Panel (Flush Left, Bright Eye-Catching Gradient) */}
-        <section className="lg:col-span-7 bg-gradient-to-br from-emerald-200/90 via-teal-100 to-amber-100 px-6 sm:px-10 lg:px-14 xl:px-20 py-10 lg:py-16 flex flex-col justify-center border-b lg:border-b-0 lg:border-r border-emerald-200">
+        {/* Left Showcase Panel (MB DGS Crest Theme Palette) */}
+        <section className="lg:col-span-7 bg-gradient-to-br from-[#f0f6f8] via-white to-[#e6f0f3] px-6 sm:px-10 lg:px-14 xl:px-20 py-10 lg:py-16 flex flex-col justify-center border-b lg:border-b-0 lg:border-r border-[#184453]/15">
           <div className="max-w-2xl space-y-6">
             <div className="space-y-4">
-              <div className="flex items-center gap-3.5">
+              <div className="flex items-center gap-4">
                 <img
                   src={STORE_BRAND.logoUrl}
                   alt={STORE_BRAND.nameBn}
-                  className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-white p-1 object-contain border border-emerald-300 shadow-sm shrink-0"
+                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-white p-1 object-contain border-2 border-[#184453]/25 shadow-sm shrink-0"
                 />
                 <div className="space-y-1 min-w-0">
-                  <p className="font-stylish-display text-2xl sm:text-3xl xl:text-[32px] font-extrabold text-purple-800 leading-snug tracking-tight drop-shadow-[0_1px_1px_rgba(126,34,206,0.16)]">
+                  <p className="font-stylish-display text-2xl sm:text-3xl xl:text-[32px] font-extrabold text-[#184453] leading-snug tracking-tight">
                     {lang === 'bn'
                       ? `${STORE_BRAND.nameBn}-এ আপনাকে স্বাগতম`
                       : `Welcome to ${STORE_BRAND.nameEn}`}
                   </p>
                   <div className="text-xs sm:text-sm font-bold text-slate-800">
                     {lang === 'bn' ? STORE_BRAND.proprietorBn : STORE_BRAND.proprietorEn} ·{' '}
-                    <span className="text-emerald-900 tabular-nums">
+                    <span className="text-[#184453] tabular-nums">
                       {lang === 'bn' ? STORE_BRAND.phonesDisplayBn : STORE_BRAND.phonesDisplayEn}
                     </span>
                   </div>
                 </div>
               </div>
-              <div className="w-24 h-1 rounded-full bg-gradient-to-r from-purple-700 via-purple-500 to-fuchsia-500" />
+              <div className="w-24 h-1 rounded-full bg-gradient-to-r from-[#14323A] via-[#184453] to-emerald-600" />
               <h1 className="text-2xl sm:text-3xl xl:text-[36px] font-bold text-slate-900 leading-[1.22] text-balance">
                 {lang === 'bn'
                   ? 'আপনার মুদি, মনোহারী ও স্টেশনারী দোকানের বাকি, স্টক, ক্যাশ বক্স ও লাভ-ক্ষতি এক জায়গায়'

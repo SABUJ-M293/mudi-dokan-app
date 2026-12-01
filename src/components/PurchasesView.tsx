@@ -1,9 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import {
   BarChart3,
   Calendar,
+  Camera,
   CheckCircle2,
+  ImagePlus,
   Lock,
   Package,
   Plus,
@@ -21,15 +23,21 @@ import { BD_GROCERY_CATALOG, CATEGORY_IMAGES } from '../data/bdGroceryCatalog';
 import {
   detectCompanyFromBarcodePrefix,
   findMatchByBarcode,
+  isReadableProductLabel,
+  normalizeScannedBarcodeText,
   resolveProductDisplay,
   saveProductMetaOverride,
 } from '../utils/productMeta';
+import { compressProductImageFile } from '../utils/imageCompress';
 import { ProductThumb } from './ProductThumb';
-import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { PrinterSelectModal } from './PrinterSelectModal';
 import { PinConfirmModal } from './PinConfirmModal';
 import { bnToEnDigits, parseFlexNumber, sanitizeFlexDecimalInput } from '../utils/numberInput';
 import { formatShortDateLabel, formatTimeLabel, getTxTimestamp } from '../utils/customerArchive';
+
+const BarcodeScannerModal = lazy(() =>
+  import('./BarcodeScannerModal').then((m) => ({ default: m.BarcodeScannerModal }))
+);
 
 interface Props {
   store: StoreConfig;
@@ -59,6 +67,7 @@ interface PurchaseLineItem {
   discountText: string;
   imageUrl: string;
   isCustomImage?: boolean;
+  imageRemoved?: boolean;
 }
 
 interface ParsedPurchaseItem {
@@ -179,6 +188,10 @@ export const PurchasesView: React.FC<Props> = ({
   const [unknownBuyPrice, setUnknownBuyPrice] = useState('');
   const [unknownSellPrice, setUnknownSellPrice] = useState('');
   const [unknownDiscount, setUnknownDiscount] = useState('');
+  const [unknownImageUrl, setUnknownImageUrl] = useState('');
+  const unknownPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const cartPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const [cartPhotoTargetIdx, setCartPhotoTargetIdx] = useState<number | null>(null);
 
   const cleanedZeroSupRef = useRef<Set<string>>(new Set());
 
@@ -510,8 +523,38 @@ export const PurchasesView: React.FC<Props> = ({
     setShowProductDropdown(false);
   };
 
+  const handleUnknownPhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const compressed = await compressProductImageFile(file);
+      setUnknownImageUrl(compressed);
+    } catch {
+      onToast(lang === 'bn' ? 'ছবি লোড করা যায়নি' : 'Failed to load photo', 'warning');
+    }
+  };
+
+  const handleCartItemPhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    const targetIdx = cartPhotoTargetIdx;
+    e.target.value = '';
+    setCartPhotoTargetIdx(null);
+    if (!file || targetIdx === null) return;
+    try {
+      const compressed = await compressProductImageFile(file);
+      updateCartQtyOrPrice(targetIdx, {
+        imageUrl: compressed,
+        isCustomImage: true,
+        imageRemoved: false,
+      });
+    } catch {
+      onToast(lang === 'bn' ? 'ছবি লোড করা যায়নি' : 'Failed to load photo', 'warning');
+    }
+  };
+
   const handleBarcodeMatch = (rawCode: string) => {
-    const code = rawCode.trim();
+    const code = normalizeScannedBarcodeText(rawCode);
     if (!code) return;
     setShowScanner(false);
 
@@ -530,6 +573,7 @@ export const PurchasesView: React.FC<Props> = ({
         sellingPrice: matched.sellingPrice,
         defaultDiscount: matched.defaultDiscount || 0,
         imageUrl: matched.imageUrl,
+        isCustomImage: matched.isCustomImage,
       });
       if (matched.company && purchaseSource === 'supplier') {
         setSCompany(matched.company);
@@ -545,17 +589,18 @@ export const PurchasesView: React.FC<Props> = ({
     const detectedCompany = detectCompanyFromBarcodePrefix(code);
     setPendingUnknownBarcode(code);
     setShowManualEntry(false);
-    setUnknownName('');
+    setUnknownName(isReadableProductLabel(code) ? code : '');
     setUnknownCompany(detectedCompany);
     setUnknownBuyPrice('');
     setUnknownSellPrice('');
     setUnknownDiscount('');
+    setUnknownImageUrl('');
     if (detectedCompany && purchaseSource === 'supplier') {
       setSCompany((prev) => (prev.trim() ? prev : detectedCompany));
     }
     onToast(
       lang === 'bn'
-        ? `বারকোড (${code}) পাওয়া গেছে — একবার নাম, ক্যাটাগরি ও দাম লিখে যোগ করুন`
+        ? `বারকোড (${code}) পাওয়া গেছে — একবার নাম, ছবি, ক্যাটাগরি ও দাম দিয়ে যোগ করুন`
         : `Barcode (${code}) captured — enter details once`,
       'warning'
     );
@@ -577,6 +622,7 @@ export const PurchasesView: React.FC<Props> = ({
         ? unknownCustomCategory.trim().slice(0, 40) || 'others'
         : unknownCategory.trim().slice(0, 40) || 'others';
     const resolvedUnit = unknownUnit.trim().slice(0, 30) || (lang === 'bn' ? 'পিস' : 'pcs');
+    const cleanImg = unknownImageUrl.trim();
 
     addItemToPurchaseCart({
       key: `new_${bc || generateDocId('pitem')}`,
@@ -588,7 +634,8 @@ export const PurchasesView: React.FC<Props> = ({
       purchasePrice: buy,
       sellingPrice: sell,
       defaultDiscount: disc,
-      imageUrl: CATEGORY_IMAGES.tea_snacks,
+      imageUrl: cleanImg,
+      isCustomImage: Boolean(cleanImg),
     });
     if (purchaseSource === 'supplier') {
       setSCompany((prev) => prev.trim() || comp);
@@ -602,6 +649,7 @@ export const PurchasesView: React.FC<Props> = ({
     setUnknownBuyPrice('');
     setUnknownSellPrice('');
     setUnknownDiscount('');
+    setUnknownImageUrl('');
   };
 
   const updateCartQtyOrPrice = (idx: number, patch: Partial<PurchaseLineItem>) => {
@@ -745,16 +793,21 @@ export const PurchasesView: React.FC<Props> = ({
           sellingPrice: item.sellingPrice > 0 ? item.sellingPrice : existingProd.sellingPrice,
           updatedAt: ts,
         });
+        const imgPatch = item.imageRemoved
+          ? ''
+          : item.isCustomImage
+          ? item.imageUrl
+          : undefined;
         saveProductMetaOverride(store.id, existingProd.id, {
           company: item.company,
           barcode: item.barcode,
-          imageUrl: item.isCustomImage ? item.imageUrl : undefined,
+          imageUrl: imgPatch,
           defaultDiscount: item.defaultDiscount,
         });
         saveProductMetaOverride(store.id, item.name.trim().toLowerCase(), {
           company: item.company,
           barcode: item.barcode,
-          imageUrl: item.isCustomImage ? item.imageUrl : undefined,
+          imageUrl: imgPatch,
           defaultDiscount: item.defaultDiscount,
         });
       } else {
@@ -772,16 +825,17 @@ export const PurchasesView: React.FC<Props> = ({
           createdAt: ts,
           updatedAt: ts,
         });
+        const newImgPatch = item.isCustomImage ? item.imageUrl : '';
         saveProductMetaOverride(store.id, newProdId, {
           company: item.company,
           barcode: item.barcode,
-          imageUrl: item.imageUrl,
+          imageUrl: newImgPatch,
           defaultDiscount: item.defaultDiscount,
         });
         saveProductMetaOverride(store.id, item.name.trim().toLowerCase(), {
           company: item.company,
           barcode: item.barcode,
-          imageUrl: item.imageUrl,
+          imageUrl: newImgPatch,
           defaultDiscount: item.defaultDiscount,
         });
       }
@@ -801,6 +855,7 @@ export const PurchasesView: React.FC<Props> = ({
       setPurchaseCart([]);
       setPendingUnknownBarcode(null);
       setShowManualEntry(false);
+      setUnknownImageUrl('');
       onToast(
         due === 0
           ? lang === 'bn'
@@ -925,7 +980,14 @@ export const PurchasesView: React.FC<Props> = ({
           </div>
           <button
             type="button"
-            onClick={() => setShowModal(true)}
+            onClick={() => {
+              setPendingUnknownBarcode(null);
+              setShowManualEntry(false);
+              setUnknownName('');
+              setUnknownCompany('');
+              setUnknownImageUrl('');
+              setShowModal(true);
+            }}
             className="min-h-[44px] px-4 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-slate-950 border-2 border-yellow-200 text-xs font-extrabold flex items-center gap-1.5 shadow-sm whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
@@ -1483,6 +1545,7 @@ export const PurchasesView: React.FC<Props> = ({
                     type="button"
                     onClick={() => {
                       setPendingUnknownBarcode(null);
+                      setUnknownImageUrl('');
                       setShowManualEntry((v) => !v);
                     }}
                     className="text-[11px] font-bold text-indigo-700 hover:underline flex items-center gap-1"
@@ -1690,6 +1753,49 @@ export const PurchasesView: React.FC<Props> = ({
                         />
                       </div>
                     </div>
+                    <div className="flex items-center gap-3 p-2.5 rounded-lg bg-white border border-amber-200">
+                      <ProductThumb
+                        imageUrl={unknownImageUrl || undefined}
+                        name={unknownName || 'Product'}
+                        category={unknownCategory}
+                        isCustomImage={Boolean(unknownImageUrl)}
+                        size="md"
+                      />
+                      <div className="flex-1 min-w-0 space-y-1">
+                        <div className="text-[11px] font-bold text-slate-700">
+                          {lang === 'bn'
+                            ? 'পণ্যের ছবি (ঐচ্ছিক — কোনো ছবি ডিফল্ট থাকবে না)'
+                            : 'Product Photo (Optional — none selected by default)'}
+                        </div>
+                        <input
+                          ref={unknownPhotoInputRef}
+                          type="file"
+                          accept="image/*"
+                          onChange={handleUnknownPhotoChange}
+                          className="hidden"
+                        />
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => unknownPhotoInputRef.current?.click()}
+                            className="min-h-[30px] px-2.5 rounded-lg bg-[#184453] hover:bg-[#14323A] text-white text-[11px] font-bold inline-flex items-center gap-1"
+                          >
+                            <Camera className="w-3.5 h-3.5" />
+                            <span>{unknownImageUrl ? (lang === 'bn' ? 'ছবি পরিবর্তন' : 'Change Photo') : (lang === 'bn' ? 'ছবি দিন / ক্যামেরা' : 'Add Photo / Camera')}</span>
+                          </button>
+                          {unknownImageUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setUnknownImageUrl('')}
+                              className="min-h-[30px] px-2 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-[11px] font-bold"
+                            >
+                              {lang === 'bn' ? 'সরান' : 'Remove'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
                     <div className="flex items-end gap-2">
                       <div className="flex-1">
                         <label className="block text-[10px] text-amber-900 mb-0.5">
@@ -1715,6 +1821,14 @@ export const PurchasesView: React.FC<Props> = ({
                   </div>
                 )}
 
+                <input
+                  ref={cartPhotoInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleCartItemPhotoChange}
+                  className="hidden"
+                />
+
                 {purchaseCart.length > 0 && (
                   <div className="bg-white border border-indigo-200 rounded-xl divide-y divide-slate-100">
                     {purchaseCart.map((item, idx) => (
@@ -1736,6 +1850,34 @@ export const PurchasesView: React.FC<Props> = ({
                               <div className="text-[11px] font-semibold text-indigo-700 truncate">
                                 {item.company}
                                 {item.barcode ? ` · ${item.barcode}` : ''}
+                              </div>
+                              <div className="mt-1 flex items-center gap-1.5 flex-wrap">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setCartPhotoTargetIdx(idx);
+                                    cartPhotoInputRef.current?.click();
+                                  }}
+                                  className="px-2 py-0.5 rounded-md bg-[#184453]/10 hover:bg-[#184453]/20 text-[#184453] text-[10px] font-bold inline-flex items-center gap-1"
+                                >
+                                  <ImagePlus className="w-3 h-3" />
+                                  <span>{item.imageUrl ? (lang === 'bn' ? 'ছবি বদলান' : 'Change Photo') : (lang === 'bn' ? 'ছবি যোগ করুন' : 'Add Photo')}</span>
+                                </button>
+                                {item.imageUrl && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateCartQtyOrPrice(idx, {
+                                        imageUrl: '',
+                                        isCustomImage: false,
+                                        imageRemoved: true,
+                                      })
+                                    }
+                                    className="px-1.5 py-0.5 rounded-md bg-red-50 hover:bg-red-100 text-red-700 text-[10px] font-bold"
+                                  >
+                                    {lang === 'bn' ? 'ছবি সরান' : 'Remove'}
+                                  </button>
+                                )}
                               </div>
                             </div>
                           </div>
@@ -2067,11 +2209,13 @@ export const PurchasesView: React.FC<Props> = ({
       )}
 
       {showScanner && (
-        <BarcodeScannerModal
-          lang={lang}
-          onDetected={handleBarcodeMatch}
-          onClose={() => setShowScanner(false)}
-        />
+        <Suspense fallback={null}>
+          <BarcodeScannerModal
+            lang={lang}
+            onDetected={handleBarcodeMatch}
+            onClose={() => setShowScanner(false)}
+          />
+        </Suspense>
       )}
 
       {payingSupplier && (

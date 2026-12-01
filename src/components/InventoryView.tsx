@@ -8,9 +8,12 @@ import { BD_GROCERY_CATALOG, CATEGORY_IMAGES } from '../data/bdGroceryCatalog';
 import {
   detectCompanyFromBarcodePrefix,
   findMatchByBarcode,
+  isReadableProductLabel,
+  normalizeScannedBarcodeText,
   resolveProductDisplay,
   saveProductMetaOverride,
 } from '../utils/productMeta';
+import { compressProductImageFile } from '../utils/imageCompress';
 import { ProductThumb } from './ProductThumb';
 import { PinConfirmModal } from './PinConfirmModal';
 import { parseFlexNumber, sanitizeFlexDecimalInput } from '../utils/numberInput';
@@ -89,23 +92,28 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
       setStock('');
       setMinStock('5');
     }
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
     setShowModal(true);
   };
 
-  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setImageUrl(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      const compressed = await compressProductImageFile(file);
+      setImageUrl(compressed);
+    } catch {
+      onToast(lang === 'bn' ? 'ছবি লোড করা যায়নি' : 'Failed to load photo');
+    }
   };
 
-  const handleBarcodeDetectedInModal = (code: string) => {
+  const handleBarcodeDetectedInModal = (rawCode: string) => {
+    const code = normalizeScannedBarcodeText(rawCode);
     setShowScanner(false);
+    if (!code) return;
     setBarcode(code);
     const matched = findMatchByBarcode(store.id, code, products);
     if (matched) {
@@ -120,6 +128,9 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
       const detectedCompany = detectCompanyFromBarcodePrefix(code);
       if (detectedCompany && !company.trim()) {
         setCompany(detectedCompany);
+      }
+      if (!name.trim() && isReadableProductLabel(code)) {
+        setName(code);
       }
       onToast(lang === 'bn' ? `বারকোড যুক্ত হয়েছে: ${code}` : `Barcode captured: ${code}`);
     }
@@ -522,7 +533,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                     value={barcode}
                     onChange={(e) => setBarcode(e.target.value)}
                     placeholder="8941100101011"
-                    className="flex-1 min-h-[40px] px-3 rounded-xl border border-slate-200 text-sm font-mono tabular-nums"
+                    className="flex-1 min-h-[40px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums"
                   />
                   <button
                     type="button"
@@ -576,14 +587,25 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                     onChange={handlePhotoUpload}
                     className="hidden"
                   />
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="min-h-[34px] px-3 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5"
-                  >
-                    <ImagePlus className="w-3.5 h-3.5" />
-                    <span>{lang === 'bn' ? 'ছবি আপলোড / ক্যামেরা' : 'Upload / Camera'}</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="min-h-[34px] px-3 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5"
+                    >
+                      <ImagePlus className="w-3.5 h-3.5" />
+                      <span>{lang === 'bn' ? 'ছবি আপলোড / ক্যামেরা' : 'Upload / Camera'}</span>
+                    </button>
+                    {imageUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setImageUrl('')}
+                        className="min-h-[34px] px-2.5 rounded-lg bg-red-50 border border-red-200 hover:bg-red-100 text-xs font-bold text-red-700"
+                      >
+                        {lang === 'bn' ? 'ছবি সরান' : 'Remove'}
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
 

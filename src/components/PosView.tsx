@@ -4,7 +4,12 @@ import { Camera, MapPin, Minus, Plus, ScanBarcode, Search, ShoppingBag, Trash2, 
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { Customer, Language, Product, Purchase, Sale, SaleItem, StaffMember, StoreConfig, UserRole } from '../types';
 import { UNITS, formatMoney, generateDocId, getCategoryLabel, getTodayISO, maskPhone } from '../i18n';
-import { findMatchByBarcode, resolveProductDisplay } from '../utils/productMeta';
+import {
+  findMatchByBarcode,
+  isReadableProductLabel,
+  normalizeScannedBarcodeText,
+  resolveProductDisplay,
+} from '../utils/productMeta';
 import { resolveCustomerIdentity, saveCustomerMetaOverride, suggestNextSerialNo } from '../utils/customerMeta';
 import { bnToEnDigits, parseFlexNumber, sanitizeFlexDecimalInput } from '../utils/numberInput';
 import { ProductThumb } from './ProductThumb';
@@ -185,8 +190,10 @@ export const PosView: React.FC<Props> = ({
     });
   };
 
-  const handleBarcodeDetected = (code: string) => {
+  const handleBarcodeDetected = (rawCode: string) => {
+    const code = normalizeScannedBarcodeText(rawCode);
     setShowScanner(false);
+    if (!code) return;
     const matched = findMatchByBarcode(store.id, code, products);
     if (matched && matched.productId) {
       const storeProd = products.find((p) => p.id === matched.productId);
@@ -214,6 +221,12 @@ export const PosView: React.FC<Props> = ({
       return;
     }
     setSearch(code);
+    if (isReadableProductLabel(code)) {
+      setCustomItemMatchedProdId('');
+      setCustomItemName(code);
+      setCustomItemQty('1');
+      setShowCartItemAdder(true);
+    }
     onToast(
       lang === 'bn'
         ? `বারকোড (${code}) স্টকে পাওয়া যায়নি। "+ পণ্য যোগ" থেকে হাতে লিখে বিক্রি করতে পারেন।`

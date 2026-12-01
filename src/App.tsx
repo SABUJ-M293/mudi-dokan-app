@@ -77,7 +77,7 @@ import {
 import { TEXT } from './i18n';
 import { AuthScreen, RegisterPayload } from './components/AuthScreen';
 import type { PrintableVoucher } from './components/VoucherModal';
-import { OfflineIndicator } from './components/PWAInstallBanner';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallBanner';
 import { AppUpdateManager } from './components/AppUpdateManager';
 import { AppFooter } from './components/AppFooter';
 import { APP_VERSION, COPYRIGHT_YEAR } from './version';
@@ -129,7 +129,7 @@ const StoreSettingsModal = lazy(() =>
 
 const ViewFallback: React.FC<{ lang: Language }> = ({ lang }) => (
   <div className="py-16 flex flex-col items-center justify-center gap-2.5 text-xs font-semibold text-slate-500">
-    <span className="w-6 h-6 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin" />
+    <span className="w-6 h-6 rounded-full border-2 border-[#184453] border-t-transparent animate-spin" />
     <span>{lang === 'bn' ? 'লোড হচ্ছে...' : 'Loading...'}</span>
   </div>
 );
@@ -1038,9 +1038,18 @@ export default function App() {
 
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
-        <div className="text-sm font-semibold text-slate-600">
-          {lang === 'bn' ? 'অ্যাপ চালু হচ্ছে...' : 'Initializing...'}
+      <div className="min-h-screen bg-white flex flex-col items-center justify-center p-4 gap-3">
+        <img
+          src={STORE_BRAND.logoUrl}
+          alt={STORE_BRAND.nameBn}
+          className="w-20 h-20 rounded-2xl object-contain bg-white border border-[#184453]/20 p-1.5 shadow-sm"
+        />
+        <div className="text-sm font-bold text-[#184453]">
+          {lang === 'bn' ? STORE_BRAND.nameBn : STORE_BRAND.nameEn}
+        </div>
+        <div className="text-xs font-semibold text-slate-500 flex items-center gap-2">
+          <span className="w-3.5 h-3.5 rounded-full border-2 border-[#184453] border-t-transparent animate-spin" />
+          <span>{lang === 'bn' ? 'অ্যাপ চালু হচ্ছে...' : 'Initializing...'}</span>
         </div>
       </div>
     );
@@ -1288,13 +1297,13 @@ export default function App() {
               <img
                 src={STORE_BRAND.logoUrl}
                 alt={STORE_BRAND.nameBn}
-                className="w-14 h-14 mx-auto rounded-2xl object-contain bg-white border border-emerald-200 p-1 shadow-xs"
+                className="w-16 h-16 mx-auto rounded-2xl object-contain bg-white border border-[#184453]/25 p-1 shadow-xs"
               />
-              <div className="text-sm font-bold text-slate-900">
+              <div className="text-sm font-bold text-[#184453]">
                 {lang === 'bn' ? STORE_BRAND.nameBn : STORE_BRAND.nameEn}
               </div>
-              <div className="flex items-center justify-center gap-2 text-xs text-emerald-700 font-semibold">
-                <span className="w-4 h-4 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin" />
+              <div className="flex items-center justify-center gap-2 text-xs text-[#184453] font-semibold">
+                <span className="w-4 h-4 rounded-full border-2 border-[#184453] border-t-transparent animate-spin" />
                 <span>{lang === 'bn' ? 'অ্যাকাউন্টে প্রবেশ করা হচ্ছে...' : 'Entering your store...'}</span>
               </div>
               {slowSyncNotice && (
@@ -1425,10 +1434,10 @@ export default function App() {
             <img
               src={STORE_BRAND.logoUrl}
               alt={STORE_BRAND.nameBn}
-              className="w-10 h-10 rounded-xl bg-white p-0.5 object-contain border border-emerald-200 shrink-0"
+              className="w-10 h-10 rounded-xl bg-white p-0.5 object-contain border border-[#184453]/25 shrink-0"
             />
             <div className="min-w-0">
-              <div className="text-sm font-bold text-slate-900 truncate group-hover:text-emerald-700">
+              <div className="text-sm font-bold text-slate-900 truncate group-hover:text-[#184453]">
                 {selectedStoreId === 'ALL'
                   ? lang === 'bn'
                     ? `${STORE_BRAND.nameBn} (সব শাখা)`
@@ -1437,7 +1446,7 @@ export default function App() {
                   ? store.name
                   : store.nameEn || store.name}
               </div>
-              <div className="text-[11px] text-emerald-700 font-semibold truncate">{roleBadgeLabel}</div>
+              <div className="text-[11px] text-[#184453] font-semibold truncate">{roleBadgeLabel}</div>
             </div>
           </button>
         </div>
@@ -1452,12 +1461,12 @@ export default function App() {
                 onClick={() => handleNavClick(item.id)}
                 className={`w-full min-h-[42px] px-3.5 py-2 rounded-xl flex items-center justify-between gap-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                   active
-                    ? 'bg-emerald-50 text-emerald-700 font-bold'
+                    ? 'bg-[#184453] text-white font-bold shadow-xs'
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
                 <span className="flex items-center gap-3 min-w-0">
-                  <span className={active ? 'text-emerald-600' : 'text-slate-400'}>{item.icon}</span>
+                  <span className={active ? 'text-white' : 'text-slate-400'}>{item.icon}</span>
                   <span className="truncate">{item.label}</span>
                 </span>
                 {showBadge && (
@@ -1471,6 +1480,7 @@ export default function App() {
         </nav>
 
         <div className="p-3.5 border-t border-slate-200 space-y-2">
+          <PWAInstallButton lang={lang} />
           {currentRole === 'owner' && (
             <button
               onClick={() => setShowSettings(true)}
@@ -1491,7 +1501,7 @@ export default function App() {
             App Developed by <span className="font-semibold text-slate-700">SABUJ MAHMUD</span>
             <br />
             <span className="text-[10px] text-slate-500 tabular-nums">
-              All Copyright &copy; {COPYRIGHT_YEAR} · <span className="font-bold text-emerald-700">Version {APP_VERSION}</span>
+              All Copyright &copy; {COPYRIGHT_YEAR} · <span className="font-bold text-[#184453]">Version {APP_VERSION}</span>
             </span>
           </p>
         </div>
@@ -1518,7 +1528,7 @@ export default function App() {
                 <img
                   src={STORE_BRAND.logoUrl}
                   alt={STORE_BRAND.nameBn}
-                  className="w-10 h-10 rounded-xl bg-white p-0.5 object-contain border border-emerald-200 shrink-0"
+                  className="w-10 h-10 rounded-xl bg-white p-0.5 object-contain border border-[#184453]/25 shrink-0"
                 />
                 <div className="min-w-0">
                   <div className="text-sm font-bold text-slate-900 truncate">
@@ -1530,7 +1540,7 @@ export default function App() {
                       ? store.name
                       : store.nameEn || store.name}
                   </div>
-                  <div className="text-[11px] text-emerald-700 font-semibold truncate">{roleBadgeLabel}</div>
+                  <div className="text-[11px] text-[#184453] font-semibold truncate">{roleBadgeLabel}</div>
                 </div>
               </button>
               <button
@@ -1553,12 +1563,12 @@ export default function App() {
                     onClick={() => handleNavClick(item.id)}
                     className={`w-full min-h-[42px] px-3.5 py-2 rounded-xl flex items-center justify-between gap-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                       active
-                        ? 'bg-emerald-50 text-emerald-700 font-bold'
+                        ? 'bg-[#184453] text-white font-bold shadow-xs'
                         : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                     }`}
                   >
                     <span className="flex items-center gap-3 min-w-0">
-                      <span className={active ? 'text-emerald-600' : 'text-slate-400'}>{item.icon}</span>
+                      <span className={active ? 'text-white' : 'text-slate-400'}>{item.icon}</span>
                       <span className="truncate">{item.label}</span>
                     </span>
                     {showBadge && (
@@ -1572,6 +1582,7 @@ export default function App() {
             </nav>
 
             <div className="p-3.5 border-t border-slate-200 space-y-2">
+              <PWAInstallButton lang={lang} />
               {currentRole === 'owner' && (
                 <button
                   onClick={() => {
@@ -1595,7 +1606,7 @@ export default function App() {
                 App Developed by <span className="font-semibold text-slate-700">SABUJ MAHMUD</span>
                 <br />
                 <span className="text-[10px] text-slate-500 tabular-nums">
-                  All Copyright &copy; {COPYRIGHT_YEAR} · <span className="font-bold text-emerald-700">Version {APP_VERSION}</span>
+                  All Copyright &copy; {COPYRIGHT_YEAR} · <span className="font-bold text-[#184453]">Version {APP_VERSION}</span>
                 </span>
               </p>
             </div>
@@ -1608,19 +1619,19 @@ export default function App() {
         {/* Sticky Top Header: Row 1 (Menu + Page Title + Lang) -> Row 2 (All Stores / Branch 1 / Branch 2) -> Row 3 (Mobile Quick Tabs) */}
         <header className="sticky top-0 z-20 shadow-md bg-white">
           {/* 1st Bar: Three-line Menu + Store Icon + Page Title + Language Toggle */}
-          <div className="h-14 lg:h-16 bg-gradient-to-r from-indigo-700 via-emerald-700 to-teal-700 text-white border-b border-emerald-400/60 px-3 sm:px-4 lg:px-8 flex items-center justify-between gap-2">
+          <div className="h-14 lg:h-16 bg-gradient-to-r from-[#14323A] via-[#184453] to-[#1e5365] text-white border-b border-[#14323A]/60 px-3 sm:px-4 lg:px-8 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <button
                 type="button"
                 onClick={() => setMobileSidebarOpen(true)}
-                className="lg:hidden w-9 h-9 rounded-lg bg-white/20 border border-white/30 text-white flex items-center justify-center shrink-0"
+                className="lg:hidden w-9 h-9 rounded-lg bg-white/15 border border-white/30 text-white flex items-center justify-center shrink-0"
                 aria-label="Open Sidebar Menu"
               >
                 <Menu className="w-4 h-4" />
               </button>
               <button
                 onClick={() => (currentRole === 'owner' ? setShowSettings(true) : undefined)}
-                className="lg:hidden w-8 h-8 rounded-lg bg-white p-0.5 border border-white/40 flex items-center justify-center shrink-0 shadow-xs"
+                className="lg:hidden w-8 h-8 rounded-lg bg-white p-0.5 border border-white/50 flex items-center justify-center shrink-0 shadow-xs"
                 aria-label="Store Logo"
               >
                 <img
@@ -1637,6 +1648,9 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              <div className="hidden sm:block">
+                <PWAInstallButton lang={lang} compact />
+              </div>
               {isOwnerAny && pendingApprovalCount > 0 && (
                 <button
                   onClick={() => handleNavClick('staff')}
@@ -1652,7 +1666,7 @@ export default function App() {
                 <button
                   onClick={() => handleSetLang('bn')}
                   className={`px-2.5 py-1 text-xs font-bold rounded-lg transition-colors ${
-                    lang === 'bn' ? 'bg-white text-indigo-900 shadow-xs' : 'text-white/85 hover:text-white'
+                    lang === 'bn' ? 'bg-white text-[#184453] shadow-xs' : 'text-white/85 hover:text-white'
                   }`}
                 >
                   বাংলা
@@ -1660,7 +1674,7 @@ export default function App() {
                 <button
                   onClick={() => handleSetLang('en')}
                   className={`px-2.5 py-1 text-xs font-bold rounded-lg transition-colors ${
-                    lang === 'en' ? 'bg-white text-indigo-900 shadow-xs' : 'text-white/85 hover:text-white'
+                    lang === 'en' ? 'bg-white text-[#184453] shadow-xs' : 'text-white/85 hover:text-white'
                   }`}
                 >
                   EN
@@ -1735,7 +1749,7 @@ export default function App() {
                   onClick={() => handleNavClick(item.id)}
                   className={`flex flex-col items-center justify-center py-2 px-0.5 min-h-[54px] border-b-2 transition-colors ${
                     active
-                      ? 'text-emerald-700 border-emerald-600 bg-emerald-50/70'
+                      ? 'text-[#184453] border-[#184453] bg-[#184453]/8'
                       : 'text-slate-500 border-transparent hover:text-slate-800'
                   }`}
                 >

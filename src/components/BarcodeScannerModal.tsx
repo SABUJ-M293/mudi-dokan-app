@@ -2,6 +2,7 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { Camera, ImagePlus, Keyboard, ScanBarcode, X } from 'lucide-react';
 import { Language } from '../types';
+import { normalizeScannedBarcodeText } from '../utils/productMeta';
 
 interface Props {
   lang: Language;
@@ -50,7 +51,11 @@ export const BarcodeScannerModal: React.FC<Props> = ({ lang, onDetected, onClose
             Html5QrcodeSupportedFormats.UPC_E,
             Html5QrcodeSupportedFormats.CODE_128,
             Html5QrcodeSupportedFormats.CODE_39,
+            Html5QrcodeSupportedFormats.ITF,
+            Html5QrcodeSupportedFormats.CODABAR,
             Html5QrcodeSupportedFormats.QR_CODE,
+            Html5QrcodeSupportedFormats.DATA_MATRIX,
+            Html5QrcodeSupportedFormats.PDF_417,
           ],
         });
         scannerRef.current = html5Qr;
@@ -59,11 +64,11 @@ export const BarcodeScannerModal: React.FC<Props> = ({ lang, onDetected, onClose
           { facingMode: 'environment' },
           {
             fps: 12,
-            qrbox: { width: 250, height: 130 },
+            qrbox: { width: 250, height: 140 },
           },
           (decodedText) => {
             if (!mounted || handledRef.current) return;
-            const clean = decodedText.trim();
+            const clean = normalizeScannedBarcodeText(decodedText);
             if (clean) {
               handledRef.current = true;
               stopScanner().then(() => {
@@ -112,21 +117,24 @@ export const BarcodeScannerModal: React.FC<Props> = ({ lang, onDetected, onClose
       const tempScanner = new Html5Qrcode(regionId, { verbose: false });
       const decoded = await tempScanner.scanFile(file, true);
       tempScanner.clear();
-      if (decoded.trim()) {
-        onDetected(decoded.trim());
+      const clean = normalizeScannedBarcodeText(decoded);
+      if (clean) {
+        onDetected(clean);
       }
     } catch {
       setCameraError(
         lang === 'bn'
-          ? 'ছবিতে স্পষ্ট বারকোড পাওয়া যায়নি। পরিষ্কার ছবি দিন বা নিচে নম্বর লিখুন।'
+          ? 'ছবিতে স্পষ্ট বারকোড পাওয়া যায়নি। পরিষ্কার ছবি দিন বা নিচে কোড লিখুন।'
           : 'No clear barcode detected in image. Try another photo or type barcode.'
       );
+    } finally {
+      e.target.value = '';
     }
   };
 
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const clean = manualCode.trim();
+    const clean = normalizeScannedBarcodeText(manualCode);
     if (!clean) return;
     stopScanner().then(() => {
       onDetected(clean);
@@ -144,11 +152,11 @@ export const BarcodeScannerModal: React.FC<Props> = ({ lang, onDetected, onClose
         className="w-full sm:max-w-md bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 overflow-hidden shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-5 py-3.5 bg-gradient-to-r from-indigo-700 to-emerald-700 text-white flex items-center justify-between">
+        <div className="px-5 py-3.5 bg-gradient-to-r from-[#14323A] to-[#184453] text-white flex items-center justify-between">
           <div className="flex items-center gap-2">
             <ScanBarcode className="w-5 h-5" />
             <h3 className="text-sm font-bold">
-              {lang === 'bn' ? 'বারকোড স্ক্যানার (ক্যামেরা / মোবাইল / USB)' : 'Barcode Scanner'}
+              {lang === 'bn' ? 'বারকোড / QR স্ক্যানার (বাংলা ও ইংরেজি)' : 'Barcode / QR Scanner'}
             </h3>
           </div>
           <button
@@ -190,7 +198,7 @@ export const BarcodeScannerModal: React.FC<Props> = ({ lang, onDetected, onClose
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="w-full min-h-[40px] px-3 rounded-xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-xs font-bold flex items-center justify-center gap-1.5"
+              className="w-full min-h-[40px] px-3 rounded-xl bg-[#184453]/10 hover:bg-[#184453]/15 border border-[#184453]/25 text-[#184453] text-xs font-bold flex items-center justify-center gap-1.5"
             >
               <ImagePlus className="w-4 h-4" />
               <span>{lang === 'bn' ? 'ক্যামেরা / গ্যালারি থেকে বারকোড ছবি স্ক্যান' : 'Scan from Photo / Camera'}</span>
@@ -202,8 +210,8 @@ export const BarcodeScannerModal: React.FC<Props> = ({ lang, onDetected, onClose
               <Keyboard className="w-3.5 h-3.5 text-slate-500" />
               <span>
                 {lang === 'bn'
-                  ? 'USB/ব্লুটুথ স্ক্যানার দিয়ে স্ক্যান করুন বা বারকোড নম্বর লিখুন'
-                  : 'Scan with USB scanner or type barcode'}
+                  ? 'USB/ব্লুটুথ স্ক্যানার দিয়ে স্ক্যান করুন বা কোড লিখুন (বাংলা/EN)'
+                  : 'Scan with USB scanner or type code (Bangla/EN)'}
               </span>
             </label>
             <div className="flex gap-2">
@@ -212,12 +220,12 @@ export const BarcodeScannerModal: React.FC<Props> = ({ lang, onDetected, onClose
                 autoFocus
                 value={manualCode}
                 onChange={(e) => setManualCode(e.target.value)}
-                placeholder="8941100101011"
-                className="flex-1 min-h-[40px] px-3 rounded-xl border border-slate-300 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                placeholder={lang === 'bn' ? '8941100101011 বা বাংলা/EN কোড' : '8941100101011 or text'}
+                className="flex-1 min-h-[40px] px-3 rounded-xl border border-slate-300 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-[#184453]/30"
               />
               <button
                 type="submit"
-                className="min-h-[40px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold whitespace-nowrap"
+                className="min-h-[40px] px-4 rounded-xl bg-[#184453] hover:bg-[#14323A] text-white text-xs font-bold whitespace-nowrap"
               >
                 {lang === 'bn' ? 'যোগ করুন' : 'Match'}
               </button>

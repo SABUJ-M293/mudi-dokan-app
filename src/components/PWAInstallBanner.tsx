@@ -14,13 +14,14 @@ export const PWAInstallButton: React.FC<{ lang: Language; compact?: boolean }> =
   if (isInstallable) {
     return (
       <button
+        type="button"
         onClick={install}
-        className={`flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold transition-colors ${
-          compact ? 'min-h-[36px] px-3 text-xs' : 'w-full min-h-[40px] px-3.5 text-xs'
+        className={`flex items-center justify-center gap-1.5 rounded-xl bg-[#184453] hover:bg-[#14323A] text-white border border-white/25 font-bold shadow-xs transition-colors whitespace-nowrap ${
+          compact ? 'min-h-[34px] px-2.5 text-[11px]' : 'w-full min-h-[40px] px-3.5 text-xs'
         }`}
       >
         <Download className="w-3.5 h-3.5 shrink-0" />
-        <span>{lang === 'bn' ? 'অ্যাপ ইনস্টল (PWA)' : 'Install App'}</span>
+        <span>{lang === 'bn' ? 'অ্যাপ ডাউনলোড' : 'Install App'}</span>
       </button>
     );
   }
@@ -29,9 +30,10 @@ export const PWAInstallButton: React.FC<{ lang: Language; compact?: boolean }> =
     return (
       <>
         <button
+          type="button"
           onClick={() => setShowGuide(true)}
-          className={`flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold transition-colors ${
-            compact ? 'min-h-[36px] px-3 text-xs' : 'w-full min-h-[38px] px-3.5 text-xs'
+          className={`flex items-center justify-center gap-1.5 rounded-xl border border-[#184453]/30 bg-white hover:bg-slate-50 text-[#184453] font-bold transition-colors whitespace-nowrap ${
+            compact ? 'min-h-[34px] px-2.5 text-[11px]' : 'w-full min-h-[38px] px-3.5 text-xs'
           }`}
         >
           <Smartphone className="w-3.5 h-3.5 shrink-0" />
