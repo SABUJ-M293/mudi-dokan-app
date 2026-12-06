@@ -1577,7 +1577,7 @@ export default function App() {
       : currentNav?.label;
 
   return (
-    <div className="min-h-screen flex flex-col lg:flex-row bg-slate-50 text-slate-900">
+    <div className="min-h-screen flex flex-col lg:flex-row bg-gradient-to-br from-emerald-50/60 via-slate-50 to-teal-50/60 text-slate-900">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-white border-r border-slate-200 z-30">
         <div className="h-16 px-5 flex items-center justify-between border-b border-slate-200">

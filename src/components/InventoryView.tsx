@@ -1,10 +1,9 @@
 import React, { Suspense, lazy, useMemo, useRef, useState } from 'react';
-import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
+import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import {
   ArrowLeft,
   Building2,
   ChevronRight,
-  DownloadCloud,
   Edit2,
   ImagePlus,
   Layers,
@@ -66,18 +65,20 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
   const canManageStock = userRole === 'owner' || userRole === 'manager';
   const [search, setSearch] = useState('');
   const [originTab, setOriginTab] = useState<OriginTab>(null);
-  const [brandBrowseMode, setBrandBrowseMode] = useState<BrandBrowseMode>('company');
+  const [brandBrowseMode, setBrandBrowseMode] = useState<BrandBrowseMode>('category');
   const [selectedCompanyId, setSelectedCompanyId] = useState<string | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [selectedLocalGroupId, setSelectedLocalGroupId] = useState<string | null>(null);
   const [subFilter, setSubFilter] = useState<string>('all');
+  const [companyFilter, setCompanyFilter] = useState<string>('all');
   const [listMode, setListMode] = useState<ListMode>('browse');
 
   const [editing, setEditing] = useState<Product | null>(null);
   const [prefillCatalogId, setPrefillCatalogId] = useState<string | null>(null);
   const [showModal, setShowModal] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
-  const [importingCatalog, setImportingCatalog] = useState(false);
+  const [quickStockInputs, setQuickStockInputs] = useState<Record<string, string>>({});
+  const [savingQuickId, setSavingQuickId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -188,6 +189,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
     setSelectedCategory(null);
     setSelectedLocalGroupId(null);
     setSubFilter('all');
+    setCompanyFilter('all');
     setListMode('browse');
     setSearch('');
   };
@@ -198,6 +200,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
     setSelectedCategory(null);
     setSelectedLocalGroupId(null);
     setSubFilter('all');
+    setCompanyFilter('all');
     setListMode('browse');
     setSearch('');
   };
@@ -208,6 +211,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
       setSelectedCategory(null);
       setSelectedLocalGroupId(null);
       setSubFilter('all');
+      setCompanyFilter('all');
       setSearch('');
       return;
     }
@@ -462,61 +466,88 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
     });
   }, [localStoreProducts, localCatalog, existingIdsSet, existingNamesSet, lang]);
 
-  const handleImportCatalogSubset = async (sourceItems: MasterGroceryItem[], labelBn: string) => {
-    if (importingCatalog || !canManageStock) return;
-    const missing = sourceItems.filter(
-      (item) => !existingIdsSet.has(item.id) && !existingNamesSet.has(item.name.trim().toLowerCase())
-    );
-    if (missing.length === 0) {
+  const handleQuickAddCatalogStock = async (item: MasterGroceryItem) => {
+    if (!canManageStock || savingQuickId) return;
+    const rawQty = quickStockInputs[item.id] ?? '';
+    const qty = parseFlexNumber(rawQty);
+    if (!rawQty.trim() || qty <= 0) {
       onToast(
         lang === 'bn'
-          ? 'এই তালিকার সকল পণ্য আগেই স্টকে যুক্ত আছে!'
-          : 'All items in this list are already in stock!'
+          ? 'স্টকের পরিমাণ লিখুন (যেমন ৫, ১০, ২০)'
+          : 'Enter stock quantity (e.g. 5, 10, 20)'
       );
       return;
     }
 
-    setImportingCatalog(true);
+    setSavingQuickId(item.id);
     try {
       const ts = serverTimestamp();
-      const { authorizedEmails: authEmails } = getStoreEmailLists(store);
-      const chunkSize = 40;
-      for (let i = 0; i < missing.length; i += chunkSize) {
-        const batch = writeBatch(db);
-        const chunk = missing.slice(i, i + chunkSize);
-        chunk.forEach((item) => {
-          const itemOrigin = getCatalogItemOrigin(item);
-          batch.set(doc(db, 'stores', store.id, 'products', item.id), {
-            ownerUid: store.ownerUid,
-            name: item.name,
-            category: item.category,
-            unit: item.unit,
-            purchasePrice: item.purchasePrice,
-            sellingPrice: item.sellingPrice,
-            stock: 15,
-            minStock: item.minStock,
-            authorizedEmails: authEmails,
-            createdAt: ts,
-            updatedAt: ts,
-          });
-          saveProductMetaOverride(store.id, item.id, {
-            company: item.company,
-            barcode: item.barcode,
-            imageUrl: CATEGORY_IMAGES[item.imageGroup],
-            productType: itemOrigin,
-          });
-        });
-        await batch.commit();
-      }
+      const itemOrigin = getCatalogItemOrigin(item);
+      const targetId = products.some((p) => p.id === item.id) ? generateDocId('prod') : item.id;
+      await setDoc(doc(db, 'stores', store.id, 'products', targetId), {
+        ownerUid: store.ownerUid,
+        authorizedEmails: getStoreEmailLists(store).authorizedEmails,
+        name: item.name,
+        category: item.category,
+        unit: item.unit,
+        purchasePrice: item.purchasePrice,
+        sellingPrice: item.sellingPrice,
+        stock: qty,
+        minStock: item.minStock,
+        createdAt: ts,
+        updatedAt: ts,
+      });
+
+      const metaPayload = {
+        name: item.name,
+        company: item.company,
+        barcode: item.barcode,
+        category: item.category,
+        unit: item.unit,
+        purchasePrice: item.purchasePrice,
+        sellingPrice: item.sellingPrice,
+        imageUrl: CATEGORY_IMAGES[item.imageGroup],
+        productType: itemOrigin,
+      };
+      saveProductMetaOverride(store.id, targetId, metaPayload);
+      saveProductMetaOverride(store.id, item.name.trim().toLowerCase(), metaPayload);
+      void syncSharedProductMetaNote(store, targetId, metaPayload);
+
+      setQuickStockInputs((prev) => {
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
       onToast(
         lang === 'bn'
-          ? `${missing.length}টি ${labelBn} স্টকে যুক্ত হয়েছে!`
-          : `Added ${missing.length} items to stock!`
+          ? `${item.name} — ${qty} ${item.unit} স্টকে যুক্ত হয়েছে!`
+          : `${item.name} — ${qty} ${item.unit} added to stock!`
       );
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `stores/${store.id}/products/importCatalog`);
+      handleFirestoreError(err, OperationType.WRITE, `stores/${store.id}/products`);
     } finally {
-      setImportingCatalog(false);
+      setSavingQuickId(null);
+    }
+  };
+
+  const handleQuickAdjustExistingStock = async (p: Product, delta: number) => {
+    if (!canManageStock || savingQuickId) return;
+    const nextStock = Math.max(0, Number((p.stock + delta).toFixed(2)));
+    setSavingQuickId(p.id);
+    try {
+      await updateDoc(doc(db, 'stores', store.id, 'products', p.id), {
+        stock: nextStock,
+        updatedAt: serverTimestamp(),
+      });
+      onToast(
+        lang === 'bn'
+          ? `${p.name}: স্টক ${nextStock} ${p.unit}`
+          : `${p.name}: Stock ${nextStock} ${p.unit}`
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `stores/${store.id}/products/${p.id}`);
+    } finally {
+      setSavingQuickId(null);
     }
   };
 
@@ -625,6 +656,24 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
     []
   );
 
+  const availableCategoryCompanies = useMemo(() => {
+    if (!selectedCategory) return [];
+    const map = new Map<string, string>();
+    brandStoreProducts.forEach(({ product, meta }) => {
+      if (product.category === selectedCategory) {
+        const grp = resolveBrandCompanyGroup(meta.company, product.name);
+        if (!map.has(grp.id)) map.set(grp.id, lang === 'bn' ? grp.bn : grp.en);
+      }
+    });
+    brandCatalog.forEach((item) => {
+      if (item.category === selectedCategory) {
+        const grp = resolveBrandCompanyGroup(item.company, item.name);
+        if (!map.has(grp.id)) map.set(grp.id, lang === 'bn' ? grp.bn : grp.en);
+      }
+    });
+    return Array.from(map.entries()).map(([id, label]) => ({ id, label }));
+  }, [selectedCategory, brandStoreProducts, brandCatalog, lang]);
+
   // Filtered Store Stock list for active drill-down / search / all_stock / low_stock
   const filteredStoreProducts = useMemo(() => {
     return enrichedProducts.filter(({ product: p, meta }) => {
@@ -647,6 +696,10 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
           !matchesCategorySubFilter(selectedCategory, subFilter, p.name, meta.company)
         ) {
           return false;
+        }
+        if (companyFilter !== 'all') {
+          const grp = resolveBrandCompanyGroup(meta.company, p.name);
+          if (grp.id !== companyFilter) return false;
         }
       }
 
@@ -676,6 +729,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
     activeLocalCard,
     knownLocalCatSet,
     subFilter,
+    companyFilter,
     queryLower,
     lang,
   ]);
@@ -708,6 +762,10 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
         ) {
           return false;
         }
+        if (companyFilter !== 'all') {
+          const grp = resolveBrandCompanyGroup(item.company, item.name);
+          if (grp.id !== companyFilter) return false;
+        }
       }
 
       if (selectedLocalGroupId && activeLocalCard) {
@@ -739,31 +797,9 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
     activeLocalCard,
     knownLocalCatSet,
     subFilter,
+    companyFilter,
     queryLower,
     lang,
-  ]);
-
-  const missingInCurrentDrilldown = useMemo(() => {
-    if (selectedCompanyId && activeCompanyCard) return activeCompanyCard.missingCatalogItems;
-    if (selectedLocalGroupId && activeLocalCard) return activeLocalCard.missingCatalogItems;
-    if (selectedCategory) {
-      return brandCatalog.filter(
-        (item) =>
-          item.category === selectedCategory &&
-          !existingIdsSet.has(item.id) &&
-          !existingNamesSet.has(item.name.trim().toLowerCase())
-      );
-    }
-    return [];
-  }, [
-    selectedCompanyId,
-    activeCompanyCard,
-    selectedLocalGroupId,
-    activeLocalCard,
-    selectedCategory,
-    brandCatalog,
-    existingIdsSet,
-    existingNamesSet,
   ]);
 
   const drillDownHeading = selectedCompanyId
@@ -846,6 +882,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                 setSelectedCategory(null);
                 setSelectedLocalGroupId(null);
                 setSubFilter('all');
+                setCompanyFilter('all');
                 setListMode(listMode === 'all_stock' ? 'browse' : 'all_stock');
               }}
               className={`min-h-[44px] px-3.5 rounded-xl border text-xs sm:text-sm font-bold whitespace-nowrap transition-colors ${
@@ -863,6 +900,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                 setSelectedCategory(null);
                 setSelectedLocalGroupId(null);
                 setSubFilter('all');
+                setCompanyFilter('all');
                 setListMode(listMode === 'low_stock' ? 'browse' : 'low_stock');
               }}
               className={`min-h-[44px] px-3.5 rounded-xl border text-xs sm:text-sm font-bold whitespace-nowrap transition-colors ${
@@ -947,8 +985,8 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                       </h3>
                       <p className="text-xs sm:text-sm font-semibold text-teal-100 mt-0.5 tabular-nums">
                         {lang === 'bn'
-                          ? `${brandCompanyCards.length}টি কোম্পানি গ্রুপ · স্টকে ${brandStoreProducts.length}টি`
-                          : `${brandCompanyCards.length} Company Groups · ${brandStoreProducts.length} in stock`}
+                          ? `${brandCategoryCards.length}টি প্রোডাক্ট ক্যাটাগরি · স্টকে ${brandStoreProducts.length}টি`
+                          : `${brandCategoryCards.length} Product Categories · ${brandStoreProducts.length} in stock`}
                       </p>
                     </div>
                     <ChevronRight className="w-6 h-6 text-white shrink-0 group-hover:translate-x-1 transition-transform" />
@@ -958,8 +996,8 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                 <div className="p-4 sm:p-5 space-y-3">
                   <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
                     {lang === 'bn'
-                      ? 'এসিআই (ACI), সিটি গ্রুপ (তীর), মেঘনা গ্রুপ (ফ্রেশ), রূপচাঁদা, স্কয়ার (রাঁধুনি/মেরিল), প্রাণ, বসুন্ধরা, ইউনিলিভার, টি.কে (পুষ্টি), অলিম্পিক, ইস্পাহানি, আড়ং, ডেটল ও আকিজসহ বাংলাদেশের সকল কোম্পানির পণ্য।'
-                      : 'ACI, Teer, Fresh, Rupchanda, Square (Radhuni/Meril), PRAN, Bashundhara, Unilever, Pusti, Olympic, Ispahani, Aarong, Dettol, Akij & all packaged brands.'}
+                      ? 'চাল, ডাল, ভোজ্য তেল, ব্যবহারিক তেল, আটা-ময়দা-সুজি, লবণ, চিনি, মসলা, বিস্কুট, চা-দুধ ও কসমেটিক্সসহ বাংলাদেশের সকল কোম্পানির প্রোডাক্ট ক্যাটাগরি।'
+                      : 'Rice, Lentils, Edible Oil, Hair Oil, Flour/Suji, Salt, Sugar, Spices, Biscuits, Tea/Dairy & Cosmetics across all Bangladesh brands.'}
                   </p>
                   <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs font-bold tabular-nums">
                     <span className="text-emerald-700">
@@ -1052,12 +1090,18 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                 </button>
                 <div className="min-w-0">
                   <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 truncate">
-                    {lang === 'bn' ? 'ব্র্যান্ড প্রোডাক্ট (সকল কোম্পানি)' : 'Brand Products (All Companies)'}
+                    {brandBrowseMode === 'category'
+                      ? lang === 'bn'
+                        ? 'ব্র্যান্ড প্রোডাক্ট — প্রোডাক্ট ক্যাটাগরি'
+                        : 'Brand Products — By Category'
+                      : lang === 'bn'
+                      ? 'ব্র্যান্ড প্রোডাক্ট — কোম্পানি তালিকা'
+                      : 'Brand Products — By Company'}
                   </h2>
                   <p className="text-xs text-slate-600 truncate">
                     {lang === 'bn'
-                      ? 'যেকোনো কোম্পানিতে ক্লিক করে ঐ কোম্পানির সকল পণ্য দেখুন ও স্টকে যোগ করুন'
-                      : 'Select any company to browse all its products and add to stock'}
+                      ? 'যেকোনো পণ্যের ক্যাটাগরিতে (যেমন চাল, ডাল, তেল, লবণ, মসলা) ক্লিক করে সব কোম্পানির পণ্য দেখুন ও শুধু আপনার দোকানের স্টক বসিয়ে সেভ করুন'
+                      : 'Select any product category to browse all brand items and enter stock only for items you sell'}
                   </p>
                 </div>
               </div>
@@ -1085,6 +1129,19 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
               <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 border border-slate-200">
                 <button
                   type="button"
+                  onClick={() => setBrandBrowseMode('category')}
+                  className={`min-h-[34px] px-3 rounded-lg text-xs font-extrabold transition-colors ${
+                    brandBrowseMode === 'category'
+                      ? 'bg-white text-[#184453] shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {lang === 'bn'
+                    ? `প্রোডাক্ট ক্যাটাগরি অনুযায়ী (${brandCategoryCards.length})`
+                    : `By Product Category (${brandCategoryCards.length})`}
+                </button>
+                <button
+                  type="button"
                   onClick={() => setBrandBrowseMode('company')}
                   className={`min-h-[34px] px-3 rounded-lg text-xs font-extrabold transition-colors ${
                     brandBrowseMode === 'company'
@@ -1096,40 +1153,13 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                     ? `কোম্পানি অনুযায়ী (${brandCompanyCards.length})`
                     : `By Company (${brandCompanyCards.length})`}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setBrandBrowseMode('category')}
-                  className={`min-h-[34px] px-3 rounded-lg text-xs font-extrabold transition-colors ${
-                    brandBrowseMode === 'category'
-                      ? 'bg-white text-[#184453] shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {lang === 'bn'
-                    ? `ক্যাটাগরি অনুযায়ী (${brandCategoryCards.length})`
-                    : `By Category (${brandCategoryCards.length})`}
-                </button>
               </div>
 
-              {canManageStock && (
-                <button
-                  type="button"
-                  disabled={importingCatalog}
-                  onClick={() => handleImportCatalogSubset(brandCatalog, 'ব্র্যান্ড পণ্য')}
-                  className="min-h-[38px] px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-400 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
-                >
-                  <DownloadCloud className="w-4 h-4" />
-                  <span>
-                    {importingCatalog
-                      ? lang === 'bn'
-                        ? 'যোগ হচ্ছে...'
-                        : 'Importing...'
-                      : lang === 'bn'
-                      ? `সব কোম্পানির পণ্য স্টকে আনুন (${brandCatalog.length}+)`
-                      : `Import All Brand Items (${brandCatalog.length}+)`}
-                  </span>
-                </button>
-              )}
+              <span className="px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-800">
+                {lang === 'bn'
+                  ? 'শুধু যে পণ্যগুলোতে স্টক বসাবেন, সেগুলোই দোকানের স্টকে যুক্ত হবে'
+                  : 'Only items where you enter stock are added to your store'}
+              </span>
             </div>
           </div>
 
@@ -1194,6 +1224,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                     setSelectedCategory(card.id);
                     setSelectedCompanyId(null);
                     setSubFilter('all');
+                    setCompanyFilter('all');
                   }}
                   className="group bg-white border border-slate-200 hover:border-emerald-500 rounded-2xl overflow-hidden text-left transition-all active:scale-[0.98] shadow-xs hover:shadow-md flex flex-col justify-between"
                 >
@@ -1288,23 +1319,11 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                   <Plus className="w-4 h-4" />
                   <span>{lang === 'bn' ? 'নিজস্ব লোকাল / খোলা পণ্য এন্ট্রি দিন' : 'Add Custom Local Item'}</span>
                 </button>
-                <button
-                  type="button"
-                  disabled={importingCatalog}
-                  onClick={() => handleImportCatalogSubset(localCatalog, 'খোলা / লোকাল পণ্য')}
-                  className="min-h-[38px] px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-400 text-white text-xs font-bold flex items-center gap-1.5"
-                >
-                  <DownloadCloud className="w-4 h-4" />
-                  <span>
-                    {importingCatalog
-                      ? lang === 'bn'
-                        ? 'যোগ হচ্ছে...'
-                        : 'Importing...'
-                      : lang === 'bn'
-                      ? `সব খোলা বাজারের পণ্য স্টকে আনুন (${localCatalog.length}+)`
-                      : `Import All Local Items (${localCatalog.length}+)`}
-                  </span>
-                </button>
+                <span className="px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-800">
+                  {lang === 'bn'
+                    ? 'যে খোলা পণ্যগুলোতে স্টক বসাবেন, শুধু সেগুলোই দোকানে সেভ হবে'
+                    : 'Only loose items where you enter stock are saved'}
+                </span>
               </div>
             )}
           </div>
@@ -1397,31 +1416,6 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                   <p className="text-xs text-slate-600 truncate">{drillDownSubtext}</p>
                 </div>
               </div>
-
-              {canManageStock && missingInCurrentDrilldown.length > 0 && (
-                <button
-                  type="button"
-                  disabled={importingCatalog}
-                  onClick={() =>
-                    handleImportCatalogSubset(
-                      missingInCurrentDrilldown,
-                      originTab === 'local' ? 'লোকাল পণ্য' : 'ব্র্যান্ড পণ্য'
-                    )
-                  }
-                  className="min-h-[42px] px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-400 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-                >
-                  <DownloadCloud className="w-4 h-4" />
-                  <span>
-                    {importingCatalog
-                      ? lang === 'bn'
-                        ? 'যোগ হচ্ছে...'
-                        : 'Importing...'
-                      : lang === 'bn'
-                      ? `সবগুলো স্টকে আনুন (+${missingInCurrentDrilldown.length})`
-                      : `Add All to Stock (+${missingInCurrentDrilldown.length})`}
-                  </span>
-                </button>
-              )}
             </div>
 
             {/* Sub-Type Filter Tabs inside Selected Category */}
@@ -1450,6 +1444,37 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                     }`}
                   >
                     {lang === 'bn' ? sf.bn : sf.en}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Company Filter Pills inside Selected Category */}
+            {selectedCategory && availableCategoryCompanies.length > 1 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto pt-1 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setCompanyFilter('all')}
+                  className={`min-h-[32px] px-2.5 rounded-full text-[11px] font-bold whitespace-nowrap transition-colors ${
+                    companyFilter === 'all'
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {lang === 'bn' ? 'সব কোম্পানি' : 'All Companies'}
+                </button>
+                {availableCategoryCompanies.map((comp) => (
+                  <button
+                    key={comp.id}
+                    type="button"
+                    onClick={() => setCompanyFilter(comp.id)}
+                    className={`min-h-[32px] px-2.5 rounded-full text-[11px] font-bold whitespace-nowrap transition-colors ${
+                      companyFilter === comp.id
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {comp.label}
                   </button>
                 ))}
               </div>
@@ -1529,12 +1554,36 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pl-16 sm:pl-0">
-                        <div className="text-left sm:text-right">
-                          <div className="text-[11px] text-slate-500">{lang === 'bn' ? 'বর্তমান স্টক' : 'Stock'}</div>
-                          <div className={`text-sm font-bold tabular-nums ${low ? 'text-amber-700' : 'text-emerald-700'}`}>
-                            {p.stock} {p.unit}
+                      <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0 pl-16 sm:pl-0">
+                        <div className="flex items-center gap-1.5">
+                          {canManageStock && (
+                            <button
+                              type="button"
+                              disabled={savingQuickId === p.id || p.stock <= 0}
+                              onClick={() => handleQuickAdjustExistingStock(p, -1)}
+                              className="min-h-[34px] min-w-[34px] rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-40 text-sm font-extrabold text-slate-700"
+                              title={lang === 'bn' ? '১ কমান' : 'Decrease 1'}
+                            >
+                              -1
+                            </button>
+                          )}
+                          <div className="text-center min-w-[64px]">
+                            <div className="text-[11px] text-slate-500">{lang === 'bn' ? 'বর্তমান স্টক' : 'Stock'}</div>
+                            <div className={`text-sm font-bold tabular-nums ${low ? 'text-amber-700' : 'text-emerald-700'}`}>
+                              {p.stock} {p.unit}
+                            </div>
                           </div>
+                          {canManageStock && (
+                            <button
+                              type="button"
+                              disabled={savingQuickId === p.id}
+                              onClick={() => handleQuickAdjustExistingStock(p, 1)}
+                              className="min-h-[34px] min-w-[34px] rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 text-sm font-extrabold text-emerald-700"
+                              title={lang === 'bn' ? '১ বাড়ান' : 'Increase 1'}
+                            >
+                              +1
+                            </button>
+                          )}
                         </div>
 
                         {canManageStock && (
@@ -1630,14 +1679,43 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                       </div>
 
                       {canManageStock && (
-                        <div className="flex items-center justify-end pl-16 sm:pl-0 shrink-0">
+                        <div className="flex flex-wrap items-center justify-end gap-1.5 pl-16 sm:pl-0 shrink-0">
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={quickStockInputs[item.id] ?? ''}
+                            onChange={(e) =>
+                              setQuickStockInputs((prev) => ({
+                                ...prev,
+                                [item.id]: sanitizeFlexDecimalInput(e.target.value),
+                              }))
+                            }
+                            placeholder={lang === 'bn' ? 'স্টক' : 'Qty'}
+                            className="w-20 min-h-[38px] px-2.5 rounded-xl border border-slate-300 text-xs font-bold text-center tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                          />
+                          <button
+                            type="button"
+                            disabled={savingQuickId === item.id}
+                            onClick={() => handleQuickAddCatalogStock(item)}
+                            className="min-h-[38px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white text-xs font-extrabold flex items-center gap-1 whitespace-nowrap"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>
+                              {savingQuickId === item.id
+                                ? lang === 'bn'
+                                  ? 'সেভ...'
+                                  : 'Saving...'
+                                : lang === 'bn'
+                                ? 'স্টক দিন'
+                                : 'Save Stock'}
+                            </span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => openModalFromCatalog(item)}
-                            className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap"
+                            className="min-h-[38px] px-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold whitespace-nowrap"
                           >
-                            <Plus className="w-4 h-4" />
-                            <span>{lang === 'bn' ? 'স্টকে যোগ করুন' : 'Add to Stock'}</span>
+                            {lang === 'bn' ? 'দাম/বিস্তারিত' : 'Edit Price'}
                           </button>
                         </div>
                       )}

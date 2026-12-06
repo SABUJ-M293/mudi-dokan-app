@@ -3,7 +3,8 @@ import { Language } from './types';
 export const CATEGORIES = [
   { id: 'rice', bn: 'চাল', en: 'Rice' },
   { id: 'lentils', bn: 'ডাল ও ছোলা', en: 'Lentils & Chickpeas' },
-  { id: 'oil', bn: 'তেল', en: 'Oil' },
+  { id: 'oil', bn: 'ভোজ্য তেল ও ঘি', en: 'Edible Oil & Ghee' },
+  { id: 'hair_oil', bn: 'ব্যবহারিক ও চুলের তেল', en: 'Hair & Body Oil' },
   { id: 'flour', bn: 'আটা, ময়দা ও সুজি', en: 'Flour & Semolina' },
   { id: 'sugar', bn: 'চিনি ও গুড়', en: 'Sugar & Jaggery' },
   { id: 'salt', bn: 'লবণ', en: 'Salt' },

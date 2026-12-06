@@ -3,6 +3,7 @@ import oilSpicesImg from '../assets/images/bd_grocery_oil_spices_1795801828607.j
 import teaSnacksImg from '../assets/images/bd_grocery_tea_snacks_1795801828943.jpg';
 import personalCareImg from '../assets/images/bd_grocery_personal_care_1795801828841.jpg';
 import householdDrinksImg from '../assets/images/bd_grocery_household_drinks_1795801829481.jpg';
+import { BD_GROCERY_CATALOG_EXTRA } from './bdGroceryCatalogExtra';
 
 export type ImageGroup =
   | 'rice_lentils'
@@ -53,6 +54,7 @@ export function getImageGroupForCategory(category: string): ImageGroup {
       return 'tea_snacks';
     case 'soap':
     case 'shampoo':
+    case 'hair_oil':
     case 'toothpaste':
       return 'personal_care';
     case 'beverage':
@@ -192,14 +194,23 @@ export const CATEGORY_MARKET_META: Record<string, CategoryMarketMeta> = {
       { id: 'detergent', bn: 'ডিটারজেন্ট ও লন্ড্রি', en: 'Detergent', keywords: ['সার্ফ', 'রিন', 'হুইল', 'চাকা', 'ফাস্ট', 'জেট', 'পাউডার', 'লন্ড্রি', 'বল সাবান', 'ডিটারজেন্ট', 'surf', 'rin', 'wheel', 'detergent'] },
     ],
   },
-  shampoo: {
-    subtitleBn: 'শ্যাম্পু, নারিকেল তেল, হেয়ার অয়েল, লোশন, ক্রিম ও ফেসওয়াশ',
-    subtitleEn: 'Shampoo, Coconut & Hair Oil, Lotion & Cosmetics',
+  hair_oil: {
+    subtitleBn: 'নারিকেল তেল (প্যারাসুট, জুঁই, মেরিল), হাসনাহেনা, কুমারিকা, ডাবর আমলা, কদুর তেল ও বেবি অয়েল',
+    subtitleEn: 'Coconut Oil, Hasnahena, Kumarika, Amla, Almond & Body Oil',
     accentCard: 'bg-purple-50 border-purple-200 text-purple-900',
     subFilters: [
-      { id: 'shampoo_only', bn: 'শ্যাম্পু', en: 'Shampoo', keywords: ['শ্যাম্পু', 'সানসিল্ক', 'ক্লিয়ার', 'ডাভ', 'ট্রেসেমে', 'shampoo'] },
-      { id: 'hair_oil', bn: 'চুলের ও নারিকেল তেল', en: 'Hair & Coconut Oil', keywords: ['নারিকেল', 'প্যারাসুট', 'জুঁই', 'হাসনাহেনা', 'কুমারিকা', 'হেয়ার অয়েল', 'coconut', 'hair oil'] },
-      { id: 'skincare', bn: 'লোশন, জেলি ও ক্রিম', en: 'Lotion & Cream', keywords: ['লোশন', 'জেলি', 'ক্রিম', 'ফেসওয়াশ', 'পন্ডস', 'ভ্যাসলিন', 'মেরিল', 'lotion', 'jelly', 'cream'] },
+      { id: 'coconut', bn: 'নারিকেল তেল', en: 'Coconut Oil', keywords: ['নারিকেল', 'প্যারাসুট', 'জুঁই', 'কেয়া', 'coconut', 'parachute', 'jui', 'keya'] },
+      { id: 'herbal_hair', bn: 'হাসনাহেনা, আমলা ও হেয়ার অয়েল', en: 'Herbal & Hair Oil', keywords: ['হাসনাহেনা', 'কুমারিকা', 'আমলা', 'কদু', 'তিল', 'আমন্ড', 'নিহার', 'hasnahena', 'kumarika', 'amla', 'kodu', 'almond', 'nihar'] },
+      { id: 'body_olive', bn: 'অলিভ ও বেবি অয়েল', en: 'Olive & Baby Oil', keywords: ['অলিভ', 'বেবি', 'মেরিল', 'olive', 'baby', 'meril'] },
+    ],
+  },
+  shampoo: {
+    subtitleBn: 'শ্যাম্পু, লোশন, পেট্রোলিয়াম জেলি, ক্রিম, ফেসওয়াশ ও হ্যান্ডওয়াশ',
+    subtitleEn: 'Shampoo, Lotion, Jelly, Cream, Facewash & Handwash',
+    accentCard: 'bg-purple-50 border-purple-200 text-purple-900',
+    subFilters: [
+      { id: 'shampoo_only', bn: 'শ্যাম্পু', en: 'Shampoo', keywords: ['শ্যাম্পু', 'সানসিল্ক', 'ক্লিয়ার', 'ডাভ', 'হেড অ্যান্ড শোল্ডার্স', 'shampoo'] },
+      { id: 'skincare', bn: 'লোশন, জেলি, ক্রিম ও হ্যান্ডওয়াশ', en: 'Lotion, Cream & Handwash', keywords: ['লোশন', 'জেলি', 'ক্রিম', 'ফেসওয়াশ', 'হ্যান্ডওয়াশ', 'পন্ডস', 'ভ্যাসলিন', 'মেরিল', 'তিব্বত', 'lotion', 'jelly', 'cream', 'handwash'] },
     ],
   },
   toothpaste: {
@@ -516,11 +527,20 @@ export const LOCAL_PRODUCT_CATEGORIES: LocalCategoryDef[] = [
   {
     id: 'local_oil',
     categories: ['oil'],
-    bn: 'ড্রামের ও খোলা তেল',
-    en: 'Drum & Loose Oil',
+    bn: 'ড্রামের ও খোলা ভোজ্য তেল',
+    en: 'Drum & Loose Edible Oil',
     subtitleBn: 'ড্রামের খোলা সয়াবিন তেল, সুপার পাম অয়েল, ঘানি ভাঙা সরিষার তেল, খোলা ডালডা',
     subtitleEn: 'Drum Soybean Oil, Super Palm Oil, Cold-Pressed Mustard Oil, Loose Dalda',
     imageGroup: 'oil_spices',
+  },
+  {
+    id: 'local_hair_oil',
+    categories: ['hair_oil'],
+    bn: 'খোলা নারিকেল ও ব্যবহারিক তেল',
+    en: 'Loose Coconut & Hair Oil',
+    subtitleBn: 'খোলা নারিকেল তেল, তিলের তেল, কদুর তেল ও ঘানি সরিষার মাথার তেল',
+    subtitleEn: 'Loose Coconut Oil, Sesame Oil, Kodu Oil & Cold-Pressed Hair Oil',
+    imageGroup: 'personal_care',
   },
   {
     id: 'local_milk',
@@ -1669,7 +1689,7 @@ export const BD_GROCERY_CATALOG: MasterGroceryItem[] = [
     nameEn: 'Parachute Coconut Oil (200 ml)',
     company: 'মেরিকো বাংলাদেশ (প্যারাসুট)',
     barcode: '8941101301038',
-    category: 'shampoo',
+    category: 'hair_oil',
     unit: 'bottle',
     purchasePrice: 138,
     sellingPrice: 155,
@@ -1957,17 +1977,17 @@ export const BD_GROCERY_CATALOG: MasterGroceryItem[] = [
   // --- ব্যবহারিক তেল (Hair & Personal Care Oils) ---
   {
     id: 'bd_hair_parachute_200',
-    name: 'প্যারাসুট খাঁটি নারিকেল তেল (২০০ মিলি)',
-    nameEn: 'Parachute Coconut Oil 200ml',
+    name: 'প্যারাসুট খাঁটি নারিকেল তেল (২৫০ মিলি)',
+    nameEn: 'Parachute Coconut Oil 250ml',
     company: 'Marico Bangladesh',
     barcode: '8941102003015',
-    category: 'shampoo',
+    category: 'hair_oil',
     unit: 'বোতল',
-    purchasePrice: 145,
-    sellingPrice: 170,
+    purchasePrice: 175,
+    sellingPrice: 205,
     minStock: 10,
     imageGroup: 'personal_care',
-    packBadge: '২০০ মিলি',
+    packBadge: '২৫০ মিলি',
     accentBg: 'bg-blue-100 text-blue-900',
   },
   {
@@ -1976,7 +1996,7 @@ export const BD_GROCERY_CATALOG: MasterGroceryItem[] = [
     nameEn: 'Jui Coconut Oil 200ml',
     company: 'Square Toiletries Ltd.',
     barcode: '8941102003022',
-    category: 'shampoo',
+    category: 'hair_oil',
     unit: 'বোতল',
     purchasePrice: 135,
     sellingPrice: 160,
@@ -1991,7 +2011,7 @@ export const BD_GROCERY_CATALOG: MasterGroceryItem[] = [
     nameEn: 'Hasnahena Hair Oil 100ml',
     company: 'দেশীয় কসমেটিক্স',
     barcode: '8941102003039',
-    category: 'shampoo',
+    category: 'hair_oil',
     unit: 'বোতল',
     purchasePrice: 65,
     sellingPrice: 80,
@@ -3199,4 +3219,5 @@ export const BD_GROCERY_CATALOG: MasterGroceryItem[] = [
     accentBg: 'bg-amber-100 text-amber-900',
     productType: 'local',
   },
+  ...BD_GROCERY_CATALOG_EXTRA,
 ];
