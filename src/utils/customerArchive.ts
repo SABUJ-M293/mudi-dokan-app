@@ -1,7 +1,15 @@
-import { BusinessNote } from '../types';
+import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { db } from '../firebase';
+import { BusinessNote, StoreConfig } from '../types';
+import { saveProductMetaOverride, ProductMetaOverride, getStoreProductMetaMap } from './productMeta';
+import { saveCustomerMetaOverride, CustomerMetaOverride, getStoreCustomerMetaMap } from './customerMeta';
 
 export const ARCHIVE_NOTE_PREFIX = '__CUST_ARCHIVE__:';
 export const CASHBOX_CLOSE_NOTE_PREFIX = '__CASHBOX_CLOSE__:';
+export const SYS_COOWNER_PREFIX = '__SYS_COOWNER__:';
+export const SYS_PMETA_PREFIX = '__SYS_PMETA__:';
+export const SYS_CMETA_PREFIX = '__SYS_CMETA__:';
+export const SYS_DEMO_TEMP_PREFIX = '__SYS_DEMO_TEMP__:';
 
 export interface CustomerArchiveCycle {
   id: string;
@@ -34,8 +42,191 @@ const localCashboxCloseKey = (storeId: string) => `mudi_cashbox_closes_${storeId
 export function isSystemArchiveNote(note: Pick<BusinessNote, 'title'>): boolean {
   return Boolean(
     note.title &&
-      (note.title.startsWith(ARCHIVE_NOTE_PREFIX) || note.title.startsWith(CASHBOX_CLOSE_NOTE_PREFIX))
+      (note.title.startsWith(ARCHIVE_NOTE_PREFIX) ||
+        note.title.startsWith(CASHBOX_CLOSE_NOTE_PREFIX) ||
+        note.title.startsWith(SYS_COOWNER_PREFIX) ||
+        note.title.startsWith(SYS_PMETA_PREFIX) ||
+        note.title.startsWith(SYS_CMETA_PREFIX) ||
+        note.title.startsWith(SYS_DEMO_TEMP_PREFIX))
   );
+}
+
+export function extractCoOwnerEmailsFromNotes(notes: BusinessNote[]): string[] {
+  const result = new Set<string>();
+  notes.forEach((n) => {
+    if (!n.title || !n.title.startsWith(SYS_COOWNER_PREFIX) || !n.content) return;
+    try {
+      const parsed = JSON.parse(n.content) as { emails?: string[] };
+      if (Array.isArray(parsed.emails)) {
+        parsed.emails.forEach((e) => {
+          const clean = String(e || '').trim().toLowerCase();
+          if (clean.includes('@')) result.add(clean);
+        });
+      }
+    } catch {
+      // ignore malformed co-owner system note
+    }
+  });
+  return Array.from(result);
+}
+
+function safeDocSlug(raw: string): string {
+  let hash = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    hash = (hash * 31 + raw.charCodeAt(i)) >>> 0;
+  }
+  const ascii = raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24);
+  return `${ascii || 'k'}_${hash.toString(36)}`;
+}
+
+export async function syncSharedProductMetaNote(
+  store: Pick<StoreConfig, 'id' | 'ownerUid' | 'ownerEmail' | 'coOwnerEmails' | 'managerEmails' | 'salesmanEmails' | 'authorizedEmails'>,
+  productKey: string,
+  meta: ProductMetaOverride
+): Promise<void> {
+  if (!store?.id || !productKey) return;
+  try {
+    const payload: Record<string, unknown> = {};
+    if (meta.name) payload.nm = meta.name.trim().slice(0, 100);
+    if (meta.company) payload.cp = meta.company.trim().slice(0, 100);
+    if (meta.barcode) payload.bc = meta.barcode.trim().slice(0, 100);
+    if (meta.category) payload.ct = meta.category.trim().slice(0, 40);
+    if (meta.unit) payload.un = meta.unit.trim().slice(0, 20);
+    if (meta.purchasePrice !== undefined) payload.pp = Number(meta.purchasePrice) || 0;
+    if (meta.sellingPrice !== undefined) payload.sp = Number(meta.sellingPrice) || 0;
+    if (meta.defaultDiscount !== undefined) payload.dd = Number(meta.defaultDiscount) || 0;
+    if (Object.keys(payload).length === 0) return;
+
+    const authEmails = Array.from(
+      new Set(
+        [
+          store.ownerEmail,
+          ...(store.coOwnerEmails || []),
+          ...(store.managerEmails || []),
+          ...(store.salesmanEmails || []),
+          ...(store.authorizedEmails || []),
+        ]
+          .map((e) => (e || '').trim().toLowerCase())
+          .filter(Boolean)
+      )
+    ).slice(0, 35);
+
+    const ts = serverTimestamp();
+    await setDoc(
+      doc(db, 'stores', store.id, 'notes', `__sys_pm_${safeDocSlug(productKey)}`),
+      {
+        ownerUid: store.ownerUid,
+        title: `${SYS_PMETA_PREFIX}${productKey}`.slice(0, 155),
+        content: JSON.stringify(payload).slice(0, 990),
+        date: new Date().toISOString().slice(0, 10),
+        done: true,
+        authorizedEmails: authEmails,
+        createdAt: ts,
+        updatedAt: ts,
+      },
+      { merge: true }
+    );
+  } catch {
+    // non-fatal metadata sync fallback
+  }
+}
+
+export async function syncSharedCustomerMetaNote(
+  store: Pick<StoreConfig, 'id' | 'ownerUid' | 'ownerEmail' | 'coOwnerEmails' | 'managerEmails' | 'salesmanEmails' | 'authorizedEmails'>,
+  customerId: string,
+  meta: CustomerMetaOverride
+): Promise<void> {
+  if (!store?.id || !customerId || !meta.serialNo) return;
+  try {
+    const authEmails = Array.from(
+      new Set(
+        [
+          store.ownerEmail,
+          ...(store.coOwnerEmails || []),
+          ...(store.managerEmails || []),
+          ...(store.salesmanEmails || []),
+          ...(store.authorizedEmails || []),
+        ]
+          .map((e) => (e || '').trim().toLowerCase())
+          .filter(Boolean)
+      )
+    ).slice(0, 35);
+
+    const ts = serverTimestamp();
+    await setDoc(
+      doc(db, 'stores', store.id, 'notes', `__sys_cm_${safeDocSlug(customerId)}`),
+      {
+        ownerUid: store.ownerUid,
+        title: `${SYS_CMETA_PREFIX}${customerId}`.slice(0, 155),
+        content: JSON.stringify({ sn: meta.serialNo.trim().slice(0, 20) }).slice(0, 990),
+        date: new Date().toISOString().slice(0, 10),
+        done: true,
+        authorizedEmails: authEmails,
+        createdAt: ts,
+        updatedAt: ts,
+      },
+      { merge: true }
+    );
+  } catch {
+    // non-fatal metadata sync fallback
+  }
+}
+
+export function applySharedMetaFromNotes(storeId: string, notes: BusinessNote[]): void {
+  if (!storeId || notes.length === 0) return;
+  const prodMap = getStoreProductMetaMap(storeId);
+  const custMap = getStoreCustomerMetaMap(storeId);
+
+  notes.forEach((n) => {
+    if (!n.title || !n.content) return;
+    if (n.title.startsWith(SYS_PMETA_PREFIX)) {
+      const key = n.title.slice(SYS_PMETA_PREFIX.length);
+      if (!key) return;
+      try {
+        const d = JSON.parse(n.content) as {
+          nm?: string;
+          cp?: string;
+          bc?: string;
+          ct?: string;
+          un?: string;
+          pp?: number;
+          sp?: number;
+          dd?: number;
+        };
+        const existing = prodMap[key];
+        const changed =
+          (d.nm && d.nm !== existing?.name) ||
+          (d.cp && d.cp !== existing?.company) ||
+          (d.bc && d.bc !== existing?.barcode) ||
+          (d.dd !== undefined && d.dd !== existing?.defaultDiscount);
+        if (changed) {
+          saveProductMetaOverride(storeId, key, {
+            name: d.nm,
+            company: d.cp,
+            barcode: d.bc,
+            category: d.ct,
+            unit: d.un,
+            purchasePrice: d.pp,
+            sellingPrice: d.sp,
+            defaultDiscount: d.dd,
+          });
+        }
+      } catch {
+        // ignore malformed shared product meta
+      }
+    } else if (n.title.startsWith(SYS_CMETA_PREFIX)) {
+      const customerId = n.title.slice(SYS_CMETA_PREFIX.length);
+      if (!customerId) return;
+      try {
+        const d = JSON.parse(n.content) as { sn?: string };
+        if (d.sn && d.sn !== custMap[customerId]?.serialNo) {
+          saveCustomerMetaOverride(storeId, customerId, { serialNo: d.sn });
+        }
+      } catch {
+        // ignore malformed shared customer meta
+      }
+    }
+  });
 }
 
 export function getDocTimestampMs(id: string, createdAt?: unknown): number {

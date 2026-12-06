@@ -17,6 +17,8 @@ import {
   X,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
+import { getStoreEmailLists } from '../data/seedStore';
+import { syncSharedProductMetaNote } from '../utils/customerArchive';
 import { Language, Product, Purchase, StoreConfig, Supplier } from '../types';
 import { CATEGORIES, UNITS, formatMoney, generateDocId, getCategoryLabel, getTodayISO } from '../i18n';
 import { BD_GROCERY_CATALOG, CATEGORY_IMAGES } from '../data/bdGroceryCatalog';
@@ -721,8 +723,7 @@ export const PurchasesView: React.FC<Props> = ({
       return;
     }
 
-    const mgrEmails = Array.from(new Set([store.ownerEmail, ...(store.managerEmails || [])])).slice(0, 10);
-    const authEmails = store.authorizedEmails?.length ? store.authorizedEmails : [store.ownerEmail];
+    const { supManagerEmails: mgrEmails, authorizedEmails: authEmails } = getStoreEmailLists(store);
 
     const existingSup = suppliers.find(
       (s) =>
@@ -813,9 +814,11 @@ export const PurchasesView: React.FC<Props> = ({
         };
         saveProductMetaOverride(store.id, existingProd.id, metaPayload);
         saveProductMetaOverride(store.id, item.name.trim().toLowerCase(), metaPayload);
+        void syncSharedProductMetaNote(store, existingProd.id, metaPayload);
         if (item.barcode?.trim()) {
           const bcKey = `bc_${bnToEnDigits(normalizeScannedBarcodeText(item.barcode)).toLowerCase()}`;
           saveProductMetaOverride(store.id, bcKey, metaPayload);
+          void syncSharedProductMetaNote(store, bcKey, metaPayload);
         }
       } else {
         const newProdId = item.catalogId || generateDocId('prod');
@@ -849,9 +852,11 @@ export const PurchasesView: React.FC<Props> = ({
         };
         saveProductMetaOverride(store.id, newProdId, metaPayload);
         saveProductMetaOverride(store.id, item.name.trim().toLowerCase(), metaPayload);
+        void syncSharedProductMetaNote(store, newProdId, metaPayload);
         if (item.barcode?.trim()) {
           const bcKey = `bc_${bnToEnDigits(normalizeScannedBarcodeText(item.barcode)).toLowerCase()}`;
           saveProductMetaOverride(store.id, bcKey, metaPayload);
+          void syncSharedProductMetaNote(store, bcKey, metaPayload);
         }
       }
     });

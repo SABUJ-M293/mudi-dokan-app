@@ -2,6 +2,8 @@ import React, { Suspense, lazy, useRef, useState } from 'react';
 import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import { DownloadCloud, Edit2, ImagePlus, Plus, ScanBarcode, Search, Tag, Trash2 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
+import { getStoreEmailLists } from '../data/seedStore';
+import { syncSharedProductMetaNote } from '../utils/customerArchive';
 import { Language, Product, StoreConfig, UserRole } from '../types';
 import { CATEGORIES, UNITS, formatMoney, generateDocId, getCategoryLabel } from '../i18n';
 import { BD_GROCERY_CATALOG, CATEGORY_IMAGES } from '../data/bdGroceryCatalog';
@@ -154,7 +156,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
 
     try {
       const ts = serverTimestamp();
-      const authEmails = store.authorizedEmails?.length ? store.authorizedEmails : [store.ownerEmail];
+      const { authorizedEmails: authEmails } = getStoreEmailLists(store);
       const chunkSize = 40;
       for (let i = 0; i < missing.length; i += chunkSize) {
         const batch = writeBatch(db);
@@ -219,7 +221,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
       } else {
         await setDoc(doc(db, 'stores', store.id, 'products', targetId), {
           ownerUid: store.ownerUid,
-          authorizedEmails: store.authorizedEmails?.length ? store.authorizedEmails : [store.ownerEmail],
+          authorizedEmails: getStoreEmailLists(store).authorizedEmails,
           ...payload,
           createdAt: ts,
         });
@@ -239,12 +241,11 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
       };
       saveProductMetaOverride(store.id, targetId, metaPayload);
       saveProductMetaOverride(store.id, cleanName.toLowerCase(), metaPayload);
+      void syncSharedProductMetaNote(store, targetId, metaPayload);
       if (cleanBarcode) {
-        saveProductMetaOverride(
-          store.id,
-          `bc_${bnToEnDigits(cleanBarcode).toLowerCase()}`,
-          metaPayload
-        );
+        const bcKey = `bc_${bnToEnDigits(cleanBarcode).toLowerCase()}`;
+        saveProductMetaOverride(store.id, bcKey, metaPayload);
+        void syncSharedProductMetaNote(store, bcKey, metaPayload);
       }
       setShowModal(false);
       onToast(lang === 'bn' ? 'পণ্য সংরক্ষিত হয়েছে' : 'Product saved');

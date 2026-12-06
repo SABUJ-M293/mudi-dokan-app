@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
+import { getStoreEmailLists } from '../data/seedStore';
 import { BusinessNote, CashboxEntry, CustomerPayment, Language, Sale, StoreConfig } from '../types';
 import { formatMoney, generateDocId, getTodayISO } from '../i18n';
 import { PinConfirmModal } from './PinConfirmModal';
@@ -547,7 +548,7 @@ export const CashboxView: React.FC<Props> = ({
     const batch = writeBatch(db);
     const ts = serverTimestamp();
     const baseTs = Math.max(Date.now(), openCutoffMs + 50);
-    const authEmails = store.authorizedEmails?.length ? store.authorizedEmails : [store.ownerEmail];
+    const { authorizedEmails: authEmails } = getStoreEmailLists(store);
     const cleanNote = note.trim().slice(0, 240);
 
     let storedType: 'in' | 'out' = 'out';
@@ -712,7 +713,7 @@ export const CashboxView: React.FC<Props> = ({
     const closedAtMs = Math.max(nowMs, maxEntryTs) + 10;
     const closeDate = closeDateInput || today;
     const cycleId = `cbc_${nowMs}_${Math.random().toString(36).slice(2, 6)}`;
-    const authEmails = store.authorizedEmails?.length ? store.authorizedEmails : [store.ownerEmail];
+    const { authorizedEmails: authEmails } = getStoreEmailLists(store);
 
     const summarySnapshot = buildSummaryVoucherData(openOutEntries, {
       title: lang === 'bn' ? 'মোট খরচের সামারি ভাউচার (হিসাব ক্লোজ)' : 'Closed Expense Summary Voucher',

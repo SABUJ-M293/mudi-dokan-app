@@ -17,6 +17,7 @@ import {
   BarChart3,
   Bell,
   Building2,
+  Calendar,
   CheckCircle2,
   Clock,
   ExternalLink,
@@ -54,6 +55,7 @@ import {
 } from './firebase';
 import { bnToEnDigits } from './utils/numberInput';
 import { resolveCustomerIdentity } from './utils/customerMeta';
+import { applySharedMetaFromNotes, extractCoOwnerEmailsFromNotes } from './utils/customerArchive';
 import {
   ApprovalRequest,
   BranchSnapshot,
@@ -226,6 +228,8 @@ export default function App() {
   const [branchDataMap, setBranchDataMap] = useState<Record<string, BranchSnapshot>>({});
   const [selectedStoreId, setSelectedStoreId] = useState<string>('ALL');
   const [activeTab, setActiveTab] = useState<TabId>('dashboard');
+  const [customerFilter, setCustomerFilter] = useState<'all' | 'temp_credit' | 'monthly_credit' | 'overdue'>('monthly_credit');
+  const [customerFilterNonce, setCustomerFilterNonce] = useState(0);
 
   const [activeVoucher, setActiveVoucher] = useState<PrintableVoucher | null>(null);
   const [showSettings, setShowSettings] = useState(false);
@@ -276,21 +280,24 @@ export default function App() {
         }
       });
     });
-    const sorted = Array.from(mergedMap.values())
-      .sort((a, b) => (a.branchNumber || 1) - (b.branchNumber || 1))
-      .slice(0, 2);
+    const sorted = Array.from(mergedMap.values()).sort((a, b) => {
+      const aShared = a.ownerUid !== uid ? 0 : 1;
+      const bShared = b.ownerUid !== uid ? 0 : 1;
+      if (aShared !== bShared) return aShared - bShared;
+      return (a.branchNumber || 1) - (b.branchNumber || 1);
+    });
     if (sorted.length > 0) {
       setStores(sorted);
     }
     return sorted;
   };
 
-  const runSeedForUser = async (targetUser: User, customOwnerPin?: string) => {
+  const runSeedForUser = async (targetUser: User, customOwnerPin?: string, role?: UserRole) => {
     setSeeding(true);
     setSeedError(null);
     try {
       const { ensureMultiBranchSeeded } = await import('./data/seedStore');
-      await ensureMultiBranchSeeded(targetUser.uid, targetUser.email || '', customOwnerPin);
+      await ensureMultiBranchSeeded(targetUser.uid, targetUser.email || '', customOwnerPin, role);
       localStorage.setItem(`mudi_seeded_v2_${targetUser.uid}`, '1');
       await hydrateStoresNow(targetUser);
     } catch (err) {
@@ -328,7 +335,7 @@ export default function App() {
 
       const shouldSeedAsOwner = prof?.role === 'owner' || (!prof && !req);
       if (shouldSeedAsOwner) {
-        await runSeedForUser(targetUser, customOwnerPin);
+        await runSeedForUser(targetUser, customOwnerPin, prof?.role);
       } else {
         await hydrateStoresNow(targetUser);
         setSeeding(false);
@@ -428,9 +435,12 @@ export default function App() {
           mergedMap.set(s.id, s);
         }
       });
-      const sorted = Array.from(mergedMap.values())
-        .sort((a, b) => (a.branchNumber || 1) - (b.branchNumber || 1))
-        .slice(0, 2);
+      const sorted = Array.from(mergedMap.values()).sort((a, b) => {
+        const aShared = a.ownerUid !== uid ? 0 : 1;
+        const bShared = b.ownerUid !== uid ? 0 : 1;
+        if (aShared !== bShared) return aShared - bShared;
+        return (a.branchNumber || 1) - (b.branchNumber || 1);
+      });
       setStores(sorted);
     };
 
@@ -483,20 +493,31 @@ export default function App() {
     };
   }, [authReady, user]);
 
-  // Determine user's highest role for each store and overall
+  // Determine user's highest role for each store and overall (Primary Owner OR Live Co-Owner)
   const userEmailLower = (user?.email || '').trim().toLowerCase();
+  const isUserCoOwnerOnStore = (st: StoreConfig) => {
+    if (!userEmailLower) return false;
+    if ((st.coOwnerEmails || []).some((e) => e.trim().toLowerCase() === userEmailLower)) return true;
+    const noteCoOwners = extractCoOwnerEmailsFromNotes(branchDataMap[st.id]?.notes || []);
+    return noteCoOwners.includes(userEmailLower);
+  };
+
   const ownedStores = useMemo(
+    () => (user ? stores.filter((s) => s.ownerUid === user.uid || isUserCoOwnerOnStore(s)) : []),
+    [stores, user, userEmailLower, branchDataMap]
+  );
+  const primaryOwnedStores = useMemo(
     () => (user ? stores.filter((s) => s.ownerUid === user.uid) : []),
     [stores, user]
   );
   const isOwnerAny = ownedStores.length > 0;
   const needsFirstPinSetup = Boolean(
     user &&
-      isOwnerAny &&
+      primaryOwnedStores.length > 0 &&
       !seeding &&
       !pinSetupDismissed &&
       localStorage.getItem(`mudi_pin_configured_${user.uid}`) !== '1' &&
-      ownedStores.every((s) => !s.ownerPin || s.ownerPin === '1234')
+      primaryOwnedStores.every((s) => !s.ownerPin || s.ownerPin === '1234')
   );
 
   // Step-by-step Back / Backspace handler (Modals -> Customer Detail -> Home -> All Stores -> Exit Prompt)
@@ -601,8 +622,18 @@ export default function App() {
     return () => unsub();
   }, [authReady, user, isOwnerAny, userEmailLower]);
 
-  // Subscribe to subcollections for each accessible store based on role
-  const storeIdsKey = stores.map((s) => `${s.id}:${s.ownerUid}:${(s.managerEmails || []).length}`).join('|');
+  // Subscribe to subcollections for each accessible store based on role (Owner / Co-Owner / Manager / Salesman)
+  const storeIdsKey = stores
+    .map(
+      (s) =>
+        `${s.id}:${s.ownerUid}:${(s.coOwnerEmails || []).join(',')}:${(s.managerEmails || []).length}`
+    )
+    .join('|');
+  const coOwnerNotesSig = stores
+    .map((s) =>
+      extractCoOwnerEmailsFromNotes(branchDataMap[s.id]?.notes || []).includes(userEmailLower) ? '1' : '0'
+    )
+    .join('');
 
   useEffect(() => {
     if (!authReady || !user || stores.length === 0) return;
@@ -640,8 +671,11 @@ export default function App() {
 
     stores.forEach((st) => {
       const storeId = st.id;
-      const isStoreOwner = st.ownerUid === user.uid;
-      const isStoreManager = (st.managerEmails || []).includes(userEmailLower);
+      const isPrimaryOwner = st.ownerUid === user.uid;
+      const isCoOwner =
+        (st.coOwnerEmails || []).some((e) => e.trim().toLowerCase() === userEmailLower) ||
+        extractCoOwnerEmailsFromNotes(branchDataMap[storeId]?.notes || []).includes(userEmailLower);
+      const isStoreManager = (st.managerEmails || []).some((e) => e.trim().toLowerCase() === userEmailLower);
 
       const patchBranch = (updater: (curr: BranchSnapshot) => BranchSnapshot) => {
         pendingPatches.push({ storeId, store: st, updater });
@@ -652,7 +686,7 @@ export default function App() {
 
       const watchCol = <T extends { id: string }>(
         colName: string,
-        fieldName: 'authorizedEmails' | 'managerEmails' | 'ownerUid',
+        fieldName: 'authorizedEmails' | 'managerEmails' | 'ownerEmails' | 'ownerUid',
         filterVal: string,
         apply: (curr: BranchSnapshot, list: T[]) => BranchSnapshot
       ) => {
@@ -665,16 +699,21 @@ export default function App() {
             q,
             (snap) => {
               const list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as T));
+              if (colName === 'notes') {
+                applySharedMetaFromNotes(storeId, list as unknown as BusinessNote[]);
+              }
               patchBranch((curr) => apply(curr, list));
             },
-            (err) => handleFirestoreError(err, OperationType.LIST, `stores/${storeId}/${colName}`)
+            (err) => {
+              console.warn(`Live listener warning (${storeId}/${colName}):`, err);
+            }
           )
         );
       };
 
-      // Shared branch collections (Owner + Manager + Salesman)
-      const listField = isStoreOwner ? 'ownerUid' : 'authorizedEmails';
-      const listVal = isStoreOwner ? user.uid : userEmailLower;
+      // Shared branch collections (Primary Owner + Co-Owner + Manager + Salesman)
+      const listField = isPrimaryOwner ? 'ownerUid' : 'authorizedEmails';
+      const listVal = isPrimaryOwner ? user.uid : userEmailLower;
 
       watchCol<StaffMember>('staff', listField, listVal, (c, staff) => ({ ...c, staff }));
       watchCol<Product>('products', listField, listVal, (c, products) => ({ ...c, products }));
@@ -684,15 +723,15 @@ export default function App() {
       watchCol<CashboxEntry>('cashbox', listField, listVal, (c, cashbox) => ({ ...c, cashbox }));
       watchCol<BusinessNote>('notes', listField, listVal, (c, notes) => ({ ...c, notes }));
 
-      // Manager + Owner only collections
-      if (isStoreOwner || isStoreManager) {
-        const mgrField = isStoreOwner ? 'ownerUid' : 'managerEmails';
+      // Owner + Co-Owner + Manager collections
+      if (isPrimaryOwner || isCoOwner || isStoreManager) {
+        const mgrField = isPrimaryOwner ? 'ownerUid' : 'managerEmails';
         watchCol<Supplier>('suppliers', mgrField, listVal, (c, suppliers) => ({ ...c, suppliers }));
         watchCol<Purchase>('purchases', mgrField, listVal, (c, purchases) => ({ ...c, purchases }));
       }
 
-      // Strictly Owner-only collections
-      if (isStoreOwner) {
+      // Owner & Co-Owner finance collections
+      if (isPrimaryOwner || isCoOwner) {
         unsubs.push(
           onSnapshot(
             doc(db, 'stores', storeId, 'ownerFinance', 'summary'),
@@ -701,10 +740,17 @@ export default function App() {
                 patchBranch((c) => ({ ...c, ownerFinance: snap.data() as OwnerFinance }));
               }
             },
-            (err) => handleFirestoreError(err, OperationType.GET, `stores/${storeId}/ownerFinance/summary`)
+            (err) => {
+              console.warn(`Owner finance listener warning (${storeId}):`, err);
+            }
           )
         );
-        watchCol<CapitalLog>('capitalLogs', 'ownerUid', user.uid, (c, capitalLogs) => ({ ...c, capitalLogs }));
+        watchCol<CapitalLog>(
+          'capitalLogs',
+          isPrimaryOwner ? 'ownerUid' : 'ownerEmails',
+          isPrimaryOwner ? user.uid : userEmailLower,
+          (c, capitalLogs) => ({ ...c, capitalLogs })
+        );
       }
     });
 
@@ -712,7 +758,7 @@ export default function App() {
       if (rafId) cancelAnimationFrame(rafId);
       unsubs.forEach((fn) => fn());
     };
-  }, [authReady, user, userEmailLower, storeIdsKey]);
+  }, [authReady, user, userEmailLower, storeIdsKey, coOwnerNotesSig]);
 
   // Keep selectedStoreId coherent with user role
   useEffect(() => {
@@ -1127,7 +1173,7 @@ export default function App() {
               </p>
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1 text-left">
                 <div><span className="font-semibold">{lang === 'bn' ? 'নাম:' : 'Name:'}</span> {myApprovalRequest.name}</div>
-                <div><span className="font-semibold">{lang === 'bn' ? 'পদবি:' : 'Role:'}</span> {myApprovalRequest.role === 'manager' ? (lang === 'bn' ? 'ম্যানেজার' : 'Manager') : lang === 'bn' ? 'সেলসম্যান' : 'Salesman'} ({lang === 'bn' ? `শাখা ${myApprovalRequest.branchNumber}` : `Branch ${myApprovalRequest.branchNumber}`})</div>
+                <div><span className="font-semibold">{lang === 'bn' ? 'পদবি:' : 'Role:'}</span> {myApprovalRequest.role === 'co_owner' ? (lang === 'bn' ? 'সহ-মালিক (পার্টনার)' : 'Co-Owner') : myApprovalRequest.role === 'manager' ? (lang === 'bn' ? 'ম্যানেজার' : 'Manager') : lang === 'bn' ? 'সেলসম্যান' : 'Salesman'} ({lang === 'bn' ? `শাখা ${myApprovalRequest.branchNumber}` : `Branch ${myApprovalRequest.branchNumber}`})</div>
                 <div><span className="font-semibold">{lang === 'bn' ? 'জিমেইল:' : 'Gmail:'}</span> <span className="font-mono">{myApprovalRequest.email}</span></div>
               </div>
             </div>
@@ -1363,10 +1409,13 @@ export default function App() {
     (selectedStoreId !== 'ALL' ? branches.find((b) => b.store.id === selectedStoreId) : null) || branches[0];
   const store = activeBranchSnapshot.store;
 
+  const isStorePrimaryOrCoOwner =
+    store.ownerUid === user.uid || isUserCoOwnerOnStore(store);
+
   const currentRole: UserRole =
-    store.ownerUid === user.uid
+    isStorePrimaryOrCoOwner
       ? 'owner'
-      : (store.managerEmails || []).includes(userEmailLower)
+      : (store.managerEmails || []).some((e) => e.trim().toLowerCase() === userEmailLower)
       ? 'manager'
       : 'salesman';
 
@@ -1387,19 +1436,60 @@ export default function App() {
 
   const navItems = allNavItems.filter((item) => item.roles.includes(currentRole));
 
-  const mobileTabs: { id: TabId; label: string; icon: React.ReactNode }[] = [
-    { id: 'dashboard', label: t.navDashboard, icon: <Home className="w-5 h-5" /> },
-    { id: 'pos', label: lang === 'bn' ? 'বিক্রি' : 'POS', icon: <ShoppingCart className="w-5 h-5" /> },
-    { id: 'customers', label: lang === 'bn' ? 'বাকি' : 'Due', icon: <Users className="w-5 h-5" /> },
-    ...(currentRole === 'owner'
-      ? [{ id: 'staff' as TabId, label: lang === 'bn' ? 'শাখা/স্টাফ' : 'Staff', icon: <UserCog className="w-5 h-5" /> }]
-      : [{ id: 'cashbox' as TabId, label: lang === 'bn' ? 'ক্যাশ' : 'Cash', icon: <Wallet className="w-5 h-5" /> }]),
-    { id: 'reports', label: lang === 'bn' ? 'রিপোর্ট' : 'Reports', icon: <BarChart3 className="w-5 h-5" /> },
+  const openCustomersWithFilter = (f: 'all' | 'temp_credit' | 'monthly_credit' | 'overdue') => {
+    setCustomerFilter(f);
+    setCustomerFilterNonce((n) => n + 1);
+    setActiveTab('customers');
+    setMobileSidebarOpen(false);
+    if (selectedStoreId === 'ALL') {
+      setSelectedStoreId(branches[0].store.id);
+    }
+  };
+
+  const mobileTabs: {
+    key: string;
+    label: string;
+    icon: React.ReactNode;
+    isActive: boolean;
+    onClick: () => void;
+  }[] = [
+    {
+      key: 'dashboard',
+      label: lang === 'bn' ? 'হোম' : 'Home',
+      icon: <Home className="w-5 h-5" />,
+      isActive: activeTab === 'dashboard',
+      onClick: () => handleNavClick('dashboard'),
+    },
+    {
+      key: 'pos',
+      label: lang === 'bn' ? 'বিক্রি' : 'Sales',
+      icon: <ShoppingCart className="w-5 h-5" />,
+      isActive: activeTab === 'pos',
+      onClick: () => handleNavClick('pos'),
+    },
+    {
+      key: 'temp_credit',
+      label: lang === 'bn' ? 'সাময়িক বাকি' : 'Temp Due',
+      icon: <Clock className="w-5 h-5" />,
+      isActive: activeTab === 'customers' && customerFilter === 'temp_credit',
+      onClick: () => openCustomersWithFilter('temp_credit'),
+    },
+    {
+      key: 'monthly_credit',
+      label: lang === 'bn' ? 'মাসিক বাকি' : 'Monthly Due',
+      icon: <Calendar className="w-5 h-5" />,
+      isActive: activeTab === 'customers' && customerFilter !== 'temp_credit',
+      onClick: () => openCustomersWithFilter('monthly_credit'),
+    },
   ];
 
   const handleNavClick = (tabId: TabId) => {
     setActiveTab(tabId);
     setMobileSidebarOpen(false);
+    if (tabId === 'customers') {
+      setCustomerFilter('monthly_credit');
+      setCustomerFilterNonce((n) => n + 1);
+    }
     // If Owner is in Consolidated "ALL" mode and switches to an operational tab (POS, Purchases, etc.), focus Branch 1 cleanly
     if (selectedStoreId === 'ALL' && tabId !== 'dashboard' && tabId !== 'staff') {
       setSelectedStoreId(branches[0].store.id);
@@ -1421,6 +1511,12 @@ export default function App() {
 
   const pendingApprovalCount = ownerApprovalRequests.filter((r) => r.status === 'pending').length;
   const currentNav = navItems.find((n) => n.id === activeTab) || navItems[0];
+  const headerTitle =
+    activeTab === 'customers' && customerFilter === 'temp_credit'
+      ? lang === 'bn'
+        ? 'সাময়িক বাকি'
+        : 'Temp Due'
+      : currentNav?.label;
 
   return (
     <div className="min-h-screen flex flex-col lg:flex-row bg-slate-50 text-slate-900">
@@ -1453,28 +1549,50 @@ export default function App() {
 
         <nav className="flex-1 px-3 py-3 space-y-1 overflow-y-auto">
           {navItems.map((item) => {
-            const active = activeTab === item.id;
+            const active =
+              item.id === 'customers'
+                ? activeTab === 'customers' && customerFilter !== 'temp_credit'
+                : activeTab === item.id;
             const showBadge = item.id === 'staff' && pendingApprovalCount > 0;
+            const tempActive = activeTab === 'customers' && customerFilter === 'temp_credit';
             return (
-              <button
-                key={item.id}
-                onClick={() => handleNavClick(item.id)}
-                className={`w-full min-h-[42px] px-3.5 py-2 rounded-xl flex items-center justify-between gap-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                  active
-                    ? 'bg-[#184453] text-white font-bold shadow-xs'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                }`}
-              >
-                <span className="flex items-center gap-3 min-w-0">
-                  <span className={active ? 'text-white' : 'text-slate-400'}>{item.icon}</span>
-                  <span className="truncate">{item.label}</span>
-                </span>
-                {showBadge && (
-                  <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-bold tabular-nums">
-                    {pendingApprovalCount}
+              <React.Fragment key={item.id}>
+                <button
+                  onClick={() => handleNavClick(item.id)}
+                  className={`w-full min-h-[44px] px-3.5 py-2 rounded-xl flex items-center justify-between gap-2 text-sm font-semibold transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-[#184453] text-white font-bold shadow-xs'
+                      : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                  }`}
+                >
+                  <span className="flex items-center gap-3 min-w-0">
+                    <span className={active ? 'text-white' : 'text-slate-400'}>{item.icon}</span>
+                    <span className="truncate">{item.label}</span>
                   </span>
+                  {showBadge && (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-bold tabular-nums">
+                      {pendingApprovalCount}
+                    </span>
+                  )}
+                </button>
+                {item.id === 'customers' && (
+                  <button
+                    onClick={() => openCustomersWithFilter('temp_credit')}
+                    className={`w-full min-h-[44px] px-3.5 py-2 rounded-xl flex items-center justify-between gap-2 text-sm font-semibold transition-colors whitespace-nowrap ${
+                      tempActive
+                        ? 'bg-[#184453] text-white font-bold shadow-xs'
+                        : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                    }`}
+                  >
+                    <span className="flex items-center gap-3 min-w-0">
+                      <span className={tempActive ? 'text-white' : 'text-slate-400'}>
+                        <Clock className="w-4 h-4" />
+                      </span>
+                      <span className="truncate">{lang === 'bn' ? 'সাময়িক বাকি' : 'Temp Due'}</span>
+                    </span>
+                  </button>
                 )}
-              </button>
+              </React.Fragment>
             );
           })}
         </nav>
@@ -1555,28 +1673,50 @@ export default function App() {
 
             <nav className="flex-1 px-3 py-3 space-y-1 overflow-y-auto">
               {navItems.map((item) => {
-                const active = activeTab === item.id;
+                const active =
+                  item.id === 'customers'
+                    ? activeTab === 'customers' && customerFilter !== 'temp_credit'
+                    : activeTab === item.id;
                 const showBadge = item.id === 'staff' && pendingApprovalCount > 0;
+                const tempActive = activeTab === 'customers' && customerFilter === 'temp_credit';
                 return (
-                  <button
-                    key={item.id}
-                    onClick={() => handleNavClick(item.id)}
-                    className={`w-full min-h-[42px] px-3.5 py-2 rounded-xl flex items-center justify-between gap-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                      active
-                        ? 'bg-[#184453] text-white font-bold shadow-xs'
-                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                    }`}
-                  >
-                    <span className="flex items-center gap-3 min-w-0">
-                      <span className={active ? 'text-white' : 'text-slate-400'}>{item.icon}</span>
-                      <span className="truncate">{item.label}</span>
-                    </span>
-                    {showBadge && (
-                      <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-bold tabular-nums">
-                        {pendingApprovalCount}
+                  <React.Fragment key={item.id}>
+                    <button
+                      onClick={() => handleNavClick(item.id)}
+                      className={`w-full min-h-[44px] px-3.5 py-2 rounded-xl flex items-center justify-between gap-2 text-sm font-semibold transition-colors whitespace-nowrap ${
+                        active
+                          ? 'bg-[#184453] text-white font-bold shadow-xs'
+                          : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                      }`}
+                    >
+                      <span className="flex items-center gap-3 min-w-0">
+                        <span className={active ? 'text-white' : 'text-slate-400'}>{item.icon}</span>
+                        <span className="truncate">{item.label}</span>
                       </span>
+                      {showBadge && (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-bold tabular-nums">
+                          {pendingApprovalCount}
+                        </span>
+                      )}
+                    </button>
+                    {item.id === 'customers' && (
+                      <button
+                        onClick={() => openCustomersWithFilter('temp_credit')}
+                        className={`w-full min-h-[44px] px-3.5 py-2 rounded-xl flex items-center justify-between gap-2 text-sm font-semibold transition-colors whitespace-nowrap ${
+                          tempActive
+                            ? 'bg-[#184453] text-white font-bold shadow-xs'
+                            : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                        }`}
+                      >
+                        <span className="flex items-center gap-3 min-w-0">
+                          <span className={tempActive ? 'text-white' : 'text-slate-400'}>
+                            <Clock className="w-4 h-4" />
+                          </span>
+                          <span className="truncate">{lang === 'bn' ? 'সাময়িক বাকি' : 'Temp Due'}</span>
+                        </span>
+                      </button>
                     )}
-                  </button>
+                  </React.Fragment>
                 );
               })}
             </nav>
@@ -1641,8 +1781,8 @@ export default function App() {
                 />
               </button>
               <div className="min-w-0">
-                <h1 className="text-sm lg:text-lg font-extrabold text-white tracking-tight truncate drop-shadow-xs">
-                  {currentNav?.label}
+                <h1 className="text-base sm:text-lg lg:text-xl font-extrabold text-white tracking-tight truncate drop-shadow-xs">
+                  {headerTitle}
                 </h1>
               </div>
             </div>
@@ -1698,7 +1838,7 @@ export default function App() {
                     setSelectedStoreId('ALL');
                     setActiveTab('dashboard');
                   }}
-                  className={`min-h-[32px] px-2.5 sm:px-3 py-1 rounded-xl text-[11px] sm:text-xs font-bold flex items-center gap-1.5 border transition-colors ${
+                  className={`min-h-[34px] px-2.5 sm:px-3 py-1 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-1.5 border transition-colors ${
                     selectedStoreId === 'ALL'
                       ? 'bg-indigo-700 border-indigo-500 text-white shadow-xs'
                       : 'bg-white border-slate-300 text-slate-800 hover:border-indigo-400'
@@ -1712,7 +1852,7 @@ export default function App() {
                   <button
                     key={s.id}
                     onClick={() => setSelectedStoreId(s.id)}
-                    className={`min-h-[32px] px-2.5 sm:px-3 py-1 rounded-xl text-[11px] sm:text-xs font-bold flex items-center gap-1.5 border transition-colors ${
+                    className={`min-h-[34px] px-2.5 sm:px-3 py-1 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-1.5 border transition-colors ${
                       selectedStoreId === s.id
                         ? 'bg-emerald-600 border-emerald-500 text-white shadow-xs'
                         : 'bg-white text-emerald-900 hover:bg-emerald-50 border-emerald-300'
@@ -1726,7 +1866,7 @@ export default function App() {
                 ))}
               </div>
             ) : (
-              <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+              <div className="flex items-center gap-2 text-xs sm:text-sm font-semibold text-slate-700">
                 <Store className="w-4 h-4 text-emerald-600" />
                 <span>{lang === 'bn' ? store.name : store.nameEn || store.name}</span>
                 <span className="text-slate-400">·</span>
@@ -1734,32 +1874,29 @@ export default function App() {
               </div>
             )}
 
-            <div className="text-[11px] font-medium text-slate-600 hidden md:block whitespace-nowrap">
+            <div className="text-xs font-medium text-slate-600 hidden md:block whitespace-nowrap">
               {user.email}
             </div>
           </div>
 
-          {/* 3rd Bar (Mobile): Home, Sales, Due, Branch/Staff, Reports */}
-          <nav className="lg:hidden bg-white border-b border-slate-200 grid grid-cols-5 items-stretch">
-            {mobileTabs.map((item) => {
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => handleNavClick(item.id)}
-                  className={`flex flex-col items-center justify-center py-2 px-0.5 min-h-[54px] border-b-2 transition-colors ${
-                    active
-                      ? 'text-[#184453] border-[#184453] bg-[#184453]/8'
-                      : 'text-slate-500 border-transparent hover:text-slate-800'
-                  }`}
-                >
-                  {item.icon}
-                  <span className="text-[10px] font-semibold mt-0.5 leading-tight text-center whitespace-nowrap">
-                    {item.label}
-                  </span>
-                </button>
-              );
-            })}
+          {/* 3rd Bar (Mobile & Quick Bar): Home, Sales, Temp Credit, Monthly Credit */}
+          <nav className="lg:hidden bg-white border-b border-slate-200 grid grid-cols-4 items-stretch">
+            {mobileTabs.map((item) => (
+              <button
+                key={item.key}
+                onClick={item.onClick}
+                className={`min-w-0 flex flex-col items-center justify-center py-2 px-1 min-h-[58px] border-b-2 transition-colors ${
+                  item.isActive
+                    ? 'text-[#184453] border-[#184453] bg-[#184453]/8'
+                    : 'text-slate-600 border-transparent hover:text-slate-900'
+                }`}
+              >
+                {item.icon}
+                <span className="text-xs sm:text-sm font-extrabold mt-1 leading-tight text-center truncate max-w-full">
+                  {item.label}
+                </span>
+              </button>
+            ))}
           </nav>
         </header>
 
@@ -1819,6 +1956,8 @@ export default function App() {
                     notes={activeBranchSnapshot.notes}
                     userRole={currentRole}
                     currentUserEmail={user.email || ''}
+                    externalFilter={customerFilter}
+                    filterNonce={customerFilterNonce}
                     lang={lang}
                     onOpenVoucher={(s) => setActiveVoucher(s)}
                     onRegisterBackHandler={(fn) => {

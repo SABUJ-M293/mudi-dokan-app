@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { CheckCircle2, Circle, Plus, StickyNote, Trash2 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
+import { getStoreEmailLists } from '../data/seedStore';
 import { BusinessNote, Language, StoreConfig } from '../types';
 import { generateDocId, getTodayISO } from '../i18n';
 import { isSystemArchiveNote } from '../utils/customerArchive';
@@ -34,7 +35,7 @@ export const NotesView: React.FC<Props> = ({ store, notes, lang, onToast }) => {
         content: content.trim(),
         date,
         done: false,
-        authorizedEmails: store.authorizedEmails?.length ? store.authorizedEmails : [store.ownerEmail],
+        authorizedEmails: getStoreEmailLists(store).authorizedEmails,
         createdAt: ts,
         updatedAt: ts,
       });

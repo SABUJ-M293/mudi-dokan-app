@@ -7,6 +7,7 @@ interface Props {
   lang: Language;
   customerName?: string;
   initialPhoto?: string;
+  forceCameraOnOpen?: boolean;
   onSave: (photoDataUrl: string) => void;
   onClose: () => void;
 }
@@ -15,6 +16,7 @@ export const CustomerPhotoModal: React.FC<Props> = ({
   lang,
   customerName,
   initialPhoto,
+  forceCameraOnOpen = false,
   onSave,
   onClose,
 }) => {
@@ -25,7 +27,7 @@ export const CustomerPhotoModal: React.FC<Props> = ({
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string>(initialPhoto || '');
+  const [previewUrl, setPreviewUrl] = useState<string>(forceCameraOnOpen ? '' : initialPhoto || '');
 
   const stopCamera = useCallback(() => {
     if (streamRef.current) {
@@ -42,8 +44,8 @@ export const CustomerPhotoModal: React.FC<Props> = ({
       if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
         setCameraError(
           lang === 'bn'
-            ? 'এই ব্রাউজারে সরাসরি ক্যামেরা সাপোর্ট নেই। নিচের "ছবি আপলোড" বাটন ব্যবহার করুন।'
-            : 'Camera not available in this browser. Please upload a photo below.'
+            ? 'সরাসরি ক্যামেরা চালু না হলে এখানে ট্যাপ করে ছবি তুলুন বা গ্যালারি থেকে দিন।'
+            : 'Tap here to open device camera or pick a photo.'
         );
         return;
       }
@@ -61,8 +63,8 @@ export const CustomerPhotoModal: React.FC<Props> = ({
       } catch {
         setCameraError(
           lang === 'bn'
-            ? 'ক্যামেরা চালু করা যায়নি (অনুমতি নেই বা ক্যামেরা সংযুক্ত নয়)। "গ্যালারি / ক্যামেরা ফাইল" থেকে ছবি দিন।'
-            : 'Could not start live camera. Use "Upload / Mobile Camera" below.'
+            ? 'এখানে ট্যাপ করে মোবাইল ক্যামেরা বা ল্যাপটপ থেকে ছবি নির্বাচন করুন।'
+            : 'Tap here to open mobile camera or upload from laptop.'
         );
       }
     },
@@ -70,13 +72,13 @@ export const CustomerPhotoModal: React.FC<Props> = ({
   );
 
   useEffect(() => {
-    if (!initialPhoto) {
+    if (!initialPhoto || forceCameraOnOpen) {
       startCamera(facingMode);
     }
     return () => {
       stopCamera();
     };
-  }, [facingMode, initialPhoto, startCamera, stopCamera]);
+  }, [facingMode, forceCameraOnOpen, initialPhoto, startCamera, stopCamera]);
 
   const handleCaptureSnapshot = () => {
     const video = videoRef.current;
@@ -129,12 +131,12 @@ export const CustomerPhotoModal: React.FC<Props> = ({
       >
         <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
           <div>
-            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+            <h3 className="text-base font-bold text-slate-900 flex items-center gap-1.5">
               <Camera className="w-4 h-4 text-emerald-600" />
               <span>{lang === 'bn' ? 'কাস্টমারের ছবি তুলুন / শনাক্তকরণ' : 'Customer Photo Capture'}</span>
             </h3>
             {customerName && (
-              <p className="text-[11px] text-slate-500 mt-0.5">{customerName}</p>
+              <p className="text-xs text-slate-500 mt-0.5">{customerName}</p>
             )}
           </div>
           <button
@@ -163,13 +165,22 @@ export const CustomerPhotoModal: React.FC<Props> = ({
                   className={`w-full h-full object-cover ${cameraActive ? 'block' : 'hidden'}`}
                 />
                 {!cameraActive && (
-                  <div className="p-4 text-center text-xs text-slate-300 space-y-2">
-                    <Camera className="w-8 h-8 mx-auto text-slate-400" />
-                    <div>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="w-full h-full p-5 text-center text-sm text-slate-100 hover:bg-slate-800/80 flex flex-col items-center justify-center gap-2.5 transition-colors"
+                  >
+                    <div className="w-14 h-14 rounded-full bg-emerald-600/20 border border-emerald-400/50 flex items-center justify-center">
+                      <Camera className="w-7 h-7 text-emerald-300" />
+                    </div>
+                    <div className="font-bold leading-snug">
                       {cameraError ||
                         (lang === 'bn' ? 'ক্যামেরা চালু হচ্ছে...' : 'Starting camera...')}
                     </div>
-                  </div>
+                    <span className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold">
+                      {lang === 'bn' ? 'ক্যামেরা / ফাইল খুলুন' : 'Open Camera / File'}
+                    </span>
+                  </button>
                 )}
               </>
             )}

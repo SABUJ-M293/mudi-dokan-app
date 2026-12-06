@@ -2,6 +2,8 @@ import React, { Suspense, lazy, useState } from 'react';
 import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { Camera, MapPin, Minus, Plus, ScanBarcode, Search, ShoppingBag, Trash2, UserCheck, UserPlus, X } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
+import { getStoreEmailLists } from '../data/seedStore';
+import { syncSharedCustomerMetaNote } from '../utils/customerArchive';
 import { Customer, Language, Product, Purchase, Sale, SaleItem, StaffMember, StoreConfig, UserRole } from '../types';
 import { UNITS, formatMoney, generateDocId, getCategoryLabel, getTodayISO, maskPhone } from '../i18n';
 import {
@@ -497,7 +499,7 @@ export const PosView: React.FC<Props> = ({
     const isTemp = newCustMode === 'cash' || newCustMode === 'temp_credit';
     const ts = serverTimestamp();
 
-    const authEmails = store.authorizedEmails?.length ? store.authorizedEmails : [store.ownerEmail];
+    const { authorizedEmails: authEmails } = getStoreEmailLists(store);
     const batch = writeBatch(db);
     const cleanCustPhone = bnToEnDigits(newCustPhone.trim()) || '01700000000';
     batch.set(doc(db, 'stores', store.id, 'customers', custId), {
@@ -532,10 +534,13 @@ export const PosView: React.FC<Props> = ({
 
     try {
       await batch.commit();
+      const chosenSerial =
+        bnToEnDigits(newCustSerial.trim()) || suggestNextSerialNo(store.id, resolvedType, customers);
       saveCustomerMetaOverride(store.id, custId, {
-        serialNo: bnToEnDigits(newCustSerial.trim()) || suggestNextSerialNo(store.id, resolvedType, customers),
+        serialNo: chosenSerial,
         photoUrl: newCustPhoto || undefined,
       });
+      void syncSharedCustomerMetaNote(store, custId, { serialNo: chosenSerial });
       setSelectedCustomerId(custId);
       if (resolvedType === 'credit') {
         setPaymentMethod('due');
@@ -606,7 +611,7 @@ export const PosView: React.FC<Props> = ({
         ? `${mobileProvider}${mobileTrx.trim() ? ` (${mobileTrx.trim()})` : ''}`
         : '';
 
-    const authEmails = store.authorizedEmails?.length ? store.authorizedEmails : [store.ownerEmail];
+    const { authorizedEmails: authEmails } = getStoreEmailLists(store);
     const chosenStaff =
       userRole === 'salesman' && loggedInStaff
         ? loggedInStaff

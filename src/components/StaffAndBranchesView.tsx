@@ -18,7 +18,8 @@ import {
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { ApprovalRequest, BranchSnapshot, Language, StaffMember } from '../types';
 import { formatMoney, formatPhoneForWA, generateDocId } from '../i18n';
-import { syncBranchAccessLists } from '../data/seedStore';
+import { manageBranchCoOwner, syncBranchAccessLists } from '../data/seedStore';
+import { extractCoOwnerEmailsFromNotes } from '../utils/customerArchive';
 import { PinConfirmModal } from './PinConfirmModal';
 
 interface Props {
@@ -52,20 +53,35 @@ export const StaffAndBranchesView: React.FC<Props> = ({
   const [processingReqId, setProcessingReqId] = useState<string | null>(null);
   const [deleteStaffTarget, setDeleteStaffTarget] = useState<StaffMember | null>(null);
 
-  const twoBranches = branches.slice(0, 2);
-  const activeBranch = twoBranches.find((b) => b.store.id === selectedBranchId) || twoBranches[0];
-  const allManagers = twoBranches.flatMap((b) =>
+  // Co-Owner / Partner Live Multi-Owner Sync state
+  const [coOwnerEmailInput, setCoOwnerEmailInput] = useState('');
+  const [coOwnerScope, setCoOwnerScope] = useState<'all' | string>('all');
+  const [savingCoOwner, setSavingCoOwner] = useState(false);
+  const [removeCoOwnerTarget, setRemoveCoOwnerTarget] = useState<{ storeId: string; email: string } | null>(null);
+
+  const allBranches = branches;
+  const activeBranch = allBranches.find((b) => b.store.id === selectedBranchId) || allBranches[0];
+  const allManagers = allBranches.flatMap((b) =>
     b.staff.filter((s) => s.role === 'manager').map((s) => ({ ...s, branchName: b.store.name }))
   );
-  const allSalesmen = twoBranches.flatMap((b) =>
+  const allSalesmen = allBranches.flatMap((b) =>
     b.staff.filter((s) => s.role === 'salesman').map((s) => ({ ...s, branchName: b.store.name }))
   );
+
+  const getBranchCoOwners = (b: BranchSnapshot) => {
+    const merged = new Set<string>([
+      ...(b.store.coOwnerEmails || []).map((e) => e.trim().toLowerCase()),
+      ...extractCoOwnerEmailsFromNotes(b.notes || []),
+    ]);
+    merged.delete((b.store.ownerEmail || '').trim().toLowerCase());
+    return Array.from(merged).filter(Boolean);
+  };
 
   const pendingRequests = approvalRequests.filter((r) => r.status === 'pending');
   const approvedRequests = approvalRequests.filter((r) => r.status === 'approved');
 
   const salesmanStats = new Map<string, { name: string; branchName: string; count: number; total: number }>();
-  twoBranches.forEach((b) => {
+  allBranches.forEach((b) => {
     b.sales.forEach((sale) => {
       const key = (sale.salesmanEmail || sale.salesmanName || 'direct').toLowerCase();
       const prev = salesmanStats.get(key);
@@ -86,65 +102,82 @@ export const StaffAndBranchesView: React.FC<Props> = ({
   const handleApproveRequest = async (req: ApprovalRequest) => {
     if (processingReqId) return;
     const targetBranch =
-      twoBranches.find((b) => b.store.branchNumber === req.branchNumber) || twoBranches[0];
+      allBranches.find((b) => b.store.branchNumber === req.branchNumber) || allBranches[0];
     if (!targetBranch) return;
 
     setProcessingReqId(req.id);
     const ts = serverTimestamp();
     const code = generateApprovalCode();
-    const staffId = req.uid;
     const cleanEmail = req.email.trim().toLowerCase();
 
-    const newStaffMember: StaffMember = {
-      id: staffId,
-      ownerUid: targetBranch.store.ownerUid,
-      storeId: targetBranch.store.id,
-      name: req.name,
-      phone: req.phone,
-      email: cleanEmail,
-      role: req.role,
-      active: true,
-      authorizedEmails: targetBranch.store.authorizedEmails,
-    };
-
-    const existingStaff = targetBranch.staff.find((s) => s.id === staffId || s.email.toLowerCase() === cleanEmail);
-    const nextList = existingStaff
-      ? targetBranch.staff.map((s) => (s.id === existingStaff.id ? { ...newStaffMember, id: existingStaff.id } : s))
-      : [...targetBranch.staff, newStaffMember];
-
     try {
-      const actualStaffId = existingStaff ? existingStaff.id : staffId;
-      const staffRef = doc(db, 'stores', targetBranch.store.id, 'staff', actualStaffId);
-      if (existingStaff) {
-        await updateDoc(staffRef, {
-          name: req.name,
-          phone: req.phone,
-          email: cleanEmail,
-          role: req.role,
-          active: true,
-          updatedAt: ts,
-        });
+      if (req.role === 'co_owner') {
+        // Co-Owners share all owner branches live
+        for (const br of allBranches) {
+          await manageBranchCoOwner({
+            store: br.store,
+            staffList: br.staff,
+            currentCoOwners: getBranchCoOwners(br),
+            targetEmail: cleanEmail,
+            action: 'add',
+          });
+        }
       } else {
-        await setDoc(staffRef, {
+        const staffId = req.uid;
+        const staffRole: 'manager' | 'salesman' = req.role === 'manager' ? 'manager' : 'salesman';
+        const newStaffMember: StaffMember = {
+          id: staffId,
           ownerUid: targetBranch.store.ownerUid,
           storeId: targetBranch.store.id,
           name: req.name,
           phone: req.phone,
           email: cleanEmail,
-          role: req.role,
+          role: staffRole,
           active: true,
           authorizedEmails: targetBranch.store.authorizedEmails,
-          createdAt: ts,
-          updatedAt: ts,
-        });
-      }
+        };
 
-      await syncBranchAccessLists(
-        targetBranch.store.id,
-        targetBranch.store.ownerUid,
-        ownerEmail,
-        nextList
-      );
+        const existingStaff = targetBranch.staff.find(
+          (s) => s.id === staffId || s.email.toLowerCase() === cleanEmail
+        );
+        const nextList = existingStaff
+          ? targetBranch.staff.map((s) => (s.id === existingStaff.id ? { ...newStaffMember, id: existingStaff.id } : s))
+          : [...targetBranch.staff, newStaffMember];
+
+        const actualStaffId = existingStaff ? existingStaff.id : staffId;
+        const staffRef = doc(db, 'stores', targetBranch.store.id, 'staff', actualStaffId);
+        if (existingStaff) {
+          await updateDoc(staffRef, {
+            name: req.name,
+            phone: req.phone,
+            email: cleanEmail,
+            role: staffRole,
+            active: true,
+            updatedAt: ts,
+          });
+        } else {
+          await setDoc(staffRef, {
+            ownerUid: targetBranch.store.ownerUid,
+            storeId: targetBranch.store.id,
+            name: req.name,
+            phone: req.phone,
+            email: cleanEmail,
+            role: staffRole,
+            active: true,
+            authorizedEmails: targetBranch.store.authorizedEmails,
+            createdAt: ts,
+            updatedAt: ts,
+          });
+        }
+
+        await syncBranchAccessLists(
+          targetBranch.store.id,
+          targetBranch.store.ownerUid,
+          targetBranch.store.ownerEmail || ownerEmail,
+          nextList,
+          getBranchCoOwners(targetBranch)
+        );
+      }
 
       await updateDoc(doc(db, 'approvalRequests', req.id), {
         status: 'approved',
@@ -164,6 +197,80 @@ export const StaffAndBranchesView: React.FC<Props> = ({
       handleFirestoreError(err, OperationType.UPDATE, `approvalRequests/${req.id}`);
     } finally {
       setProcessingReqId(null);
+    }
+  };
+
+  const handleAddCoOwner = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (savingCoOwner || allBranches.length === 0) return;
+    const cleanEmail = coOwnerEmailInput.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      onToast(lang === 'bn' ? 'সঠিক Gmail আইডি লিখুন' : 'Enter a valid Gmail ID', 'warning');
+      return;
+    }
+    const targetBranches =
+      coOwnerScope === 'all'
+        ? allBranches
+        : allBranches.filter((b) => b.store.id === coOwnerScope);
+    if (targetBranches.length === 0) return;
+
+    if (targetBranches.some((b) => (b.store.ownerEmail || '').trim().toLowerCase() === cleanEmail)) {
+      onToast(
+        lang === 'bn' ? 'এই Gmail টি আগেই প্রধান মালিক হিসেবে যুক্ত আছে' : 'This Gmail is already the Primary Owner',
+        'warning'
+      );
+      return;
+    }
+
+    setSavingCoOwner(true);
+    let legacyFallback = false;
+    try {
+      for (const b of targetBranches) {
+        const res = await manageBranchCoOwner({
+          store: b.store,
+          staffList: b.staff,
+          currentCoOwners: getBranchCoOwners(b),
+          targetEmail: cleanEmail,
+          action: 'add',
+        });
+        if (res.usedLegacyFallback) legacyFallback = true;
+      }
+      setCoOwnerEmailInput('');
+      onToast(
+        legacyFallback
+          ? lang === 'bn'
+            ? `${cleanEmail} লাইভ সহ-মালিক হিসেবে যুক্ত হয়েছে! (ক্রয়, বিক্রয়, স্টক, বাকি ও ক্যাশবক্স সাথে সাথেই লাইভ চলবে)`
+            : `${cleanEmail} linked for Live Store Sync!`
+          : lang === 'bn'
+          ? `${cleanEmail} লাইভ সহ-মালিক হিসেবে সব শাখায় যুক্ত হয়েছে!`
+          : `${cleanEmail} added as Live Co-Owner!`
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, 'stores/addCoOwner');
+    } finally {
+      setSavingCoOwner(false);
+    }
+  };
+
+  const executeRemoveCoOwner = async () => {
+    if (!removeCoOwnerTarget) return;
+    const branch = allBranches.find((b) => b.store.id === removeCoOwnerTarget.storeId);
+    if (!branch) {
+      setRemoveCoOwnerTarget(null);
+      return;
+    }
+    try {
+      await manageBranchCoOwner({
+        store: branch.store,
+        staffList: branch.staff,
+        currentCoOwners: getBranchCoOwners(branch),
+        targetEmail: removeCoOwnerTarget.email,
+        action: 'remove',
+      });
+      setRemoveCoOwnerTarget(null);
+      onToast(lang === 'bn' ? 'সহ-মালিক অ্যাক্সেস সরানো হয়েছে' : 'Co-Owner access removed');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `stores/${branch.store.id}/removeCoOwner`);
     }
   };
 
@@ -265,7 +372,13 @@ export const StaffAndBranchesView: React.FC<Props> = ({
         });
       }
 
-      await syncBranchAccessLists(activeBranch.store.id, activeBranch.store.ownerUid, ownerEmail, nextList);
+      await syncBranchAccessLists(
+        activeBranch.store.id,
+        activeBranch.store.ownerUid,
+        activeBranch.store.ownerEmail || ownerEmail,
+        nextList,
+        getBranchCoOwners(activeBranch)
+      );
       setShowModal(false);
       onToast(lang === 'bn' ? 'স্টাফ তথ্য ও পারমিশন সিঙ্ক হয়েছে!' : 'Staff saved & permissions synced!');
     } catch (err) {
@@ -281,7 +394,13 @@ export const StaffAndBranchesView: React.FC<Props> = ({
     try {
       await deleteDoc(doc(db, 'stores', activeBranch.store.id, 'staff', staff.id));
       const nextList = activeBranch.staff.filter((s) => s.id !== staff.id);
-      await syncBranchAccessLists(activeBranch.store.id, activeBranch.store.ownerUid, ownerEmail, nextList);
+      await syncBranchAccessLists(
+        activeBranch.store.id,
+        activeBranch.store.ownerUid,
+        activeBranch.store.ownerEmail || ownerEmail,
+        nextList,
+        getBranchCoOwners(activeBranch)
+      );
       setDeleteStaffTarget(null);
       onToast(lang === 'bn' ? 'স্টাফ তালিকা থেকে সরানো হয়েছে' : 'Staff removed');
     } catch (err) {
@@ -291,6 +410,108 @@ export const StaffAndBranchesView: React.FC<Props> = ({
 
   return (
     <div className="space-y-6">
+      {/* Live Multi-Owner / Co-Owner Sync Panel */}
+      <div className="bg-white border-2 border-emerald-200 rounded-2xl overflow-hidden shadow-xs">
+        <div className="px-5 py-4 border-b border-emerald-200 bg-gradient-to-r from-emerald-50 via-teal-50 to-white flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0" />
+            <div>
+              <h3 className="text-base font-extrabold text-emerald-950">
+                {lang === 'bn'
+                  ? 'সহ-মালিক / পার্টনার মালিক (লাইভ সিঙ্ক)'
+                  : 'Co-Owners / Live Multi-Owner Sync'}
+              </h3>
+              <p className="text-xs text-slate-600">
+                {lang === 'bn'
+                  ? 'দোকানের ২য় মালিকের Gmail আইডি এখানে যুক্ত করলে, দুজনেই আলাদা অ্যাকাউন্ট থেকে একসাথে লাইভ ক্রয়, বিক্রয়, স্টক, বাকি ও ক্যাশবক্সের হিসাব দেখতে ও এন্ট্রি করতে পারবেন।'
+                  : 'Link another Owner Gmail ID so multiple owners see live purchases, sales, stock & customer dues in real time.'}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="p-5 space-y-4">
+          <form onSubmit={handleAddCoOwner} className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+            <input
+              type="email"
+              required
+              value={coOwnerEmailInput}
+              onChange={(e) => setCoOwnerEmailInput(e.target.value)}
+              placeholder={lang === 'bn' ? '২য় মালিকের Gmail লিখুন (যেমন: partner@gmail.com)' : 'partner@gmail.com'}
+              className="md:col-span-6 min-h-[44px] px-3.5 rounded-xl border border-slate-300 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+            />
+            <select
+              value={coOwnerScope}
+              onChange={(e) => setCoOwnerScope(e.target.value)}
+              className="md:col-span-3 min-h-[44px] px-3 rounded-xl border border-slate-300 text-xs font-bold text-slate-800 bg-white"
+            >
+              <option value="all">{lang === 'bn' ? 'সকল শাখায় (লাইভ)' : 'All Branches (Live)'}</option>
+              {allBranches.map((b) => (
+                <option key={b.store.id} value={b.store.id}>
+                  {lang === 'bn' ? `শাখা ${b.store.branchNumber}` : `Branch ${b.store.branchNumber}`}
+                </option>
+              ))}
+            </select>
+            <button
+              type="submit"
+              disabled={savingCoOwner}
+              className="md:col-span-3 min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5"
+            >
+              <Plus className="w-4 h-4" />
+              <span>{savingCoOwner ? '...' : lang === 'bn' ? 'সহ-মালিক যুক্ত করুন' : 'Add Co-Owner'}</span>
+            </button>
+          </form>
+
+          {/* Linked Owners & Co-Owners per branch */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {allBranches.map((b) => {
+              const coList = getBranchCoOwners(b);
+              return (
+                <div key={b.store.id} className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-slate-900 truncate">
+                      {lang === 'bn' ? `শাখা ${b.store.branchNumber}: ${b.store.name}` : b.store.nameEn || b.store.name}
+                    </span>
+                    <span className="text-[11px] font-bold text-emerald-700 shrink-0">
+                      {1 + coList.length} {lang === 'bn' ? 'জন মালিক লাইভ' : 'Owners Live'}
+                    </span>
+                  </div>
+                  <div className="text-xs text-slate-700 flex items-center justify-between gap-2 bg-white px-2.5 py-1.5 rounded-lg border border-slate-200">
+                    <span className="font-mono truncate">{b.store.ownerEmail}</span>
+                    <span className="text-[10px] font-bold text-emerald-700 shrink-0">
+                      {lang === 'bn' ? 'প্রধান মালিক' : 'Primary'}
+                    </span>
+                  </div>
+                  {coList.map((ce) => (
+                    <div key={ce} className="text-xs text-slate-800 flex items-center justify-between gap-2 bg-emerald-50/70 px-2.5 py-1.5 rounded-lg border border-emerald-200">
+                      <span className="font-mono truncate">{ce}</span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="text-[10px] font-bold text-emerald-800">
+                          {lang === 'bn' ? 'সহ-মালিক' : 'Co-Owner'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setRemoveCoOwnerTarget({ storeId: b.store.id, email: ce })}
+                          className="p-1 rounded hover:bg-red-100 text-red-600"
+                          title={lang === 'bn' ? 'অ্যাক্সেস সরান' : 'Remove'}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                  {coList.length === 0 && (
+                    <div className="text-[11px] text-slate-500">
+                      {lang === 'bn' ? 'এখনো কোনো সহ-মালিক যুক্ত হয়নি' : 'No co-owner linked yet'}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
       {/* Pending Admin Approval Notifications */}
       <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3 bg-amber-50/60">
@@ -326,7 +547,18 @@ export const StaffAndBranchesView: React.FC<Props> = ({
                     <div className="text-sm font-bold text-slate-900 flex items-center gap-2 flex-wrap">
                       <span>{req.name}</span>
                       <span className="text-xs font-semibold text-amber-800">
-                        · {req.role === 'manager' ? (lang === 'bn' ? 'ম্যানেজার' : 'Manager') : lang === 'bn' ? 'সেলসম্যান' : 'Salesman'}
+                        ·{' '}
+                        {req.role === 'co_owner'
+                          ? lang === 'bn'
+                            ? 'সহ-মালিক (পার্টনার)'
+                            : 'Co-Owner'
+                          : req.role === 'manager'
+                          ? lang === 'bn'
+                            ? 'ম্যানেজার'
+                            : 'Manager'
+                          : lang === 'bn'
+                          ? 'সেলসম্যান'
+                          : 'Salesman'}
                       </span>
                       <span className="text-xs text-slate-500">
                         · {lang === 'bn' ? `শাখা ${req.branchNumber}` : `Branch ${req.branchNumber}`}
@@ -368,7 +600,18 @@ export const StaffAndBranchesView: React.FC<Props> = ({
                       <div className="text-sm font-bold text-slate-900 flex items-center gap-2 flex-wrap">
                         <span>{req.name}</span>
                         <span className="text-xs font-semibold text-emerald-700">
-                          · {req.role === 'manager' ? (lang === 'bn' ? 'ম্যানেজার' : 'Manager') : lang === 'bn' ? 'সেলসম্যান' : 'Salesman'}
+                          ·{' '}
+                          {req.role === 'co_owner'
+                            ? lang === 'bn'
+                              ? 'সহ-মালিক'
+                              : 'Co-Owner'
+                            : req.role === 'manager'
+                            ? lang === 'bn'
+                              ? 'ম্যানেজার'
+                              : 'Manager'
+                            : lang === 'bn'
+                            ? 'সেলসম্যান'
+                            : 'Salesman'}
                         </span>
                         <span className="text-xs text-slate-500">
                           · {lang === 'bn' ? `শাখা ${req.branchNumber}` : `Branch ${req.branchNumber}`}
@@ -423,7 +666,7 @@ export const StaffAndBranchesView: React.FC<Props> = ({
       <div className="grid grid-cols-3 gap-3 sm:gap-4">
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
           <div className="text-xs text-slate-500">{lang === 'bn' ? 'সক্রিয় দোকান (শাখা)' : 'Active Branches'}</div>
-          <div className="mt-1 text-2xl font-bold text-slate-900 tabular-nums">{twoBranches.length} / 2</div>
+          <div className="mt-1 text-2xl font-bold text-slate-900 tabular-nums">{allBranches.length}</div>
         </div>
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
           <div className="text-xs text-slate-500">{lang === 'bn' ? 'মোট ম্যানেজার' : 'Managers'}</div>
@@ -453,7 +696,7 @@ export const StaffAndBranchesView: React.FC<Props> = ({
         <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-2 flex-wrap">
-              {twoBranches.map((b) => (
+              {allBranches.map((b) => (
                 <button
                   key={b.store.id}
                   onClick={() => setSelectedBranchId(b.store.id)}
@@ -654,6 +897,22 @@ export const StaffAndBranchesView: React.FC<Props> = ({
         }
         onConfirm={executeDeleteStaff}
         onCancel={() => setDeleteStaffTarget(null)}
+      />
+
+      <PinConfirmModal
+        open={Boolean(removeCoOwnerTarget)}
+        expectedPin={activeBranch?.store.ownerPin || '1234'}
+        lang={lang}
+        title={lang === 'bn' ? 'সহ-মালিক সরানো যাচাই' : 'Remove Co-Owner Verification'}
+        description={
+          removeCoOwnerTarget
+            ? lang === 'bn'
+              ? `${removeCoOwnerTarget.email}-এর সহ-মালিক অ্যাক্সেস সরাতে মালিকের পিন দিন।`
+              : `Enter Owner PIN to remove Co-Owner access for ${removeCoOwnerTarget.email}.`
+            : undefined
+        }
+        onConfirm={executeRemoveCoOwner}
+        onCancel={() => setRemoveCoOwnerTarget(null)}
       />
     </div>
   );

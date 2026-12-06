@@ -1,17 +1,59 @@
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
   query,
   serverTimestamp,
+  setDoc,
+  updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { getTodayISO, maskPhone } from '../i18n';
-import { StaffMember } from '../types';
+import { StaffMember, StoreConfig, UserRole } from '../types';
 import { STORE_BRAND } from '../constants/storeBranding';
 import { bnToEnDigits } from '../utils/numberInput';
+import { SYS_COOWNER_PREFIX, SYS_DEMO_TEMP_PREFIX } from '../utils/customerArchive';
+
+export function getStoreEmailLists(
+  store: Pick<
+    StoreConfig,
+    'ownerEmail' | 'coOwnerEmails' | 'managerEmails' | 'salesmanEmails' | 'authorizedEmails'
+  >
+) {
+  const ownerLower = (store.ownerEmail || '').trim().toLowerCase();
+  const coOwnerEmails = Array.from(
+    new Set((store.coOwnerEmails || []).map((e) => e.trim().toLowerCase()).filter(Boolean))
+  ).slice(0, 5);
+  const rawManagers = Array.from(
+    new Set((store.managerEmails || []).map((e) => e.trim().toLowerCase()).filter(Boolean))
+  );
+  const managerEmails = Array.from(new Set([...coOwnerEmails, ...rawManagers])).slice(0, 10);
+  const salesmanEmails = Array.from(
+    new Set((store.salesmanEmails || []).map((e) => e.trim().toLowerCase()).filter(Boolean))
+  ).slice(0, 25);
+  const existingAuth = (store.authorizedEmails || [])
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  const authorizedEmails = Array.from(
+    new Set([ownerLower, ...coOwnerEmails, ...managerEmails, ...salesmanEmails, ...existingAuth].filter(Boolean))
+  ).slice(0, 35);
+  const supManagerEmails = Array.from(
+    new Set([ownerLower, ...coOwnerEmails, ...managerEmails].filter(Boolean))
+  ).slice(0, 10);
+  const ownerEmails = Array.from(new Set([ownerLower, ...coOwnerEmails].filter(Boolean))).slice(0, 10);
+  return {
+    ownerLower,
+    coOwnerEmails,
+    managerEmails,
+    salesmanEmails,
+    authorizedEmails,
+    supManagerEmails,
+    ownerEmails,
+  };
+}
 
 interface BranchSeedInput {
   storeId: string;
@@ -29,7 +71,26 @@ interface BranchSeedInput {
   manager: { id: string; name: string; phone: string; email: string };
   salesmen: { id: string; name: string; phone: string; email: string }[];
   supplier: { id: string; name: string; company: string; phone: string; totalAmount: number; paidAmount: number; items: string };
-  customers: { id: string; name: string; phone: string; address: string; due: number; totalPurchased: number; totalPaid: number }[];
+  customers: {
+    id: string;
+    name: string;
+    phone: string;
+    address: string;
+    isTemporary?: boolean;
+    totalPurchased: number;
+    totalPaid: number;
+    due: number;
+  }[];
+  customerPayments?: {
+    id: string;
+    customerId: string;
+    customerName: string;
+    date: string;
+    amount: number;
+    paymentType: 'lump' | 'partial';
+    method: string;
+    note: string;
+  }[];
   sales: {
     id: string;
     date: string;
@@ -77,6 +138,7 @@ function addStoreDocToBatch(
     nagadNumber: STORE_BRAND.secondaryPhone,
     publicPortalEnabled: true,
     seeded: false,
+    coOwnerEmails: [],
     managerEmails,
     salesmanEmails,
     authorizedEmails,
@@ -96,7 +158,7 @@ function addBranchSubcollectionsToBatch(
   const fiveDaysAgo = getTodayISO(-5);
   const nextWeek = getTodayISO(5);
 
-  const { authorizedEmails, supManagerEmails } = getBranchEmailLists(cfg);
+  const { ownerLower, authorizedEmails, supManagerEmails } = getBranchEmailLists(cfg);
 
   // Mark store seeded once subcollections commit
   batch.update(doc(db, 'stores', cfg.storeId), {
@@ -120,6 +182,7 @@ function addBranchSubcollectionsToBatch(
   // 3. Private Owner Finance
   batch.set(doc(db, 'stores', cfg.storeId, 'ownerFinance', 'summary'), {
     ownerUid: cfg.uid,
+    ownerEmails: [ownerLower],
     initialCapital: cfg.initialCapital,
     addedCapital: 20000,
     withdrawnCapital: 0,
@@ -129,6 +192,7 @@ function addBranchSubcollectionsToBatch(
 
   batch.set(doc(db, 'stores', cfg.storeId, 'capitalLogs', 'cap_1'), {
     ownerUid: cfg.uid,
+    ownerEmails: [ownerLower],
     date: fiveDaysAgo,
     type: 'add',
     amount: 20000,
@@ -207,7 +271,7 @@ function addBranchSubcollectionsToBatch(
       phone: c.phone,
       address: c.address,
       customerType: 'credit',
-      isTemporary: false,
+      isTemporary: Boolean(c.isTemporary),
       dueDate: nextWeek,
       totalPurchased: c.totalPurchased,
       totalPaid: c.totalPaid,
@@ -226,6 +290,23 @@ function addBranchSubcollectionsToBatch(
       totalPaid: c.totalPaid,
       due: c.due,
       portalPublic: true,
+      authorizedEmails,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  // 6b. Customer Payments
+  (cfg.customerPayments || []).forEach((cp) => {
+    batch.set(doc(db, 'stores', cfg.storeId, 'customerPayments', cp.id), {
+      ownerUid: cfg.uid,
+      customerId: cp.customerId,
+      customerName: cp.customerName,
+      date: cp.date,
+      amount: cp.amount,
+      paymentType: cp.paymentType,
+      method: cp.method,
+      note: cp.note,
       authorizedEmails,
       createdAt: ts,
       updatedAt: ts,
@@ -351,12 +432,26 @@ function addBranchSubcollectionsToBatch(
     createdAt: ts,
     updatedAt: ts,
   });
+
+  if (cfg.customers.some((c) => c.isTemporary)) {
+    batch.set(doc(db, 'stores', cfg.storeId, 'notes', '__sys_demo_temp_v1'), {
+      ownerUid: cfg.uid,
+      title: `${SYS_DEMO_TEMP_PREFIX}v1`,
+      content: 'Demo temporary credit customers seeded',
+      date: today,
+      done: true,
+      authorizedEmails,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  }
 }
 
 export async function ensureMultiBranchSeeded(
   uid: string,
   rawEmail: string,
-  customOwnerPin?: string
+  customOwnerPin?: string,
+  userRole?: UserRole
 ): Promise<void> {
   const email = (rawEmail || '').trim().toLowerCase();
   if (!uid || !email) return;
@@ -454,12 +549,263 @@ export async function ensureMultiBranchSeeded(
           console.warn('Store branding migration skipped/deferred:', migErr);
         }
       }
+
+      // One-time demo temporary credit customers (সাময়িক বাকি) seed for existing stores
+      try {
+        const markerSnap = await getDoc(doc(db, 'stores', branch1Id, 'notes', '__sys_demo_temp_v1'));
+        if (!markerSnap.exists()) {
+          const todayIso = getTodayISO(0);
+          const yesterdayIso = getTodayISO(-1);
+          const nextWeekIso = getTodayISO(7);
+          const b1Auth = Array.isArray(b1DocData?.authorizedEmails) && (b1DocData?.authorizedEmails as string[]).length > 0
+            ? (b1DocData?.authorizedEmails as string[]).slice(0, 30)
+            : [email];
+          const existingCustSnap = await getDocs(
+            query(collection(db, 'stores', branch1Id, 'customers'), where('ownerUid', '==', uid))
+          );
+          const existingIds = new Set(existingCustSnap.docs.map((d) => d.id));
+          const hasAnyTemp = existingCustSnap.docs.some((d) => d.data().isTemporary === true);
+
+          const demoBatch = writeBatch(db);
+          const demoTs = serverTimestamp();
+          if (!hasAnyTemp) {
+            const demoTempCustomers = [
+              {
+                id: 'temp_c1',
+                name: 'রফিকুল ইসলাম',
+                phone: '01733445566',
+                address: 'কাশিমপুর বাজার',
+                totalPurchased: 803,
+                totalPaid: 500,
+                due: 303,
+              },
+              {
+                id: 'temp_c2',
+                name: 'হাসান মিয়া',
+                phone: '01822778899',
+                address: 'কোনাবাড়ি রোড',
+                totalPurchased: 565,
+                totalPaid: 200,
+                due: 365,
+              },
+              {
+                id: 'temp_c3',
+                name: 'সুমাইয়া আক্তার',
+                phone: '01944112233',
+                address: 'বোর্ডবাজার',
+                totalPurchased: 1085,
+                totalPaid: 885,
+                due: 200,
+              },
+            ];
+
+            demoTempCustomers.forEach((tc) => {
+              if (!existingIds.has(tc.id)) {
+                demoBatch.set(doc(db, 'stores', branch1Id, 'customers', tc.id), {
+                  ownerUid: uid,
+                  name: tc.name,
+                  phone: tc.phone,
+                  address: tc.address,
+                  customerType: 'credit',
+                  isTemporary: true,
+                  dueDate: nextWeekIso,
+                  totalPurchased: tc.totalPurchased,
+                  totalPaid: tc.totalPaid,
+                  due: tc.due,
+                  authorizedEmails: b1Auth,
+                  createdAt: demoTs,
+                  updatedAt: demoTs,
+                });
+                demoBatch.set(doc(db, 'stores', branch1Id, 'publicCustomers', tc.id), {
+                  ownerUid: uid,
+                  name: tc.name,
+                  maskedPhone: maskPhone(tc.phone),
+                  customerType: 'credit',
+                  dueDate: nextWeekIso,
+                  totalPurchased: tc.totalPurchased,
+                  totalPaid: tc.totalPaid,
+                  due: tc.due,
+                  portalPublic: true,
+                  authorizedEmails: b1Auth,
+                  createdAt: demoTs,
+                  updatedAt: demoTs,
+                });
+              }
+            });
+
+            const demoSales = [
+              {
+                id: 'INV-1004',
+                date: yesterdayIso,
+                customerId: 'temp_c1',
+                customerName: 'রফিকুল ইসলাম',
+                customerPhone: '01733445566',
+                items: [
+                  { productId: 'p1', name: 'মিনিকেট চাল (প্রিমিয়াম)', unit: 'kg', qty: 5, price: 75, purchasePrice: 68, itemDiscount: 0, total: 375 },
+                  { productId: 'p5', name: 'তীর সয়াবিন তেল (১ লিটার)', unit: 'litre', qty: 1, price: 172, purchasePrice: 162, itemDiscount: 0, total: 172 },
+                  { productId: 'p9', name: 'তীর সাদা চিনি', unit: 'kg', qty: 2, price: 128, purchasePrice: 118, itemDiscount: 0, total: 256 },
+                ],
+                total: 803,
+                paid: 0,
+                due: 803,
+              },
+              {
+                id: 'INV-1005',
+                date: todayIso,
+                customerId: 'temp_c2',
+                customerName: 'হাসান মিয়া',
+                customerPhone: '01822778899',
+                items: [
+                  { productId: 'p3', name: 'দেশি মসুর ডাল', unit: 'kg', qty: 3, price: 135, purchasePrice: 122, itemDiscount: 0, total: 405 },
+                  { productId: 'p10', name: 'এসিআই পিওর লবণ (১ কেজি)', unit: 'pkt', qty: 2, price: 40, purchasePrice: 34, itemDiscount: 0, total: 80 },
+                  { productId: 'p12', name: 'অলিম্পিক এনার্জি প্লাস বিস্কুট', unit: 'pkt', qty: 4, price: 20, purchasePrice: 16, itemDiscount: 0, total: 80 },
+                ],
+                total: 565,
+                paid: 0,
+                due: 565,
+              },
+              {
+                id: 'INV-1006',
+                date: yesterdayIso,
+                customerId: 'temp_c3',
+                customerName: 'সুমাইয়া আক্তার',
+                customerPhone: '01944112233',
+                items: [
+                  { productId: 'p4', name: 'রূপচাঁদা সয়াবিন তেল (৫ লিটার)', unit: 'bottle', qty: 1, price: 855, purchasePrice: 810, itemDiscount: 0, total: 855 },
+                  { productId: 'p13', name: 'ইস্পাহানি মির্জাপুর চা পাতা (২০০ গ্রাম)', unit: 'pkt', qty: 2, price: 115, purchasePrice: 98, itemDiscount: 0, total: 230 },
+                ],
+                total: 1085,
+                paid: 0,
+                due: 1085,
+              },
+            ];
+
+            demoSales.forEach((ds) => {
+              demoBatch.set(doc(db, 'stores', branch1Id, 'sales', ds.id), {
+                ownerUid: uid,
+                invoiceNo: ds.id,
+                date: ds.date,
+                voucherType: 'credit',
+                customerId: ds.customerId,
+                customerName: ds.customerName,
+                customerPhone: ds.customerPhone,
+                paymentMethod: 'due',
+                mobileInfo: '',
+                salesmanName: 'সেলিম মিয়া',
+                salesmanEmail: email,
+                items: ds.items,
+                subtotal: ds.total,
+                itemDiscountTotal: 0,
+                extraDiscount: 0,
+                discount: 0,
+                total: ds.total,
+                paid: ds.paid,
+                due: ds.due,
+                authorizedEmails: b1Auth,
+                createdAt: demoTs,
+                updatedAt: demoTs,
+              });
+              demoBatch.set(doc(db, 'stores', branch1Id, 'publicVouchers', ds.id), {
+                ownerUid: uid,
+                invoiceNo: ds.id,
+                date: ds.date,
+                voucherType: 'credit',
+                customerId: ds.customerId,
+                customerName: ds.customerName,
+                paymentMethod: 'due',
+                items: ds.items.map((i) => ({
+                  name: i.name,
+                  unit: i.unit,
+                  qty: i.qty,
+                  price: i.price,
+                  itemDiscount: i.itemDiscount,
+                  total: i.total,
+                })),
+                subtotal: ds.total,
+                discount: 0,
+                total: ds.total,
+                paid: ds.paid,
+                due: ds.due,
+                portalPublic: true,
+                authorizedEmails: b1Auth,
+                createdAt: demoTs,
+                updatedAt: demoTs,
+              });
+            });
+
+            const demoPayments = [
+              {
+                id: 'cp_demo_temp_1',
+                customerId: 'temp_c1',
+                customerName: 'রফিকুল ইসলাম',
+                date: todayIso,
+                amount: 500,
+                paymentType: 'partial' as const,
+                method: 'নগদ',
+                note: 'আংশিক পরিশোধ',
+              },
+              {
+                id: 'cp_demo_temp_2',
+                customerId: 'temp_c2',
+                customerName: 'হাসান মিয়া',
+                date: todayIso,
+                amount: 200,
+                paymentType: 'partial' as const,
+                method: 'নগদ',
+                note: 'নগদ জমা',
+              },
+              {
+                id: 'cp_demo_temp_3',
+                customerId: 'temp_c3',
+                customerName: 'সুমাইয়া আক্তার',
+                date: todayIso,
+                amount: 885,
+                paymentType: 'partial' as const,
+                method: 'বিকাশ',
+                note: 'বিকাশে জমা',
+              },
+            ];
+
+            demoPayments.forEach((dp) => {
+              demoBatch.set(doc(db, 'stores', branch1Id, 'customerPayments', dp.id), {
+                ownerUid: uid,
+                customerId: dp.customerId,
+                customerName: dp.customerName,
+                date: dp.date,
+                amount: dp.amount,
+                paymentType: dp.paymentType,
+                method: dp.method,
+                note: dp.note,
+                authorizedEmails: b1Auth,
+                createdAt: demoTs,
+                updatedAt: demoTs,
+              });
+            });
+          }
+
+          demoBatch.set(doc(db, 'stores', branch1Id, 'notes', '__sys_demo_temp_v1'), {
+            ownerUid: uid,
+            title: `${SYS_DEMO_TEMP_PREFIX}v1`,
+            content: 'Demo temporary credit customers seeded',
+            date: todayIso,
+            done: true,
+            authorizedEmails: b1Auth,
+            createdAt: demoTs,
+            updatedAt: demoTs,
+          });
+
+          await demoBatch.commit();
+        }
+      } catch (demoErr) {
+        console.warn('Demo temporary customer seed skipped:', demoErr);
+      }
+
       return;
     }
 
-    // If user doesn't own branches yet AND is already assigned as Manager/Salesman on someone else's branch, do not seed owner branches!
+    // If user doesn't own branches yet AND is already assigned as Co-Owner/Manager/Salesman on someone else's branch, do not seed isolated personal branches!
     const isAssignedStaff = staffSnap.docs.some((d) => d.data().ownerUid !== uid);
-    if (isAssignedStaff && ownedBranchedDocs.length === 0) {
+    if ((isAssignedStaff || userRole === 'co_owner') && ownedBranchedDocs.length === 0) {
       return;
     }
   } catch (err) {
@@ -511,8 +857,16 @@ export async function ensureMultiBranchSeeded(
       items: 'মিনিকেট চাল ৩ বস্তা, তীর সয়াবিন তেল ২ কার্টন, চিনি ৫০ কেজি',
     },
     customers: [
-      { id: 'c1', name: 'মোঃ রহিম উদ্দিন', phone: '01712345678', address: 'ব্লক-বি, মিরপুর-১০', totalPurchased: 1020, totalPaid: 320, due: 700 },
-      { id: 'c2', name: 'সালমা বেগম', phone: '01819876543', address: 'সেনপাড়া পর্বতা', totalPurchased: 980, totalPaid: 500, due: 480 },
+      { id: 'c1', name: 'মোঃ রহিম উদ্দিন', phone: '01712345678', address: 'ব্লক-বি, মিরপুর-১০', isTemporary: false, totalPurchased: 1020, totalPaid: 320, due: 700 },
+      { id: 'c2', name: 'সালমা বেগম', phone: '01819876543', address: 'সেনপাড়া পর্বতা', isTemporary: false, totalPurchased: 980, totalPaid: 500, due: 480 },
+      { id: 'temp_c1', name: 'রফিকুল ইসলাম', phone: '01733445566', address: 'কাশিমপুর বাজার', isTemporary: true, totalPurchased: 803, totalPaid: 500, due: 303 },
+      { id: 'temp_c2', name: 'হাসান মিয়া', phone: '01822778899', address: 'কোনাবাড়ি রোড', isTemporary: true, totalPurchased: 565, totalPaid: 200, due: 365 },
+      { id: 'temp_c3', name: 'সুমাইয়া আক্তার', phone: '01944112233', address: 'বোর্ডবাজার', isTemporary: true, totalPurchased: 1085, totalPaid: 885, due: 200 },
+    ],
+    customerPayments: [
+      { id: 'cp_demo_temp_1', customerId: 'temp_c1', customerName: 'রফিকুল ইসলাম', date: today, amount: 500, paymentType: 'partial', method: 'নগদ', note: 'আংশিক পরিশোধ' },
+      { id: 'cp_demo_temp_2', customerId: 'temp_c2', customerName: 'হাসান মিয়া', date: today, amount: 200, paymentType: 'partial', method: 'নগদ', note: 'নগদ জমা' },
+      { id: 'cp_demo_temp_3', customerId: 'temp_c3', customerName: 'সুমাইয়া আক্তার', date: today, amount: 885, paymentType: 'partial', method: 'বিকাশ', note: 'বিকাশে জমা' },
     ],
     sales: [
       {
@@ -569,6 +923,62 @@ export async function ensureMultiBranchSeeded(
         paid: 500,
         due: 480,
       },
+      {
+        id: 'INV-1004',
+        date: yesterday,
+        voucherType: 'credit',
+        customerId: 'temp_c1',
+        customerName: 'রফিকুল ইসলাম',
+        customerPhone: '01733445566',
+        paymentMethod: 'due',
+        salesmanName: b1Salesmen[0].name,
+        salesmanEmail: b1Salesmen[0].email,
+        items: [
+          { productId: 'p1', name: 'মিনিকেট চাল (প্রিমিয়াম)', unit: 'kg', qty: 5, price: 75, purchasePrice: 68, itemDiscount: 0, total: 375 },
+          { productId: 'p5', name: 'তীর সয়াবিন তেল (১ লিটার)', unit: 'litre', qty: 1, price: 172, purchasePrice: 162, itemDiscount: 0, total: 172 },
+          { productId: 'p9', name: 'তীর সাদা চিনি', unit: 'kg', qty: 2, price: 128, purchasePrice: 118, itemDiscount: 0, total: 256 },
+        ],
+        total: 803,
+        paid: 0,
+        due: 803,
+      },
+      {
+        id: 'INV-1005',
+        date: today,
+        voucherType: 'credit',
+        customerId: 'temp_c2',
+        customerName: 'হাসান মিয়া',
+        customerPhone: '01822778899',
+        paymentMethod: 'due',
+        salesmanName: b1Salesmen[0].name,
+        salesmanEmail: b1Salesmen[0].email,
+        items: [
+          { productId: 'p3', name: 'দেশি মসুর ডাল', unit: 'kg', qty: 3, price: 135, purchasePrice: 122, itemDiscount: 0, total: 405 },
+          { productId: 'p10', name: 'এসিআই পিওর লবণ (১ কেজি)', unit: 'pkt', qty: 2, price: 40, purchasePrice: 34, itemDiscount: 0, total: 80 },
+          { productId: 'p12', name: 'অলিম্পিক এনার্জি প্লাস বিস্কুট', unit: 'pkt', qty: 4, price: 20, purchasePrice: 16, itemDiscount: 0, total: 80 },
+        ],
+        total: 565,
+        paid: 0,
+        due: 565,
+      },
+      {
+        id: 'INV-1006',
+        date: yesterday,
+        voucherType: 'credit',
+        customerId: 'temp_c3',
+        customerName: 'সুমাইয়া আক্তার',
+        customerPhone: '01944112233',
+        paymentMethod: 'due',
+        salesmanName: b1Salesmen[1].name,
+        salesmanEmail: b1Salesmen[1].email,
+        items: [
+          { productId: 'p4', name: 'রূপচাঁদা সয়াবিন তেল (৫ লিটার)', unit: 'bottle', qty: 1, price: 855, purchasePrice: 810, itemDiscount: 0, total: 855 },
+          { productId: 'p13', name: 'ইস্পাহানি মির্জাপুর চা পাতা (২০০ গ্রাম)', unit: 'pkt', qty: 2, price: 115, purchasePrice: 98, itemDiscount: 0, total: 230 },
+        ],
+        total: 1085,
+        paid: 0,
+        due: 1085,
+      },
     ],
     stockMultiplier: 1,
   };
@@ -613,7 +1023,11 @@ export async function ensureMultiBranchSeeded(
       items: 'নাজিরশাইল চাল ২ বস্তা, ফ্রেশ চিনি ৪০ কেজি, লাক্স সাবান ও শ্যাম্পু',
     },
     customers: [
-      { id: 'c2_1', name: 'আনোয়ার হোসেন', phone: '01912556677', address: 'রোড-১২, সেক্টর-৭', totalPurchased: 742, totalPaid: 200, due: 542 },
+      { id: 'c2_1', name: 'আনোয়ার হোসেন', phone: '01912556677', address: 'রোড-১২, সেক্টর-৭', isTemporary: false, totalPurchased: 742, totalPaid: 200, due: 542 },
+      { id: 'temp_c2_1', name: 'করিম শেখ', phone: '01611334455', address: 'কাশিমপুর উত্তরপাড়া', isTemporary: true, totalPurchased: 504, totalPaid: 204, due: 300 },
+    ],
+    customerPayments: [
+      { id: 'cp_demo_temp_b2_1', customerId: 'temp_c2_1', customerName: 'করিম শেখ', date: today, amount: 204, paymentType: 'partial', method: 'নগদ', note: 'নগদ জমা' },
     ],
     sales: [
       {
@@ -651,6 +1065,24 @@ export async function ensureMultiBranchSeeded(
         total: 742,
         paid: 200,
         due: 542,
+      },
+      {
+        id: 'INV-2003',
+        date: today,
+        voucherType: 'credit',
+        customerId: 'temp_c2_1',
+        customerName: 'করিম শেখ',
+        customerPhone: '01611334455',
+        paymentMethod: 'due',
+        salesmanName: b2Salesmen[0].name,
+        salesmanEmail: b2Salesmen[0].email,
+        items: [
+          { productId: 'p9', name: 'তীর সাদা চিনি', unit: 'kg', qty: 3, price: 128, purchasePrice: 118, itemDiscount: 0, total: 384 },
+          { productId: 'p6', name: 'লাক্স সাবান (১৫০ গ্রাম)', unit: 'pcs', qty: 2, price: 60, purchasePrice: 52, itemDiscount: 0, total: 120 },
+        ],
+        total: 504,
+        paid: 0,
+        due: 504,
       },
     ],
     stockMultiplier: 0.75,
@@ -738,58 +1170,179 @@ export async function createThirdBranch(
   }
 }
 
+async function commitOpsInChunks(
+  ops: Array<(batch: ReturnType<typeof writeBatch>) => void>
+): Promise<void> {
+  const CHUNK_SIZE = 350;
+  for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+    const batch = writeBatch(db);
+    const slice = ops.slice(i, i + CHUNK_SIZE);
+    slice.forEach((op) => op(batch));
+    await batch.commit();
+  }
+}
+
 export async function syncBranchAccessLists(
   storeId: string,
   ownerUid: string,
   ownerEmail: string,
-  staffList: StaffMember[]
-): Promise<void> {
+  staffList: StaffMember[],
+  explicitCoOwnerEmails?: string[]
+): Promise<{ usedLegacyFallback: boolean }> {
   const ownerLower = ownerEmail.trim().toLowerCase();
   const activeStaff = staffList.filter((s) => s.active);
-  const managerEmails = Array.from(
-    new Set(activeStaff.filter((s) => s.role === 'manager').map((s) => s.email.trim().toLowerCase()))
+  const coOwnerEmails = Array.from(
+    new Set((explicitCoOwnerEmails || []).map((e) => e.trim().toLowerCase()).filter(Boolean))
   ).slice(0, 5);
+  const staffManagers = activeStaff
+    .filter((s) => s.role === 'manager')
+    .map((s) => s.email.trim().toLowerCase())
+    .filter(Boolean);
+  const managerEmails = Array.from(new Set([...coOwnerEmails, ...staffManagers])).slice(0, 10);
   const salesmanEmails = Array.from(
     new Set(activeStaff.filter((s) => s.role === 'salesman').map((s) => s.email.trim().toLowerCase()))
   ).slice(0, 25);
-  const authorizedEmails = Array.from(new Set([ownerLower, ...managerEmails, ...salesmanEmails])).slice(0, 30);
-  const supManagerEmails = Array.from(new Set([ownerLower, ...managerEmails])).slice(0, 10);
+  const authorizedEmails = Array.from(
+    new Set([ownerLower, ...coOwnerEmails, ...managerEmails, ...salesmanEmails].filter(Boolean))
+  ).slice(0, 35);
+  const supManagerEmails = Array.from(new Set([ownerLower, ...coOwnerEmails, ...managerEmails])).slice(0, 10);
+  const ownerEmails = Array.from(new Set([ownerLower, ...coOwnerEmails])).slice(0, 10);
 
   const ts = serverTimestamp();
-  const batch = writeBatch(db);
+  let usedLegacyFallback = false;
 
-  batch.update(doc(db, 'stores', storeId), {
-    managerEmails,
-    salesmanEmails,
-    authorizedEmails,
-    updatedAt: ts,
-  });
+  // 1. Update parent store doc (try modern coOwnerEmails schema first, fall back to legacy rules if external project hasn't republished rules yet)
+  try {
+    await updateDoc(doc(db, 'stores', storeId), {
+      coOwnerEmails,
+      managerEmails,
+      salesmanEmails,
+      authorizedEmails,
+      updatedAt: ts,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.toLowerCase().includes('permission')) {
+      usedLegacyFallback = true;
+      await updateDoc(doc(db, 'stores', storeId), {
+        managerEmails: managerEmails.slice(0, 5),
+        salesmanEmails: salesmanEmails.slice(0, 25),
+        authorizedEmails: authorizedEmails.slice(0, 30),
+        updatedAt: ts,
+      });
+    } else {
+      handleFirestoreError(err, OperationType.UPDATE, `stores/${storeId}/syncAccess`);
+    }
+  }
 
+  // 2. Write backup Co-Owner marker note in stores/{storeId}/notes so live sync works across devices immediately
+  try {
+    await setDoc(
+      doc(db, 'stores', storeId, 'notes', '__sys_coowners'),
+      {
+        ownerUid,
+        title: SYS_COOWNER_PREFIX,
+        content: JSON.stringify({ emails: coOwnerEmails }).slice(0, 990),
+        date: getTodayISO(0),
+        done: true,
+        authorizedEmails: usedLegacyFallback ? authorizedEmails.slice(0, 30) : authorizedEmails,
+        createdAt: ts,
+        updatedAt: ts,
+      },
+      { merge: true }
+    );
+  } catch {
+    // non-fatal system marker write
+  }
+
+  // 3. Collect and commit operational subcollection updates in <=350-op chunks
   const authCols = ['staff', 'products', 'customers', 'customerPayments', 'publicCustomers', 'sales', 'publicVouchers', 'cashbox', 'notes'];
   const mgrCols = ['suppliers', 'purchases'];
+  const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+  const effectiveAuth = usedLegacyFallback ? authorizedEmails.slice(0, 30) : authorizedEmails;
 
   await Promise.all([
     ...authCols.map(async (colName) => {
-      const snap = await getDocs(
-        query(collection(db, 'stores', storeId, colName), where('ownerUid', '==', ownerUid))
-      );
-      snap.docs.forEach((d) => {
-        batch.update(d.ref, { authorizedEmails, updatedAt: ts });
-      });
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'stores', storeId, colName), where('ownerUid', '==', ownerUid))
+        );
+        snap.docs.forEach((d) => {
+          ops.push((b) => b.update(d.ref, { authorizedEmails: effectiveAuth, updatedAt: ts }));
+        });
+      } catch {
+        // skip unreadable collection
+      }
     }),
     ...mgrCols.map(async (colName) => {
-      const snap = await getDocs(
-        query(collection(db, 'stores', storeId, colName), where('ownerUid', '==', ownerUid))
-      );
-      snap.docs.forEach((d) => {
-        batch.update(d.ref, { managerEmails: supManagerEmails, updatedAt: ts });
-      });
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'stores', storeId, colName), where('ownerUid', '==', ownerUid))
+        );
+        snap.docs.forEach((d) => {
+          ops.push((b) => b.update(d.ref, { managerEmails: supManagerEmails, updatedAt: ts }));
+        });
+      } catch {
+        // skip unreadable collection
+      }
     }),
   ]);
 
-  try {
-    await batch.commit();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `stores/${storeId}/syncAccess`);
+  if (ops.length > 0) {
+    try {
+      await commitOpsInChunks(ops);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `stores/${storeId}/syncAccessSub`);
+    }
   }
+
+  // 4. Sync ownerEmails on ownerFinance & capitalLogs (non-fatal if external rules restrict field)
+  try {
+    const ownerOps: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+    const capSnap = await getDocs(
+      query(collection(db, 'stores', storeId, 'capitalLogs'), where('ownerUid', '==', ownerUid))
+    );
+    ownerOps.push((b) =>
+      b.update(doc(db, 'stores', storeId, 'ownerFinance', 'summary'), {
+        ownerEmails,
+        updatedAt: ts,
+      })
+    );
+    capSnap.docs.forEach((d) => {
+      ownerOps.push((b) => b.update(d.ref, { ownerEmails, updatedAt: ts }));
+    });
+    await commitOpsInChunks(ownerOps);
+  } catch {
+    usedLegacyFallback = true;
+  }
+
+  return { usedLegacyFallback };
 }
+
+export async function manageBranchCoOwner(params: {
+  store: StoreConfig;
+  staffList: StaffMember[];
+  currentCoOwners: string[];
+  targetEmail: string;
+  action: 'add' | 'remove';
+}): Promise<{ usedLegacyFallback: boolean; nextCoOwners: string[] }> {
+  const cleanTarget = params.targetEmail.trim().toLowerCase();
+  const base = Array.from(
+    new Set(params.currentCoOwners.map((e) => e.trim().toLowerCase()).filter(Boolean))
+  );
+  const nextCoOwners =
+    params.action === 'add'
+      ? Array.from(new Set([...base, cleanTarget])).slice(0, 5)
+      : base.filter((e) => e !== cleanTarget);
+
+  const res = await syncBranchAccessLists(
+    params.store.id,
+    params.store.ownerUid,
+    params.store.ownerEmail,
+    params.staffList,
+    nextCoOwners
+  );
+
+  return { usedLegacyFallback: res.usedLegacyFallback, nextCoOwners };
+}
+

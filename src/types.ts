@@ -1,6 +1,6 @@
 export type Language = 'bn' | 'en';
 
-export type UserRole = 'owner' | 'manager' | 'salesman';
+export type UserRole = 'owner' | 'co_owner' | 'manager' | 'salesman';
 
 export type TabId =
   | 'dashboard'
@@ -29,6 +29,7 @@ export interface StoreConfig {
   nagadNumber?: string;
   publicPortalEnabled: boolean;
   seeded?: boolean;
+  coOwnerEmails?: string[];
   managerEmails: string[];
   salesmanEmails: string[];
   authorizedEmails: string[];
@@ -63,7 +64,7 @@ export interface ApprovalRequest {
   name: string;
   phone: string;
   email: string;
-  role: 'manager' | 'salesman';
+  role: 'co_owner' | 'manager' | 'salesman';
   branchNumber: 1 | 2;
   ownerEmail: string;
   ownerUid: string;
@@ -88,6 +89,7 @@ export interface OwnerFinance {
   initialCapital: number;
   addedCapital: number;
   withdrawnCapital: number;
+  ownerEmails?: string[];
 }
 
 export interface CapitalLog {
@@ -97,6 +99,7 @@ export interface CapitalLog {
   type: 'add' | 'withdraw';
   amount: number;
   note?: string;
+  ownerEmails?: string[];
 }
 
 export interface Product {

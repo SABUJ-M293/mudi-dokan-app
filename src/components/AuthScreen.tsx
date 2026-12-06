@@ -516,10 +516,11 @@ export const AuthScreen: React.FC<Props> = ({
                   <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                     {lang === 'bn' ? 'আপনার পদবি নির্বাচন করুন *' : 'Select Your Role *'}
                   </label>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     {(
                       [
-                        { id: 'owner', bn: 'মালিক (অ্যাডমিন)', en: 'Owner' },
+                        { id: 'owner', bn: 'প্রধান মালিক', en: 'Main Owner' },
+                        { id: 'co_owner', bn: 'সহ-মালিক (পার্টনার)', en: 'Co-Owner' },
                         { id: 'manager', bn: 'ম্যানেজার', en: 'Manager' },
                         { id: 'salesman', bn: 'সেলসম্যান', en: 'Salesman' },
                       ] as const
@@ -571,6 +572,13 @@ export const AuthScreen: React.FC<Props> = ({
 
                 {regRole !== 'owner' && (
                   <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2.5">
+                    {regRole === 'co_owner' && (
+                      <div className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">
+                        {lang === 'bn'
+                          ? 'সহ-মালিক হিসেবে যুক্ত হলে প্রধান মালিকের একই দোকানের সব ক্রয়, বিক্রয়, স্টক ও বাকি হিসাব লাইভ দেখতে ও এন্ট্রি করতে পারবেন।'
+                          : 'Co-Owners share full live purchase, sales, stock, and credit accounts with the Main Owner.'}
+                      </div>
+                    )}
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1">
                         {lang === 'bn' ? 'কোন দোকানে কাজ করবেন? *' : 'Select Store Branch *'}
@@ -598,7 +606,7 @@ export const AuthScreen: React.FC<Props> = ({
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        {lang === 'bn' ? 'মালিকের (অ্যাডমিন) জিমেইল আইডি *' : 'Owner / Admin Gmail *'}
+                        {lang === 'bn' ? 'প্রধান মালিকের (অ্যাডমিন) জিমেইল আইডি *' : 'Main Owner / Admin Gmail *'}
                       </label>
                       <input
                         type="email"
@@ -627,6 +635,10 @@ export const AuthScreen: React.FC<Props> = ({
                       ? lang === 'bn'
                         ? 'মালিক (গ্রুপ অ্যাডমিন) হিসেবে চালু করুন'
                         : 'Register as Owner (Admin)'
+                      : regRole === 'co_owner'
+                      ? lang === 'bn'
+                        ? 'সহ-মালিক হিসেবে আবেদন পাঠান'
+                        : 'Request Co-Owner Live Sync'
                       : lang === 'bn'
                       ? 'রেজিস্টার ও অ্যাডমিনের কাছে অনুমোদন পাঠান'
                       : 'Register & Request Admin Approval'}

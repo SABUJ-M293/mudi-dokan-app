@@ -14,6 +14,7 @@ import {
   Supplier,
 } from '../types';
 import { formatMoney, generateDocId, getTodayISO } from '../i18n';
+import { getStoreEmailLists } from '../data/seedStore';
 import { bnToEnDigits, parseFlexNumber, sanitizeFlexDecimalInput } from '../utils/numberInput';
 
 interface Props {
@@ -208,9 +209,11 @@ export const OwnerCapitalView: React.FC<Props> = ({
     const logId = generateDocId('cap');
     const ts = serverTimestamp();
 
+    const { ownerEmails } = getStoreEmailLists(store);
     const batch = writeBatch(db);
     batch.set(doc(db, 'stores', store.id, 'capitalLogs', logId), {
       ownerUid: store.ownerUid,
+      ownerEmails,
       date: getTodayISO(0),
       type: capType,
       amount: amt,
@@ -222,6 +225,7 @@ export const OwnerCapitalView: React.FC<Props> = ({
     const finRef = doc(db, 'stores', store.id, 'ownerFinance', 'summary');
     if (ownerFinance) {
       batch.update(finRef, {
+        ownerEmails,
         addedCapital: capType === 'add' ? addedCap + amt : addedCap,
         withdrawnCapital: capType === 'withdraw' ? withdrawnCap + amt : withdrawnCap,
         updatedAt: ts,
@@ -229,6 +233,7 @@ export const OwnerCapitalView: React.FC<Props> = ({
     } else {
       batch.set(finRef, {
         ownerUid: store.ownerUid,
+        ownerEmails,
         initialCapital: capType === 'add' ? amt : 0,
         addedCapital: 0,
         withdrawnCapital: capType === 'withdraw' ? amt : 0,
