@@ -942,187 +942,87 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
         )}
       </div>
 
-      {/* ROOT VIEW: Two Primary Options — ব্র্যান্ড প্রোডাক্ট & লোকাল প্রোডাক্ট */}
+      {/* ROOT VIEW: Compact Two-Row List — ব্র্যান্ড প্রোডাক্ট & লোকাল প্রোডাক্ট */}
       {originTab === null && !isDrillDownActive ? (
-        <section className="space-y-4">
+        <section className="space-y-3">
           <div className="px-1">
-            <h2 className="text-lg sm:text-xl font-extrabold text-slate-900">
-              {lang === 'bn' ? 'স্টক প্রোডাক্ট — ধরন নির্বাচন করুন' : 'Stock Products — Choose Type'}
+            <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+              {lang === 'bn' ? 'স্টক প্রোডাক্ট' : 'Stock Products'}
             </h2>
-            <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-              {lang === 'bn'
-                ? 'সকল কোম্পানির প্যাকেটজাত পণ্যের জন্য ব্র্যান্ড প্রোডাক্ট এবং খোলা চাল, ড্রামের তেল, গরুর দুধ ও নিজস্ব এন্ট্রির জন্য লোকাল প্রোডাক্ট নির্বাচন করুন'
-                : 'Choose Brand Products for all companies or Local Products for loose & open-market items'}
-            </p>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {/* OPTION 1: ব্র্যান্ড প্রোডাক্ট */}
+          <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100 overflow-hidden shadow-xs">
+            {/* ROW 1: ব্র্যান্ড প্রোডাক্ট */}
             <button
               type="button"
               onClick={() => switchOriginTab('brand')}
-              className="group text-left bg-white border-2 border-[#184453]/25 hover:border-[#184453] rounded-2xl overflow-hidden shadow-xs hover:shadow-md transition-all active:scale-[0.99] flex flex-col justify-between"
+              className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50 transition-colors active:bg-slate-100"
             >
-              <div>
-                <div className="relative h-36 sm:h-44 w-full overflow-hidden bg-[#14323A]">
-                  <img
-                    src={CATEGORY_IMAGES.oil_spices}
-                    alt={lang === 'bn' ? 'ব্র্যান্ড প্রোডাক্ট' : 'Brand Products'}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover opacity-80 group-hover:scale-105 transition-transform duration-300"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-[#14323A]/95 via-[#184453]/60 to-transparent" />
-                  <div className="absolute top-3.5 left-4 flex items-center gap-2 text-white/95">
-                    <Building2 className="w-5 h-5" />
-                    <span className="text-xs font-extrabold tracking-wide uppercase">
-                      {lang === 'bn' ? 'সকল কোম্পানি (বাংলাদেশ)' : 'All BD Companies'}
-                    </span>
-                  </div>
-                  <div className="absolute bottom-3.5 inset-x-4 flex items-end justify-between gap-2">
-                    <div>
-                      <h3 className="text-2xl sm:text-3xl font-extrabold text-white leading-tight">
-                        {lang === 'bn' ? 'ব্র্যান্ড প্রোডাক্ট' : 'Brand Products'}
-                      </h3>
-                      <p className="text-xs sm:text-sm font-semibold text-teal-100 mt-0.5 tabular-nums">
-                        {lang === 'bn'
-                          ? `${brandCategoryCards.length}টি প্রোডাক্ট ক্যাটাগরি · স্টকে ${brandStoreProducts.length}টি`
-                          : `${brandCategoryCards.length} Product Categories · ${brandStoreProducts.length} in stock`}
-                      </p>
-                    </div>
-                    <ChevronRight className="w-6 h-6 text-white shrink-0 group-hover:translate-x-1 transition-transform" />
-                  </div>
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-[#184453] text-white flex items-center justify-center shrink-0">
+                  <Building2 className="w-5 h-5" />
                 </div>
-
-                <div className="p-4 sm:p-5 space-y-3">
-                  <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-extrabold text-slate-900 leading-tight">
+                    {lang === 'bn' ? 'ব্র্যান্ড প্রোডাক্ট' : 'Brand Products'}
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5 tabular-nums truncate">
                     {lang === 'bn'
-                      ? 'চাল, ডাল, ভোজ্য তেল, ব্যবহারিক তেল, আটা-ময়দা-সুজি, লবণ, চিনি, মসলা, বিস্কুট, চা-দুধ ও কসমেটিক্সসহ বাংলাদেশের সকল কোম্পানির প্রোডাক্ট ক্যাটাগরি।'
-                      : 'Rice, Lentils, Edible Oil, Hair Oil, Flour/Suji, Salt, Sugar, Spices, Biscuits, Tea/Dairy & Cosmetics across all Bangladesh brands.'}
+                      ? `${brandCategoryCards.length} ক্যাটাগরি · স্টকে ${brandStoreProducts.length}টি · মোট ${brandCatalog.length}+`
+                      : `${brandCategoryCards.length} categories · ${brandStoreProducts.length} in stock · ${brandCatalog.length}+`}
                   </p>
-                  <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs font-bold tabular-nums">
-                    <span className="text-emerald-700">
-                      {lang === 'bn'
-                        ? `দোকানের স্টকে: ${brandStoreProducts.length}টি`
-                        : `In Stock: ${brandStoreProducts.length}`}
-                    </span>
-                    <span className="text-[#184453]">
-                      {lang === 'bn'
-                        ? `মোট ব্র্যান্ড লিস্ট: ${brandCatalog.length}+`
-                        : `Total Brand Catalog: ${brandCatalog.length}+`}
-                    </span>
-                  </div>
                 </div>
               </div>
+              <ChevronRight className="w-5 h-5 text-slate-400 shrink-0" />
             </button>
 
-            {/* OPTION 2: লোকাল প্রোডাক্ট */}
+            {/* ROW 2: লোকাল প্রোডাক্ট */}
             <button
               type="button"
               onClick={() => switchOriginTab('local')}
-              className="group text-left bg-white border-2 border-emerald-300 hover:border-emerald-600 rounded-2xl overflow-hidden shadow-xs hover:shadow-md transition-all active:scale-[0.99] flex flex-col justify-between"
+              className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50 transition-colors active:bg-slate-100"
             >
-              <div>
-                <div className="relative h-36 sm:h-44 w-full overflow-hidden bg-emerald-950">
-                  <img
-                    src={CATEGORY_IMAGES.rice_lentils}
-                    alt={lang === 'bn' ? 'লোকাল প্রোডাক্ট' : 'Local Products'}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover opacity-80 group-hover:scale-105 transition-transform duration-300"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-emerald-950/95 via-emerald-900/55 to-transparent" />
-                  <div className="absolute top-3.5 left-4 flex items-center gap-2 text-emerald-100">
-                    <Store className="w-5 h-5" />
-                    <span className="text-xs font-extrabold tracking-wide uppercase">
-                      {lang === 'bn' ? 'খোলা বাজার ও নিজস্ব এন্ট্রি' : 'Loose Market & Own Entries'}
-                    </span>
-                  </div>
-                  <div className="absolute bottom-3.5 inset-x-4 flex items-end justify-between gap-2">
-                    <div>
-                      <h3 className="text-2xl sm:text-3xl font-extrabold text-white leading-tight">
-                        {lang === 'bn' ? 'লোকাল প্রোডাক্ট' : 'Local Products'}
-                      </h3>
-                      <p className="text-xs sm:text-sm font-semibold text-emerald-100 mt-0.5 tabular-nums">
-                        {lang === 'bn'
-                          ? `${localCategoryCards.length}টি খোলা বিভাগ · স্টকে ${localStoreProducts.length}টি`
-                          : `${localCategoryCards.length} Local Groups · ${localStoreProducts.length} in stock`}
-                      </p>
-                    </div>
-                    <ChevronRight className="w-6 h-6 text-white shrink-0 group-hover:translate-x-1 transition-transform" />
-                  </div>
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                  <Store className="w-5 h-5" />
                 </div>
-
-                <div className="p-4 sm:p-5 space-y-3">
-                  <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-extrabold text-slate-900 leading-tight">
+                    {lang === 'bn' ? 'লোকাল প্রোডাক্ট' : 'Local Products'}
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5 tabular-nums truncate">
                     {lang === 'bn'
-                      ? 'খোলা চাল (মিনিকেট, স্বর্ণা, আটাশ, আতপ), ড্রামের ও খোলা তেল, খাঁটি গরুর দুধ ও খোলা দুধ, খোলা ডাল ও ছোলা, খোলা আটা-ময়দা-বেসন, দেশি গুড়, পেঁয়াজ-রসুন, ডিম, মুড়ি-চিড়া এবং দোকানের নিজস্ব এন্ট্রি।'
-                      : 'Loose rice, drum & loose edible oil, fresh cow milk, loose lentils & chickpeas, loose flour/besan, jaggery, spices, onion/garlic, eggs & your own custom entries.'}
+                      ? `${localCategoryCards.length} ক্যাটাগরি · স্টকে ${localStoreProducts.length}টি · মোট ${localCatalog.length}+`
+                      : `${localCategoryCards.length} categories · ${localStoreProducts.length} in stock · ${localCatalog.length}+`}
                   </p>
-                  <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs font-bold tabular-nums">
-                    <span className="text-emerald-700">
-                      {lang === 'bn'
-                        ? `দোকানের স্টকে: ${localStoreProducts.length}টি`
-                        : `In Stock: ${localStoreProducts.length}`}
-                    </span>
-                    <span className="text-amber-700">
-                      {lang === 'bn'
-                        ? `খোলা বাজার লিস্ট: ${localCatalog.length}+`
-                        : `Open Market List: ${localCatalog.length}+`}
-                    </span>
-                  </div>
                 </div>
               </div>
+              <ChevronRight className="w-5 h-5 text-slate-400 shrink-0" />
             </button>
           </div>
         </section>
       ) : !isDrillDownActive && originTab === 'brand' ? (
-        /* BRAND PRODUCTS: Companies Grid (Default) OR Brand Categories Grid */
-        <section className="space-y-4">
-          <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <button
-                  type="button"
-                  onClick={resetToTwoOptions}
-                  className="min-h-[40px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-extrabold flex items-center gap-1.5 shrink-0"
-                >
-                  <ArrowLeft className="w-4 h-4" />
-                  <span>{lang === 'bn' ? 'স্টক প্রোডাক্ট' : 'Back'}</span>
-                </button>
-                <div className="min-w-0">
-                  <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 truncate">
-                    {brandBrowseMode === 'category'
-                      ? lang === 'bn'
-                        ? 'ব্র্যান্ড প্রোডাক্ট — প্রোডাক্ট ক্যাটাগরি'
-                        : 'Brand Products — By Category'
-                      : lang === 'bn'
-                      ? 'ব্র্যান্ড প্রোডাক্ট — কোম্পানি তালিকা'
-                      : 'Brand Products — By Company'}
-                  </h2>
-                  <p className="text-xs text-slate-600 truncate">
-                    {lang === 'bn'
-                      ? 'যেকোনো পণ্যের ক্যাটাগরিতে (যেমন চাল, ডাল, তেল, লবণ, মসলা) ক্লিক করে সব কোম্পানির পণ্য দেখুন ও শুধু আপনার দোকানের স্টক বসিয়ে সেভ করুন'
-                      : 'Select any product category to browse all brand items and enter stock only for items you sell'}
-                  </p>
-                </div>
-              </div>
-
-              {/* Quick Switcher between Brand & Local */}
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => switchOriginTab('brand')}
-                  className="min-h-[38px] px-3 rounded-xl bg-[#184453] text-white text-xs font-extrabold"
-                >
-                  {lang === 'bn' ? 'ব্র্যান্ড প্রোডাক্ট' : 'Brand'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => switchOriginTab('local')}
-                  className="min-h-[38px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold"
-                >
-                  {lang === 'bn' ? 'লোকাল প্রোডাক্ট' : 'Local'}
-                </button>
-              </div>
+        /* BRAND PRODUCTS: Compact Categories Grid (Default) OR Company Grid */
+        <section className="space-y-3">
+          <div className="bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-4 space-y-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={resetToTwoOptions}
+                className="min-h-[38px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-extrabold flex items-center gap-1.5 shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>{lang === 'bn' ? 'স্টক প্রোডাক্ট' : 'Back'}</span>
+              </button>
+              <h2 className="text-base sm:text-lg font-extrabold text-slate-900 truncate">
+                {brandBrowseMode === 'category'
+                  ? lang === 'bn'
+                    ? 'ব্র্যান্ড প্রোডাক্ট — ক্যাটাগরি'
+                    : 'Brand Products — Categories'
+                  : lang === 'bn'
+                  ? 'ব্র্যান্ড প্রোডাক্ট — কোম্পানি'
+                  : 'Brand Products — Companies'}
+              </h2>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
@@ -1137,8 +1037,8 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                   }`}
                 >
                   {lang === 'bn'
-                    ? `প্রোডাক্ট ক্যাটাগরি অনুযায়ী (${brandCategoryCards.length})`
-                    : `By Product Category (${brandCategoryCards.length})`}
+                    ? `প্রোডাক্ট ক্যাটাগরি (${brandCategoryCards.length})`
+                    : `By Category (${brandCategoryCards.length})`}
                 </button>
                 <button
                   type="button"
@@ -1150,21 +1050,15 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                   }`}
                 >
                   {lang === 'bn'
-                    ? `কোম্পানি অনুযায়ী (${brandCompanyCards.length})`
+                    ? `কোম্পানি (${brandCompanyCards.length})`
                     : `By Company (${brandCompanyCards.length})`}
                 </button>
               </div>
-
-              <span className="px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-800">
-                {lang === 'bn'
-                  ? 'শুধু যে পণ্যগুলোতে স্টক বসাবেন, সেগুলোই দোকানের স্টকে যুক্ত হবে'
-                  : 'Only items where you enter stock are added to your store'}
-              </span>
             </div>
           </div>
 
           {brandBrowseMode === 'company' ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
               {brandCompanyCards.map((card) => (
                 <button
                   key={card.id}
@@ -1173,49 +1067,36 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                     setSelectedCompanyId(card.id);
                     setSelectedCategory(null);
                     setSubFilter('all');
+                    setCompanyFilter('all');
                   }}
-                  className="group bg-white border border-slate-200 hover:border-[#184453] rounded-2xl overflow-hidden text-left transition-all active:scale-[0.99] shadow-xs hover:shadow-md flex flex-col justify-between"
+                  className="bg-white border border-slate-200 hover:border-[#184453] rounded-xl p-3 flex items-center justify-between gap-3 text-left transition-all active:scale-[0.99] shadow-xs hover:shadow-sm"
                 >
-                  <div>
-                    <div className="relative h-20 sm:h-24 w-full overflow-hidden bg-slate-100">
-                      <img
-                        src={card.image}
-                        alt={card.title}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-900/45 to-transparent" />
-                      <div className="absolute bottom-2 inset-x-3 flex items-end justify-between gap-2">
-                        <span className="text-sm sm:text-base font-extrabold text-white leading-tight drop-shadow-xs">
-                          {card.title}
-                        </span>
-                        <ChevronRight className="w-4 h-4 text-white/90 shrink-0 group-hover:translate-x-0.5 transition-transform" />
-                      </div>
-                    </div>
-                    <div className="p-3.5 space-y-2">
-                      <p className="text-xs text-slate-600 leading-snug line-clamp-2 min-h-[32px]">
-                        {card.subtitle}
-                      </p>
-                      <div className="pt-1.5 border-t border-slate-100 flex items-center justify-between text-xs tabular-nums">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <img
+                      src={card.image}
+                      alt={card.title}
+                      referrerPolicy="no-referrer"
+                      className="w-11 h-11 rounded-xl object-cover shrink-0 border border-slate-200"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-sm font-extrabold text-slate-900 truncate">{card.title}</div>
+                      <div className="text-xs text-slate-500 mt-0.5 tabular-nums truncate">
                         <span className="font-bold text-emerald-700">
                           {lang === 'bn' ? `স্টকে ${card.inStockCount}টি` : `${card.inStockCount} in stock`}
                         </span>
-                        <span className="text-slate-500 font-semibold">
-                          {lang === 'bn' ? `মোট ${card.totalVarieties}টি পণ্য` : `${card.totalVarieties} products`}
+                        <span aria-hidden="true"> · </span>
+                        <span>
+                          {lang === 'bn' ? `মোট ${card.totalVarieties}টি` : `${card.totalVarieties} total`}
                         </span>
                       </div>
-                      {card.lowCount > 0 && (
-                        <div className="text-[11px] font-bold text-amber-700 tabular-nums">
-                          {lang === 'bn' ? `কম স্টক: ${card.lowCount}টি` : `Low stock: ${card.lowCount}`}
-                        </div>
-                      )}
                     </div>
                   </div>
+                  <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
                 </button>
               ))}
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
               {brandCategoryCards.map((card) => (
                 <button
                   key={card.id}
@@ -1226,109 +1107,65 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                     setSubFilter('all');
                     setCompanyFilter('all');
                   }}
-                  className="group bg-white border border-slate-200 hover:border-emerald-500 rounded-2xl overflow-hidden text-left transition-all active:scale-[0.98] shadow-xs hover:shadow-md flex flex-col justify-between"
+                  className="bg-white border border-slate-200 hover:border-emerald-500 rounded-xl p-3 flex items-center justify-between gap-3 text-left transition-all active:scale-[0.99] shadow-xs hover:shadow-sm"
                 >
-                  <div>
-                    <div className="relative h-20 sm:h-24 w-full overflow-hidden bg-slate-100">
-                      <img
-                        src={card.image}
-                        alt={card.title}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-t from-slate-950/85 via-slate-900/40 to-transparent" />
-                      <div className="absolute bottom-2 inset-x-3 flex items-end justify-between gap-2">
-                        <span className="text-base sm:text-lg font-extrabold text-white leading-tight drop-shadow-xs">
-                          {card.title}
-                        </span>
-                        <ChevronRight className="w-4 h-4 text-white/90 shrink-0 group-hover:translate-x-0.5 transition-transform" />
-                      </div>
-                    </div>
-                    <div className="p-3 space-y-2">
-                      <p className="text-xs text-slate-600 leading-snug line-clamp-2 min-h-[32px]">
-                        {card.subtitle}
-                      </p>
-                      <div className="pt-1 border-t border-slate-100 flex items-center justify-between gap-1 text-[11px] sm:text-xs tabular-nums">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <img
+                      src={card.image}
+                      alt={card.title}
+                      referrerPolicy="no-referrer"
+                      className="w-11 h-11 rounded-xl object-cover shrink-0 border border-slate-200"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-sm font-extrabold text-slate-900 truncate">{card.title}</div>
+                      <div className="text-xs text-slate-500 mt-0.5 tabular-nums truncate">
                         <span className="font-bold text-emerald-700">
                           {lang === 'bn' ? `স্টকে ${card.inStockCount}টি` : `${card.inStockCount} in stock`}
                         </span>
-                        <span className="text-slate-500 font-semibold">
+                        <span aria-hidden="true"> · </span>
+                        <span>
                           {lang === 'bn' ? `মোট ${card.totalVarieties}টি` : `${card.totalVarieties} items`}
                         </span>
                       </div>
                     </div>
                   </div>
+                  <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
                 </button>
               ))}
             </div>
           )}
         </section>
       ) : !isDrillDownActive && originTab === 'local' ? (
-        /* LOCAL / OPEN-MARKET PRODUCTS GRID */
-        <section className="space-y-4">
-          <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <button
-                  type="button"
-                  onClick={resetToTwoOptions}
-                  className="min-h-[40px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-extrabold flex items-center gap-1.5 shrink-0"
-                >
-                  <ArrowLeft className="w-4 h-4" />
-                  <span>{lang === 'bn' ? 'স্টক প্রোডাক্ট' : 'Back'}</span>
-                </button>
-                <div className="min-w-0">
-                  <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 truncate">
-                    {lang === 'bn'
-                      ? 'লোকাল প্রোডাক্ট (খোলা বাজার ও নিজস্ব এন্ট্রি)'
-                      : 'Local Products (Open Market & Custom)'}
-                  </h2>
-                  <p className="text-xs text-slate-600 truncate">
-                    {lang === 'bn'
-                      ? 'খোলা চাল, ড্রামের তেল, খাঁটি গরুর দুধ, খোলা ডাল-ছোলা, পেঁয়াজ-রসুন, ডিম ও দোকানের নিজস্ব এন্ট্রি'
-                      : 'Loose rice, drum oil, cow milk, loose lentils, onion/garlic, eggs & your own shop entries'}
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => switchOriginTab('brand')}
-                  className="min-h-[38px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold"
-                >
-                  {lang === 'bn' ? 'ব্র্যান্ড প্রোডাক্ট' : 'Brand'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => switchOriginTab('local')}
-                  className="min-h-[38px] px-3 rounded-xl bg-emerald-700 text-white text-xs font-extrabold"
-                >
-                  {lang === 'bn' ? 'লোকাল প্রোডাক্ট' : 'Local'}
-                </button>
-              </div>
+        /* LOCAL / OPEN-MARKET PRODUCTS COMPACT GRID */
+        <section className="space-y-3">
+          <div className="bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={resetToTwoOptions}
+                className="min-h-[38px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-extrabold flex items-center gap-1.5 shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>{lang === 'bn' ? 'স্টক প্রোডাক্ট' : 'Back'}</span>
+              </button>
+              <h2 className="text-base sm:text-lg font-extrabold text-slate-900 truncate">
+                {lang === 'bn' ? 'লোকাল প্রোডাক্ট — ক্যাটাগরি' : 'Local Products — Categories'}
+              </h2>
             </div>
 
             {canManageStock && (
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => openModal(undefined, { defaultOrigin: 'local' })}
-                  className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-1.5"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>{lang === 'bn' ? 'নিজস্ব লোকাল / খোলা পণ্য এন্ট্রি দিন' : 'Add Custom Local Item'}</span>
-                </button>
-                <span className="px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-800">
-                  {lang === 'bn'
-                    ? 'যে খোলা পণ্যগুলোতে স্টক বসাবেন, শুধু সেগুলোই দোকানে সেভ হবে'
-                    : 'Only loose items where you enter stock are saved'}
-                </span>
-              </div>
+              <button
+                type="button"
+                onClick={() => openModal(undefined, { defaultOrigin: 'local' })}
+                className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-1.5 shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{lang === 'bn' ? 'নিজস্ব লোকাল পণ্য' : 'Add Local Item'}</span>
+              </button>
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
             {localCategoryCards.map((card) => (
               <button
                 key={card.id}
@@ -1337,44 +1174,31 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                   setSelectedLocalGroupId(card.id);
                   setSelectedCompanyId(null);
                   setSelectedCategory(null);
+                  setCompanyFilter('all');
                 }}
-                className="group bg-white border border-slate-200 hover:border-emerald-600 rounded-2xl overflow-hidden text-left transition-all active:scale-[0.99] shadow-xs hover:shadow-md flex flex-col justify-between"
+                className="bg-white border border-slate-200 hover:border-emerald-600 rounded-xl p-3 flex items-center justify-between gap-3 text-left transition-all active:scale-[0.99] shadow-xs hover:shadow-sm"
               >
-                <div>
-                  <div className="relative h-20 sm:h-24 w-full overflow-hidden bg-slate-100">
-                    <img
-                      src={card.image}
-                      alt={card.title}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                    />
-                    <div className="absolute inset-0 bg-gradient-to-t from-emerald-950/90 via-emerald-900/45 to-transparent" />
-                    <div className="absolute bottom-2 inset-x-3 flex items-end justify-between gap-2">
-                      <span className="text-sm sm:text-base font-extrabold text-white leading-tight drop-shadow-xs">
-                        {card.title}
-                      </span>
-                      <ChevronRight className="w-4 h-4 text-white/90 shrink-0 group-hover:translate-x-0.5 transition-transform" />
-                    </div>
-                  </div>
-                  <div className="p-3.5 space-y-2">
-                    <p className="text-xs text-slate-600 leading-snug line-clamp-2 min-h-[32px]">
-                      {card.subtitle}
-                    </p>
-                    <div className="pt-1.5 border-t border-slate-100 flex items-center justify-between text-xs tabular-nums">
+                <div className="flex items-center gap-3 min-w-0">
+                  <img
+                    src={card.image}
+                    alt={card.title}
+                    referrerPolicy="no-referrer"
+                    className="w-11 h-11 rounded-xl object-cover shrink-0 border border-slate-200"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-sm font-extrabold text-slate-900 truncate">{card.title}</div>
+                    <div className="text-xs text-slate-500 mt-0.5 tabular-nums truncate">
                       <span className="font-bold text-emerald-700">
                         {lang === 'bn' ? `স্টকে ${card.inStockCount}টি` : `${card.inStockCount} in stock`}
                       </span>
-                      <span className="text-slate-500 font-semibold">
-                        {lang === 'bn' ? `মোট ${card.totalVarieties} ধরন` : `${card.totalVarieties} varieties`}
+                      <span aria-hidden="true"> · </span>
+                      <span>
+                        {lang === 'bn' ? `মোট ${card.totalVarieties}টি` : `${card.totalVarieties} items`}
                       </span>
                     </div>
-                    {card.lowCount > 0 && (
-                      <div className="text-[11px] font-bold text-amber-700 tabular-nums">
-                        {lang === 'bn' ? `কম স্টক: ${card.lowCount}টি` : `Low stock: ${card.lowCount}`}
-                      </div>
-                    )}
                   </div>
                 </div>
+                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
               </button>
             ))}
           </div>
