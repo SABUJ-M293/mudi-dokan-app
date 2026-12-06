@@ -109,16 +109,22 @@ export const PosView: React.FC<Props> = ({
   const [customItemPrice, setCustomItemPrice] = useState('');
   const [customItemDiscount, setCustomItemDiscount] = useState('');
 
-  const filteredProducts = products.filter((p) => {
-    const meta = resolveProductDisplay(store.id, p);
+  const [selectedCategory, setSelectedCategory] = useState<string>('all');
+
+  const filteredProducts = React.useMemo(() => {
     const q = search.trim().toLowerCase();
-    return (
-      !q ||
-      p.name.toLowerCase().includes(q) ||
-      meta.company.toLowerCase().includes(q) ||
-      (meta.barcode && meta.barcode.includes(q))
-    );
-  });
+    return products.filter((p) => {
+      const meta = resolveProductDisplay(store.id, p);
+      const matchesCategory = selectedCategory === 'all' || p.category === selectedCategory;
+      if (!matchesCategory) return false;
+      return (
+        !q ||
+        p.name.toLowerCase().includes(q) ||
+        meta.company.toLowerCase().includes(q) ||
+        (meta.barcode && meta.barcode.includes(q))
+      );
+    });
+  }, [products, search, selectedCategory, store.id]);
 
   // Extract unique purchased item names (not already in products list) for autocomplete
   const purchasedExtraNames = React.useMemo(() => {
@@ -935,6 +941,38 @@ export const PosView: React.FC<Props> = ({
               <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
                 {filteredProducts.length} {lang === 'bn' ? 'টি পণ্য' : 'items'}
               </span>
+            </div>
+            <div className="px-3 py-2 bg-white border-b border-slate-100 flex items-center gap-1.5 overflow-x-auto">
+              {[
+                { id: 'all', bn: 'সব', en: 'All' },
+                { id: 'salt', bn: 'লবণ', en: 'Salt' },
+                { id: 'spices', bn: 'মসলা', en: 'Spices' },
+                { id: 'rice', bn: 'চাল', en: 'Rice' },
+                { id: 'lentils', bn: 'ডাল', en: 'Lentils' },
+                { id: 'oil', bn: 'তেল', en: 'Oil' },
+                { id: 'flour', bn: 'আটা/ময়দা', en: 'Flour' },
+                { id: 'sugar', bn: 'চিনি', en: 'Sugar' },
+                { id: 'dairy_tea', bn: 'চা/দুধ', en: 'Tea/Dairy' },
+                { id: 'snacks', bn: 'বিস্কুট/নাস্তা', en: 'Snacks' },
+                { id: 'soap', bn: 'সাবান', en: 'Soap' },
+                { id: 'shampoo', bn: 'শ্যাম্পু', en: 'Shampoo' },
+                { id: 'toothpaste', bn: 'টুথপেস্ট', en: 'Toothpaste' },
+                { id: 'beverage', bn: 'পানীয়', en: 'Beverage' },
+                { id: 'household', bn: 'গৃহস্থালি', en: 'Household' },
+              ].map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setSelectedCategory(cat.id)}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                    selectedCategory === cat.id
+                      ? 'bg-[#184453] text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {lang === 'bn' ? cat.bn : cat.en}
+                </button>
+              ))}
             </div>
             <div className="max-h-[580px] overflow-y-auto divide-y divide-slate-100">
               {filteredProducts.length === 0 ? (
