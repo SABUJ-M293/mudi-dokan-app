@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import {
   ArrowLeft,
@@ -79,8 +79,13 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
   const [showScanner, setShowScanner] = useState(false);
   const [quickStockInputs, setQuickStockInputs] = useState<Record<string, string>>({});
   const [savingQuickId, setSavingQuickId] = useState<string | null>(null);
+  const [visibleCatalogCount, setVisibleCatalogCount] = useState(40);
   const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setVisibleCatalogCount(40);
+  }, [originTab, selectedCategory, selectedCompanyId, selectedLocalGroupId, subFilter, companyFilter, search]);
 
   const [productOrigin, setProductOrigin] = useState<'brand' | 'local'>('brand');
   const [name, setName] = useState('');
@@ -1337,6 +1342,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                           imageUrl={meta.imageUrl}
                           name={p.name}
                           category={p.category}
+                          company={meta.company}
                           packBadge={meta.packBadge}
                           accentBg={meta.accentBg}
                           isCustomImage={meta.isCustomImage}
@@ -1457,7 +1463,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
               </div>
 
               <div className="divide-y divide-slate-100">
-                {filteredMarketCatalog.map((item) => {
+                {filteredMarketCatalog.slice(0, visibleCatalogCount).map((item) => {
                   const itemOrigin = getCatalogItemOrigin(item);
                   return (
                     <div
@@ -1469,6 +1475,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                           imageUrl={CATEGORY_IMAGES[item.imageGroup]}
                           name={item.name}
                           category={item.category}
+                          company={item.company}
                           packBadge={item.packBadge}
                           accentBg={item.accentBg}
                           isCustomImage={false}
@@ -1547,6 +1554,19 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                   );
                 })}
               </div>
+              {filteredMarketCatalog.length > visibleCatalogCount && (
+                <div className="p-3.5 bg-slate-50 border-t border-slate-200 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleCatalogCount((c) => c + 40)}
+                    className="min-h-[40px] px-4 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-xs font-extrabold text-[#184453] tabular-nums shadow-xs"
+                  >
+                    {lang === 'bn'
+                      ? `আরও পণ্য দেখুন (+৪০টি) · বাকি ${filteredMarketCatalog.length - visibleCatalogCount}টি`
+                      : `Load More (+40) · ${filteredMarketCatalog.length - visibleCatalogCount} remaining`}
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </section>
@@ -1683,46 +1703,71 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                 />
               </div>
 
-              {/* Photo Upload */}
-              <div className="flex items-center gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
-                <ProductThumb
-                  imageUrl={imageUrl || undefined}
-                  name={name || 'Product'}
-                  category={category}
-                  isCustomImage={Boolean(imageUrl)}
-                  size="lg"
-                />
-                <div className="flex-1 space-y-1.5">
-                  <div className="text-xs font-semibold text-slate-700">
-                    {lang === 'bn' ? 'পণ্যের ছবি' : 'Product Photo'}
-                  </div>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/*"
-                    onChange={handlePhotoUpload}
-                    className="hidden"
+              {/* Photo Upload + Google Image Search */}
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                <div className="flex items-center gap-3">
+                  <ProductThumb
+                    imageUrl={imageUrl || undefined}
+                    name={name || 'Product'}
+                    category={category}
+                    company={company}
+                    isCustomImage={Boolean(imageUrl)}
+                    size="lg"
                   />
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="min-h-[34px] px-3 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5"
-                    >
-                      <ImagePlus className="w-3.5 h-3.5" />
-                      <span>{lang === 'bn' ? 'ছবি আপলোড / ক্যামেরা' : 'Upload / Camera'}</span>
-                    </button>
-                    {imageUrl && (
+                  <div className="flex-1 space-y-1.5">
+                    <div className="text-xs font-semibold text-slate-700">
+                      {lang === 'bn' ? 'পণ্যের ছবি' : 'Product Photo'}
+                    </div>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handlePhotoUpload}
+                      className="hidden"
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => setImageUrl('')}
-                        className="min-h-[34px] px-2.5 rounded-lg bg-red-50 border border-red-200 hover:bg-red-100 text-xs font-bold text-red-700"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="min-h-[34px] px-3 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5"
                       >
-                        {lang === 'bn' ? 'ছবি সরান' : 'Remove'}
+                        <ImagePlus className="w-3.5 h-3.5" />
+                        <span>{lang === 'bn' ? 'ছবি আপলোড / ক্যামেরা' : 'Upload / Camera'}</span>
                       </button>
-                    )}
+                      <a
+                        href={`https://www.google.com/search?tbm=isch&q=${encodeURIComponent(
+                          `${name || company || 'grocery product'} bangladesh pack`
+                        )}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[34px] px-3 rounded-lg bg-blue-50 border border-blue-200 hover:bg-blue-100 text-xs font-bold text-blue-700 inline-flex items-center gap-1"
+                      >
+                        <Search className="w-3.5 h-3.5" />
+                        <span>{lang === 'bn' ? 'Google ছবি খুঁজুন' : 'Search Google Images'}</span>
+                      </a>
+                      {imageUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setImageUrl('')}
+                          className="min-h-[34px] px-2.5 rounded-lg bg-red-50 border border-red-200 hover:bg-red-100 text-xs font-bold text-red-700"
+                        >
+                          {lang === 'bn' ? 'ছবি সরান' : 'Remove'}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
+                <input
+                  type="url"
+                  value={imageUrl.startsWith('data:') ? '' : imageUrl}
+                  onChange={(e) => setImageUrl(e.target.value)}
+                  placeholder={
+                    lang === 'bn'
+                      ? 'অথবা ছবির লিংক পেস্ট করুন (https://...)'
+                      : 'Or paste image URL (https://...)'
+                  }
+                  className="w-full min-h-[36px] px-3 rounded-lg border border-slate-200 bg-white text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                />
               </div>
 
               <div className="grid grid-cols-2 gap-3">

@@ -4,6 +4,7 @@ import teaSnacksImg from '../assets/images/bd_grocery_tea_snacks_1795801828943.j
 import personalCareImg from '../assets/images/bd_grocery_personal_care_1795801828841.jpg';
 import householdDrinksImg from '../assets/images/bd_grocery_household_drinks_1795801829481.jpg';
 import { BD_GROCERY_CATALOG_EXTRA } from './bdGroceryCatalogExtra';
+import { BD_GROCERY_MEGA_CATALOG } from './bdGroceryMegaCatalog';
 
 export type ImageGroup =
   | 'rice_lentils'
@@ -3220,4 +3221,5 @@ export const BD_GROCERY_CATALOG: MasterGroceryItem[] = [
     productType: 'local',
   },
   ...BD_GROCERY_CATALOG_EXTRA,
+  ...BD_GROCERY_MEGA_CATALOG,
 ];

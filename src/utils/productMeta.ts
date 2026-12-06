@@ -105,15 +105,24 @@ export function saveProductMetaOverride(
   }
 }
 
+const CATALOG_BY_ID = new Map<string, MasterGroceryItem>();
+const CATALOG_BY_NAME = new Map<string, MasterGroceryItem>();
+const CATALOG_BY_BARCODE = new Map<string, MasterGroceryItem>();
+
+for (const item of BD_GROCERY_CATALOG) {
+  if (!CATALOG_BY_ID.has(item.id)) CATALOG_BY_ID.set(item.id, item);
+  const nameKey = item.name.trim().toLowerCase();
+  if (nameKey && !CATALOG_BY_NAME.has(nameKey)) CATALOG_BY_NAME.set(nameKey, item);
+  const nameEnKey = item.nameEn.trim().toLowerCase();
+  if (nameEnKey && !CATALOG_BY_NAME.has(nameEnKey)) CATALOG_BY_NAME.set(nameEnKey, item);
+  const bcKey = bnToEnDigits(item.barcode).toLowerCase();
+  if (bcKey && !CATALOG_BY_BARCODE.has(bcKey)) CATALOG_BY_BARCODE.set(bcKey, item);
+}
+
 export function findCatalogItemForProduct(p: Pick<Product, 'id' | 'name' | 'category'>): MasterGroceryItem | undefined {
-  const byId = BD_GROCERY_CATALOG.find((item) => item.id === p.id);
+  const byId = CATALOG_BY_ID.get(p.id);
   if (byId) return byId;
-  const cleanName = p.name.trim().toLowerCase();
-  return BD_GROCERY_CATALOG.find(
-    (item) =>
-      item.name.trim().toLowerCase() === cleanName ||
-      item.nameEn.trim().toLowerCase() === cleanName
-  );
+  return CATALOG_BY_NAME.get(p.name.trim().toLowerCase());
 }
 
 export interface ResolvedProductDisplay {
@@ -286,14 +295,8 @@ export function findMatchByBarcode(
     }
   }
 
-  // 3. Check Master Bangladeshi Grocery Catalog (by barcode, Bangla name, or English name)
-  const catItem = BD_GROCERY_CATALOG.find(
-    (item) =>
-      item.barcode === code ||
-      bnToEnDigits(item.barcode).toLowerCase() === normCode ||
-      item.name.trim().toLowerCase() === normCode ||
-      item.nameEn.trim().toLowerCase() === normCode
-  );
+  // 3. Check Master Bangladeshi Grocery Catalog (O(1) by barcode, Bangla name, or English name)
+  const catItem = CATALOG_BY_BARCODE.get(normCode) || CATALOG_BY_NAME.get(normCode);
   if (catItem) {
     const existingInStore = storeProducts.find(
       (p) =>
