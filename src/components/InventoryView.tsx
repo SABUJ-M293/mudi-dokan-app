@@ -1,12 +1,38 @@
-import React, { Suspense, lazy, useRef, useState } from 'react';
+import React, { Suspense, lazy, useMemo, useRef, useState } from 'react';
 import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
-import { DownloadCloud, Edit2, ImagePlus, Plus, ScanBarcode, Search, Tag, Trash2 } from 'lucide-react';
+import {
+  ArrowLeft,
+  Building2,
+  ChevronRight,
+  DownloadCloud,
+  Edit2,
+  ImagePlus,
+  Layers,
+  Package,
+  Plus,
+  ScanBarcode,
+  Search,
+  Store,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { getStoreEmailLists } from '../data/seedStore';
 import { syncSharedProductMetaNote } from '../utils/customerArchive';
 import { Language, Product, StoreConfig, UserRole } from '../types';
 import { CATEGORIES, UNITS, formatMoney, generateDocId, getCategoryLabel } from '../i18n';
-import { BD_GROCERY_CATALOG, CATEGORY_IMAGES } from '../data/bdGroceryCatalog';
+import {
+  BD_GROCERY_CATALOG,
+  BRAND_COMPANY_GROUPS,
+  CATEGORY_IMAGES,
+  CATEGORY_MARKET_META,
+  LOCAL_PRODUCT_CATEGORIES,
+  MasterGroceryItem,
+  getImageGroupForCategory,
+  inferProductOriginType,
+  matchesCategorySubFilter,
+  resolveBrandCompanyGroup,
+} from '../data/bdGroceryCatalog';
 import {
   detectCompanyFromBarcodePrefix,
   findMatchByBarcode,
@@ -32,18 +58,30 @@ interface Props {
   onToast: (msg: string) => void;
 }
 
+type OriginTab = null | 'brand' | 'local';
+type BrandBrowseMode = 'company' | 'category';
+type ListMode = 'browse' | 'all_stock' | 'low_stock';
+
 export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang, onToast }) => {
   const canManageStock = userRole === 'owner' || userRole === 'manager';
   const [search, setSearch] = useState('');
-  const [catFilter, setCatFilter] = useState('all');
-  const [lowOnly, setLowOnly] = useState(false);
+  const [originTab, setOriginTab] = useState<OriginTab>(null);
+  const [brandBrowseMode, setBrandBrowseMode] = useState<BrandBrowseMode>('company');
+  const [selectedCompanyId, setSelectedCompanyId] = useState<string | null>(null);
+  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
+  const [selectedLocalGroupId, setSelectedLocalGroupId] = useState<string | null>(null);
+  const [subFilter, setSubFilter] = useState<string>('all');
+  const [listMode, setListMode] = useState<ListMode>('browse');
+
   const [editing, setEditing] = useState<Product | null>(null);
+  const [prefillCatalogId, setPrefillCatalogId] = useState<string | null>(null);
   const [showModal, setShowModal] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
   const [importingCatalog, setImportingCatalog] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const [productOrigin, setProductOrigin] = useState<'brand' | 'local'>('brand');
   const [name, setName] = useState('');
   const [company, setCompany] = useState('');
   const [barcode, setBarcode] = useState('');
@@ -57,13 +95,21 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
   const [stock, setStock] = useState('');
   const [minStock, setMinStock] = useState('5');
 
-  const openModal = (p?: Product) => {
+  const getCatalogItemOrigin = (item: MasterGroceryItem): 'brand' | 'local' =>
+    item.productType || inferProductOriginType(item.name, item.company);
+
+  const openModal = (
+    p?: Product,
+    opts?: { defaultCat?: string; defaultOrigin?: 'brand' | 'local'; defaultCompany?: string }
+  ) => {
+    setPrefillCatalogId(null);
     if (p) {
       const meta = resolveProductDisplay(store.id, p);
       const isPresetCat = CATEGORIES.some((c) => c.id === p.category);
       setEditing(p);
+      setProductOrigin(meta.productType);
       setName(p.name);
-      setCompany(meta.company);
+      setCompany(meta.company === 'খোলা / লোকাল বাজার' ? '' : meta.company);
       setBarcode(meta.barcode);
       setImageUrl(meta.isCustomImage ? meta.imageUrl : '');
       if (isPresetCat) {
@@ -80,13 +126,26 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
       setStock(String(p.stock));
       setMinStock(String(p.minStock));
     } else {
+      const resolvedOrigin: 'brand' | 'local' =
+        opts?.defaultOrigin || (originTab === 'local' ? 'local' : 'brand');
+      const localGroupCat = selectedLocalGroupId
+        ? LOCAL_PRODUCT_CATEGORIES.find((g) => g.id === selectedLocalGroupId)?.categories[0]
+        : undefined;
+      const targetCat = opts?.defaultCat || selectedCategory || localGroupCat || 'rice';
+      const isPresetCat = CATEGORIES.some((c) => c.id === targetCat);
       setEditing(null);
+      setProductOrigin(resolvedOrigin);
       setName('');
-      setCompany('');
+      setCompany(opts?.defaultCompany || '');
       setBarcode('');
       setImageUrl('');
-      setCategory('rice');
-      setCustomCategory('');
+      if (isPresetCat) {
+        setCategory(targetCat);
+        setCustomCategory('');
+      } else {
+        setCategory('__custom__');
+        setCustomCategory(targetCat);
+      }
       setUnit(lang === 'bn' ? 'কেজি' : 'kg');
       setPurchasePrice('');
       setSellingPrice('');
@@ -98,6 +157,61 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
       fileInputRef.current.value = '';
     }
     setShowModal(true);
+  };
+
+  const openModalFromCatalog = (item: MasterGroceryItem) => {
+    const itemOrigin = getCatalogItemOrigin(item);
+    setEditing(null);
+    setPrefillCatalogId(item.id);
+    setProductOrigin(itemOrigin);
+    setName(item.name);
+    setCompany(item.company);
+    setBarcode(item.barcode);
+    setImageUrl('');
+    setCategory(CATEGORIES.some((c) => c.id === item.category) ? item.category : 'others');
+    setCustomCategory('');
+    setUnit(item.unit);
+    setPurchasePrice(String(item.purchasePrice));
+    setSellingPrice(String(item.sellingPrice));
+    setDefaultDiscount('');
+    setStock('10');
+    setMinStock(String(item.minStock));
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+    setShowModal(true);
+  };
+
+  const resetToTwoOptions = () => {
+    setOriginTab(null);
+    setSelectedCompanyId(null);
+    setSelectedCategory(null);
+    setSelectedLocalGroupId(null);
+    setSubFilter('all');
+    setListMode('browse');
+    setSearch('');
+  };
+
+  const switchOriginTab = (next: 'brand' | 'local') => {
+    setOriginTab(next);
+    setSelectedCompanyId(null);
+    setSelectedCategory(null);
+    setSelectedLocalGroupId(null);
+    setSubFilter('all');
+    setListMode('browse');
+    setSearch('');
+  };
+
+  const handleBackFromDrillDown = () => {
+    if (selectedCompanyId || selectedCategory || selectedLocalGroupId) {
+      setSelectedCompanyId(null);
+      setSelectedCategory(null);
+      setSelectedLocalGroupId(null);
+      setSubFilter('all');
+      setSearch('');
+      return;
+    }
+    resetToTwoOptions();
   };
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -123,6 +237,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
       if (!company.trim()) setCompany(matched.company);
       setCategory(matched.category);
       setUnit(matched.unit);
+      setProductOrigin(inferProductOriginType(matched.name, matched.company));
       if (!purchasePrice) setPurchasePrice(String(matched.purchasePrice));
       if (!sellingPrice) setSellingPrice(String(matched.sellingPrice));
       onToast(`${matched.name} (${matched.company}) — স্ক্যান সফল!`);
@@ -130,6 +245,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
       const detectedCompany = detectCompanyFromBarcodePrefix(code);
       if (detectedCompany && !company.trim()) {
         setCompany(detectedCompany);
+        setProductOrigin('brand');
       }
       if (!name.trim() && isReadableProductLabel(code)) {
         setName(code);
@@ -138,22 +254,229 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
     }
   };
 
-  const handleImportBangladeshiCatalog = async () => {
-    if (importingCatalog || !canManageStock) return;
-    setImportingCatalog(true);
+  const existingIdsSet = useMemo(() => new Set(products.map((p) => p.id)), [products]);
+  const existingNamesSet = useMemo(
+    () => new Set(products.map((p) => p.name.trim().toLowerCase())),
+    [products]
+  );
 
-    const existingNames = new Set(products.map((p) => p.name.trim().toLowerCase()));
-    const existingIds = new Set(products.map((p) => p.id));
-    const missing = BD_GROCERY_CATALOG.filter(
-      (item) => !existingIds.has(item.id) && !existingNames.has(item.name.trim().toLowerCase())
+  // Deduplicate BD_GROCERY_CATALOG by name (case-insensitive)
+  const uniqueMarketCatalog = useMemo(() => {
+    const seen = new Set<string>();
+    return BD_GROCERY_CATALOG.filter((item) => {
+      const key = item.name.trim().toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }, []);
+
+  // Resolve metadata for every store product once
+  const enrichedProducts = useMemo(
+    () =>
+      products.map((p) => ({
+        product: p,
+        meta: resolveProductDisplay(store.id, p),
+      })),
+    [products, store.id]
+  );
+
+  const brandStoreProducts = useMemo(
+    () => enrichedProducts.filter((ep) => ep.meta.productType === 'brand'),
+    [enrichedProducts]
+  );
+
+  const localStoreProducts = useMemo(
+    () => enrichedProducts.filter((ep) => ep.meta.productType === 'local'),
+    [enrichedProducts]
+  );
+
+  const brandCatalog = useMemo(
+    () => uniqueMarketCatalog.filter((item) => getCatalogItemOrigin(item) === 'brand'),
+    [uniqueMarketCatalog]
+  );
+
+  const localCatalog = useMemo(
+    () => uniqueMarketCatalog.filter((item) => getCatalogItemOrigin(item) === 'local'),
+    [uniqueMarketCatalog]
+  );
+
+  const lowStockCount = useMemo(
+    () => products.filter((p) => p.stock <= p.minStock).length,
+    [products]
+  );
+
+  // Brand Company Cards (all Bangladeshi companies + custom brand companies in store)
+  const brandCompanyCards = useMemo(() => {
+    const groupMap = new Map<
+      string,
+      {
+        id: string;
+        title: string;
+        subtitle: string;
+        image: string;
+        inStockCount: number;
+        totalVarieties: number;
+        lowCount: number;
+        missingCatalogItems: MasterGroceryItem[];
+      }
+    >();
+
+    BRAND_COMPANY_GROUPS.forEach((grp) => {
+      groupMap.set(grp.id, {
+        id: grp.id,
+        title: lang === 'bn' ? grp.bn : grp.en,
+        subtitle: lang === 'bn' ? grp.taglineBn : grp.taglineEn,
+        image: CATEGORY_IMAGES[grp.imageGroup],
+        inStockCount: 0,
+        totalVarieties: 0,
+        lowCount: 0,
+        missingCatalogItems: [],
+      });
+    });
+
+    brandStoreProducts.forEach(({ product, meta }) => {
+      const grp = resolveBrandCompanyGroup(meta.company, product.name);
+      if (!groupMap.has(grp.id)) {
+        groupMap.set(grp.id, {
+          id: grp.id,
+          title: lang === 'bn' ? grp.bn : grp.en,
+          subtitle: lang === 'bn' ? grp.taglineBn : grp.taglineEn,
+          image: CATEGORY_IMAGES[grp.imageGroup],
+          inStockCount: 0,
+          totalVarieties: 0,
+          lowCount: 0,
+          missingCatalogItems: [],
+        });
+      }
+      const entry = groupMap.get(grp.id)!;
+      entry.inStockCount += 1;
+      entry.totalVarieties += 1;
+      if (product.stock <= product.minStock) {
+        entry.lowCount += 1;
+      }
+    });
+
+    brandCatalog.forEach((item) => {
+      const grp = resolveBrandCompanyGroup(item.company, item.name);
+      if (!groupMap.has(grp.id)) {
+        groupMap.set(grp.id, {
+          id: grp.id,
+          title: lang === 'bn' ? grp.bn : grp.en,
+          subtitle: lang === 'bn' ? grp.taglineBn : grp.taglineEn,
+          image: CATEGORY_IMAGES[grp.imageGroup],
+          inStockCount: 0,
+          totalVarieties: 0,
+          lowCount: 0,
+          missingCatalogItems: [],
+        });
+      }
+      const entry = groupMap.get(grp.id)!;
+      const alreadyInStock =
+        existingIdsSet.has(item.id) || existingNamesSet.has(item.name.trim().toLowerCase());
+      if (!alreadyInStock) {
+        entry.totalVarieties += 1;
+        entry.missingCatalogItems.push(item);
+      }
+    });
+
+    return Array.from(groupMap.values()).filter((c) => c.totalVarieties > 0 || c.inStockCount > 0);
+  }, [brandStoreProducts, brandCatalog, existingIdsSet, existingNamesSet, lang]);
+
+  // Brand Category Cards (optional "ক্যাটাগরি অনুযায়ী" view inside Brand Products)
+  const brandCategoryCards = useMemo(() => {
+    const customBrandCats = Array.from(
+      new Set(
+        brandStoreProducts
+          .map((ep) => ep.product.category)
+          .filter((cat) => Boolean(cat) && !CATEGORIES.some((c) => c.id === cat))
+      )
     );
 
+    const preset = CATEGORIES.map((c) => {
+      const inStockItems = brandStoreProducts.filter((ep) => ep.product.category === c.id);
+      const lowItems = inStockItems.filter((ep) => ep.product.stock <= ep.product.minStock).length;
+      const marketItems = brandCatalog.filter((item) => item.category === c.id);
+      const notInStock = marketItems.filter(
+        (item) => !existingIdsSet.has(item.id) && !existingNamesSet.has(item.name.trim().toLowerCase())
+      );
+      const meta = CATEGORY_MARKET_META[c.id];
+      return {
+        id: c.id,
+        title: lang === 'bn' ? c.bn : c.en,
+        subtitle: lang === 'bn' ? meta?.subtitleBn || '' : meta?.subtitleEn || '',
+        image: CATEGORY_IMAGES[getImageGroupForCategory(c.id)],
+        inStockCount: inStockItems.length,
+        totalVarieties: inStockItems.length + notInStock.length,
+        lowCount: lowItems,
+      };
+    }).filter((card) => card.totalVarieties > 0 || card.inStockCount > 0);
+
+    const customs = customBrandCats.map((cat) => {
+      const inStockItems = brandStoreProducts.filter((ep) => ep.product.category === cat);
+      const lowItems = inStockItems.filter((ep) => ep.product.stock <= ep.product.minStock).length;
+      return {
+        id: cat,
+        title: cat,
+        subtitle: lang === 'bn' ? 'নিজস্ব ব্র্যান্ড ক্যাটাগরি' : 'Custom brand category',
+        image: CATEGORY_IMAGES[getImageGroupForCategory(cat)],
+        inStockCount: inStockItems.length,
+        totalVarieties: inStockItems.length,
+        lowCount: lowItems,
+      };
+    });
+
+    return [...preset, ...customs];
+  }, [brandStoreProducts, brandCatalog, existingIdsSet, existingNamesSet, lang]);
+
+  // Local / Open-Market Category Cards
+  const localCategoryCards = useMemo(() => {
+    const knownLocalCatSet = new Set(LOCAL_PRODUCT_CATEGORIES.flatMap((g) => g.categories));
+    return LOCAL_PRODUCT_CATEGORIES.map((grp) => {
+      const isCatchAll = grp.id === 'local_eggs_others';
+      const inStockItems = localStoreProducts.filter((ep) =>
+        isCatchAll
+          ? grp.categories.includes(ep.product.category) || !knownLocalCatSet.has(ep.product.category)
+          : grp.categories.includes(ep.product.category)
+      );
+      const lowItems = inStockItems.filter((ep) => ep.product.stock <= ep.product.minStock).length;
+      const marketItems = localCatalog.filter((item) =>
+        isCatchAll
+          ? grp.categories.includes(item.category) || !knownLocalCatSet.has(item.category)
+          : grp.categories.includes(item.category)
+      );
+      const missingCatalogItems = marketItems.filter(
+        (item) => !existingIdsSet.has(item.id) && !existingNamesSet.has(item.name.trim().toLowerCase())
+      );
+      return {
+        id: grp.id,
+        categories: grp.categories,
+        title: lang === 'bn' ? grp.bn : grp.en,
+        subtitle: lang === 'bn' ? grp.subtitleBn : grp.subtitleEn,
+        image: CATEGORY_IMAGES[grp.imageGroup],
+        inStockCount: inStockItems.length,
+        totalVarieties: inStockItems.length + missingCatalogItems.length,
+        lowCount: lowItems,
+        missingCatalogItems,
+      };
+    });
+  }, [localStoreProducts, localCatalog, existingIdsSet, existingNamesSet, lang]);
+
+  const handleImportCatalogSubset = async (sourceItems: MasterGroceryItem[], labelBn: string) => {
+    if (importingCatalog || !canManageStock) return;
+    const missing = sourceItems.filter(
+      (item) => !existingIdsSet.has(item.id) && !existingNamesSet.has(item.name.trim().toLowerCase())
+    );
     if (missing.length === 0) {
-      setImportingCatalog(false);
-      onToast(lang === 'bn' ? 'বাংলাদেশের সকল ক্যাটালগ পণ্য আগেই যুক্ত আছে!' : 'All catalog items already added!');
+      onToast(
+        lang === 'bn'
+          ? 'এই তালিকার সকল পণ্য আগেই স্টকে যুক্ত আছে!'
+          : 'All items in this list are already in stock!'
+      );
       return;
     }
 
+    setImportingCatalog(true);
     try {
       const ts = serverTimestamp();
       const { authorizedEmails: authEmails } = getStoreEmailLists(store);
@@ -162,6 +485,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
         const batch = writeBatch(db);
         const chunk = missing.slice(i, i + chunkSize);
         chunk.forEach((item) => {
+          const itemOrigin = getCatalogItemOrigin(item);
           batch.set(doc(db, 'stores', store.id, 'products', item.id), {
             ownerUid: store.ownerUid,
             name: item.name,
@@ -179,14 +503,15 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
             company: item.company,
             barcode: item.barcode,
             imageUrl: CATEGORY_IMAGES[item.imageGroup],
+            productType: itemOrigin,
           });
         });
         await batch.commit();
       }
       onToast(
         lang === 'bn'
-          ? `বাংলাদেশের ${missing.length}টি নতুন মুদি পণ্য ছবিসহ যুক্ত হয়েছে!`
-          : `Imported ${missing.length} Bangladeshi grocery products!`
+          ? `${missing.length}টি ${labelBn} স্টকে যুক্ত হয়েছে!`
+          : `Added ${missing.length} items to stock!`
       );
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `stores/${store.id}/products/importCatalog`);
@@ -215,7 +540,11 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
     };
 
     try {
-      const targetId = editing ? editing.id : generateDocId('prod');
+      const targetId = editing
+        ? editing.id
+        : prefillCatalogId && !products.some((p) => p.id === prefillCatalogId)
+        ? prefillCatalogId
+        : generateDocId('prod');
       if (editing) {
         await updateDoc(doc(db, 'stores', store.id, 'products', targetId), payload);
       } else {
@@ -228,9 +557,11 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
       }
       const discVal = Math.max(0, parseFlexNumber(defaultDiscount));
       const cleanBarcode = normalizeScannedBarcodeText(barcode);
+      const cleanCompany =
+        company.trim() || (productOrigin === 'local' ? 'খোলা / লোকাল বাজার' : '');
       const metaPayload = {
         name: cleanName,
-        company: company.trim(),
+        company: cleanCompany,
         barcode: cleanBarcode,
         category: resolvedCategory,
         unit: resolvedUnit,
@@ -238,6 +569,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
         sellingPrice: payload.sellingPrice,
         imageUrl: imageUrl.trim(),
         defaultDiscount: discVal,
+        productType: productOrigin,
       };
       saveProductMetaOverride(store.id, targetId, metaPayload);
       saveProductMetaOverride(store.id, cleanName.toLowerCase(), metaPayload);
@@ -248,7 +580,12 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
         void syncSharedProductMetaNote(store, bcKey, metaPayload);
       }
       setShowModal(false);
-      onToast(lang === 'bn' ? 'পণ্য সংরক্ষিত হয়েছে' : 'Product saved');
+      setPrefillCatalogId(null);
+      onToast(
+        lang === 'bn'
+          ? `${productOrigin === 'brand' ? 'ব্র্যান্ড' : 'লোকাল'} পণ্য স্টকে সংরক্ষিত হয়েছে`
+          : 'Product saved to stock'
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `stores/${store.id}/products`);
     }
@@ -265,31 +602,204 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
     }
   };
 
-  const customCategories = Array.from(
-    new Set(
-      products
-        .map((p) => p.category)
-        .filter((cat) => Boolean(cat) && !CATEGORIES.some((c) => c.id === cat))
-    )
+  const queryLower = search.trim().toLowerCase();
+  const isDrillDownActive = Boolean(
+    selectedCompanyId ||
+      selectedCategory ||
+      selectedLocalGroupId ||
+      listMode !== 'browse' ||
+      queryLower
   );
 
-  const filtered = products.filter((p) => {
-    const meta = resolveProductDisplay(store.id, p);
-    const q = search.trim().toLowerCase();
-    const matchSearch =
-      !q ||
-      p.name.toLowerCase().includes(q) ||
-      meta.company.toLowerCase().includes(q) ||
-      (meta.barcode && meta.barcode.includes(q));
-    const matchCat = catFilter === 'all' || p.category === catFilter;
-    const matchLow = !lowOnly || p.stock <= p.minStock;
-    return matchSearch && matchCat && matchLow;
-  });
+  const activeCompanyCard = selectedCompanyId
+    ? brandCompanyCards.find((c) => c.id === selectedCompanyId)
+    : undefined;
+  const activeLocalCard = selectedLocalGroupId
+    ? localCategoryCards.find((c) => c.id === selectedLocalGroupId)
+    : undefined;
+  const activeCategoryMeta = selectedCategory ? CATEGORY_MARKET_META[selectedCategory] : undefined;
+  const activeCategoryTitle = selectedCategory ? getCategoryLabel(selectedCategory, lang) : '';
+
+  const knownLocalCatSet = useMemo(
+    () => new Set(LOCAL_PRODUCT_CATEGORIES.flatMap((g) => g.categories)),
+    []
+  );
+
+  // Filtered Store Stock list for active drill-down / search / all_stock / low_stock
+  const filteredStoreProducts = useMemo(() => {
+    return enrichedProducts.filter(({ product: p, meta }) => {
+      if (listMode === 'low_stock' && p.stock > p.minStock) return false;
+
+      if (listMode === 'browse') {
+        if (originTab === 'brand' && meta.productType !== 'brand') return false;
+        if (originTab === 'local' && meta.productType !== 'local') return false;
+      }
+
+      if (selectedCompanyId) {
+        const grp = resolveBrandCompanyGroup(meta.company, p.name);
+        if (grp.id !== selectedCompanyId) return false;
+      }
+
+      if (selectedCategory) {
+        if (p.category !== selectedCategory) return false;
+        if (
+          subFilter !== 'all' &&
+          !matchesCategorySubFilter(selectedCategory, subFilter, p.name, meta.company)
+        ) {
+          return false;
+        }
+      }
+
+      if (selectedLocalGroupId && activeLocalCard) {
+        const isCatchAll = activeLocalCard.id === 'local_eggs_others';
+        const matchCat = isCatchAll
+          ? activeLocalCard.categories.includes(p.category) || !knownLocalCatSet.has(p.category)
+          : activeLocalCard.categories.includes(p.category);
+        if (!matchCat) return false;
+      }
+
+      if (!queryLower) return true;
+      return (
+        p.name.toLowerCase().includes(queryLower) ||
+        meta.company.toLowerCase().includes(queryLower) ||
+        getCategoryLabel(p.category, lang).toLowerCase().includes(queryLower) ||
+        (meta.barcode && meta.barcode.toLowerCase().includes(queryLower))
+      );
+    });
+  }, [
+    enrichedProducts,
+    listMode,
+    originTab,
+    selectedCompanyId,
+    selectedCategory,
+    selectedLocalGroupId,
+    activeLocalCard,
+    knownLocalCatSet,
+    subFilter,
+    queryLower,
+    lang,
+  ]);
+
+  // Filtered Market Catalog varieties NOT yet in store stock
+  const filteredMarketCatalog = useMemo(() => {
+    if (listMode === 'low_stock') return [];
+    if (!selectedCompanyId && !selectedCategory && !selectedLocalGroupId && !queryLower) return [];
+
+    return uniqueMarketCatalog.filter((item) => {
+      if (existingIdsSet.has(item.id) || existingNamesSet.has(item.name.trim().toLowerCase())) {
+        return false;
+      }
+      const itemOrigin = getCatalogItemOrigin(item);
+      if (listMode === 'browse') {
+        if (originTab === 'brand' && itemOrigin !== 'brand') return false;
+        if (originTab === 'local' && itemOrigin !== 'local') return false;
+      }
+
+      if (selectedCompanyId) {
+        const grp = resolveBrandCompanyGroup(item.company, item.name);
+        if (grp.id !== selectedCompanyId) return false;
+      }
+
+      if (selectedCategory) {
+        if (item.category !== selectedCategory) return false;
+        if (
+          subFilter !== 'all' &&
+          !matchesCategorySubFilter(selectedCategory, subFilter, item.name, item.company, item.nameEn)
+        ) {
+          return false;
+        }
+      }
+
+      if (selectedLocalGroupId && activeLocalCard) {
+        const isCatchAll = activeLocalCard.id === 'local_eggs_others';
+        const matchCat = isCatchAll
+          ? activeLocalCard.categories.includes(item.category) || !knownLocalCatSet.has(item.category)
+          : activeLocalCard.categories.includes(item.category);
+        if (!matchCat) return false;
+      }
+
+      if (!queryLower) return true;
+      return (
+        item.name.toLowerCase().includes(queryLower) ||
+        item.nameEn.toLowerCase().includes(queryLower) ||
+        item.company.toLowerCase().includes(queryLower) ||
+        getCategoryLabel(item.category, lang).toLowerCase().includes(queryLower) ||
+        item.barcode.toLowerCase().includes(queryLower)
+      );
+    });
+  }, [
+    uniqueMarketCatalog,
+    existingIdsSet,
+    existingNamesSet,
+    listMode,
+    originTab,
+    selectedCompanyId,
+    selectedCategory,
+    selectedLocalGroupId,
+    activeLocalCard,
+    knownLocalCatSet,
+    subFilter,
+    queryLower,
+    lang,
+  ]);
+
+  const missingInCurrentDrilldown = useMemo(() => {
+    if (selectedCompanyId && activeCompanyCard) return activeCompanyCard.missingCatalogItems;
+    if (selectedLocalGroupId && activeLocalCard) return activeLocalCard.missingCatalogItems;
+    if (selectedCategory) {
+      return brandCatalog.filter(
+        (item) =>
+          item.category === selectedCategory &&
+          !existingIdsSet.has(item.id) &&
+          !existingNamesSet.has(item.name.trim().toLowerCase())
+      );
+    }
+    return [];
+  }, [
+    selectedCompanyId,
+    activeCompanyCard,
+    selectedLocalGroupId,
+    activeLocalCard,
+    selectedCategory,
+    brandCatalog,
+    existingIdsSet,
+    existingNamesSet,
+  ]);
+
+  const drillDownHeading = selectedCompanyId
+    ? activeCompanyCard?.title || ''
+    : selectedLocalGroupId
+    ? activeLocalCard?.title || ''
+    : selectedCategory
+    ? activeCategoryTitle
+    : listMode === 'low_stock'
+    ? lang === 'bn'
+      ? 'কম স্টক পণ্যের তালিকা'
+      : 'Low Stock Products'
+    : listMode === 'all_stock'
+    ? lang === 'bn'
+      ? 'দোকানের সকল স্টক প্রোডাক্ট'
+      : 'All Store Stock Products'
+    : lang === 'bn'
+    ? `সার্চ ফলাফল: "${search.trim()}"`
+    : `Search Results: "${search.trim()}"`;
+
+  const drillDownSubtext = selectedCompanyId
+    ? activeCompanyCard?.subtitle || ''
+    : selectedLocalGroupId
+    ? activeLocalCard?.subtitle || ''
+    : selectedCategory && activeCategoryMeta
+    ? lang === 'bn'
+      ? activeCategoryMeta.subtitleBn
+      : activeCategoryMeta.subtitleEn
+    : lang === 'bn'
+    ? `স্টকে ${filteredStoreProducts.length}টি · বাজার লিস্টে ${filteredMarketCatalog.length}টি`
+    : `${filteredStoreProducts.length} in stock · ${filteredMarketCatalog.length} in market catalog`;
 
   return (
     <div className="space-y-4">
       {/* Top Toolbar */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      <div className="bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex flex-col sm:flex-row gap-2.5 flex-1">
           <div className="relative flex-1 max-w-md">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -297,223 +807,848 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder={lang === 'bn' ? 'পণ্যের নাম, কোম্পানি বা বারকোড খুঁজুন...' : 'Search name, company or barcode...'}
-              className="w-full min-h-[42px] pl-9 pr-3 rounded-xl border border-slate-200 text-sm"
+              placeholder={
+                lang === 'bn'
+                  ? 'ব্র্যান্ড, কোম্পানি, খোলা পণ্য বা বারকোড খুঁজুন...'
+                  : 'Search brand, company, loose item or barcode...'
+              }
+              className="w-full min-h-[44px] pl-9 pr-9 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
             />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                aria-label="Clear search"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
-          <button
-            type="button"
-            onClick={() => setLowOnly((v) => !v)}
-            className={`min-h-[42px] px-3.5 rounded-xl border text-xs font-semibold whitespace-nowrap ${
-              lowOnly ? 'bg-amber-100 border-amber-400 text-amber-900' : 'border-slate-200 text-slate-700 hover:bg-slate-50'
-            }`}
-          >
-            {lang === 'bn' ? 'কম স্টক' : 'Low Stock'}
-          </button>
+
+          <div className="flex items-center gap-2 overflow-x-auto">
+            <button
+              type="button"
+              onClick={resetToTwoOptions}
+              className={`min-h-[44px] px-3.5 rounded-xl border text-xs sm:text-sm font-bold whitespace-nowrap flex items-center gap-1.5 transition-colors ${
+                originTab === null && listMode === 'browse' && !queryLower
+                  ? 'bg-[#184453] border-[#184453] text-white'
+                  : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Layers className="w-4 h-4" />
+              <span>{lang === 'bn' ? 'ব্র্যান্ড / লোকাল' : 'Brand / Local'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedCompanyId(null);
+                setSelectedCategory(null);
+                setSelectedLocalGroupId(null);
+                setSubFilter('all');
+                setListMode(listMode === 'all_stock' ? 'browse' : 'all_stock');
+              }}
+              className={`min-h-[44px] px-3.5 rounded-xl border text-xs sm:text-sm font-bold whitespace-nowrap transition-colors ${
+                listMode === 'all_stock'
+                  ? 'bg-emerald-600 border-emerald-600 text-white'
+                  : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              {lang === 'bn' ? `সকল স্টক (${products.length})` : `All Stock (${products.length})`}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedCompanyId(null);
+                setSelectedCategory(null);
+                setSelectedLocalGroupId(null);
+                setSubFilter('all');
+                setListMode(listMode === 'low_stock' ? 'browse' : 'low_stock');
+              }}
+              className={`min-h-[44px] px-3.5 rounded-xl border text-xs sm:text-sm font-bold whitespace-nowrap transition-colors ${
+                listMode === 'low_stock'
+                  ? 'bg-amber-600 border-amber-600 text-white'
+                  : 'border-slate-200 text-slate-700 hover:bg-amber-50'
+              }`}
+            >
+              {lang === 'bn' ? `কম স্টক (${lowStockCount})` : `Low Stock (${lowStockCount})`}
+            </button>
+          </div>
         </div>
 
         {canManageStock && (
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={importingCatalog}
-              onClick={handleImportBangladeshiCatalog}
-              className="min-h-[42px] px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-400 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <DownloadCloud className="w-4 h-4" />
-              <span>
-                {importingCatalog
-                  ? lang === 'bn'
-                    ? 'যোগ হচ্ছে...'
-                    : 'Importing...'
-                  : lang === 'bn'
-                  ? 'বাংলাদেশি পণ্য লিস্ট আপলোড (৬০+)'
-                  : 'Import BD Grocery Catalog'}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openModal()}
-              className="min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
+              onClick={() =>
+                openModal(undefined, {
+                  defaultOrigin: originTab === 'local' ? 'local' : 'brand',
+                  defaultCompany:
+                    selectedCompanyId && activeCompanyCard ? activeCompanyCard.title : undefined,
+                })
+              }
+              className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
               <Plus className="w-4 h-4" />
-              <span>{lang === 'bn' ? 'নতুন পণ্য যোগ' : 'Add Product'}</span>
+              <span>
+                {originTab === 'local'
+                  ? lang === 'bn'
+                    ? 'নতুন লোকাল পণ্য এন্ট্রি'
+                    : 'Add Local Product'
+                  : lang === 'bn'
+                  ? 'নতুন পণ্য যোগ'
+                  : 'Add Product'}
+              </span>
             </button>
           </div>
         )}
       </div>
 
-      {/* Category List + Product List Layout (No Grid Table Boxes) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        {/* Category List (Left 4 cols on desktop) */}
-        <div className="lg:col-span-4 bg-white border border-slate-200 rounded-2xl overflow-hidden">
-          <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-              <Tag className="w-4 h-4 text-emerald-600" />
-              <span>{lang === 'bn' ? 'প্রোডাক্ট ক্যাটাগরি লিস্ট' : 'Category List'}</span>
-            </span>
-            <span className="text-[11px] font-semibold text-slate-500 tabular-nums">{CATEGORIES.length}</span>
+      {/* ROOT VIEW: Two Primary Options — ব্র্যান্ড প্রোডাক্ট & লোকাল প্রোডাক্ট */}
+      {originTab === null && !isDrillDownActive ? (
+        <section className="space-y-4">
+          <div className="px-1">
+            <h2 className="text-lg sm:text-xl font-extrabold text-slate-900">
+              {lang === 'bn' ? 'স্টক প্রোডাক্ট — ধরন নির্বাচন করুন' : 'Stock Products — Choose Type'}
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
+              {lang === 'bn'
+                ? 'সকল কোম্পানির প্যাকেটজাত পণ্যের জন্য ব্র্যান্ড প্রোডাক্ট এবং খোলা চাল, ড্রামের তেল, গরুর দুধ ও নিজস্ব এন্ট্রির জন্য লোকাল প্রোডাক্ট নির্বাচন করুন'
+                : 'Choose Brand Products for all companies or Local Products for loose & open-market items'}
+            </p>
           </div>
-          <div className="divide-y divide-slate-100 max-h-[540px] overflow-y-auto">
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* OPTION 1: ব্র্যান্ড প্রোডাক্ট */}
             <button
               type="button"
-              onClick={() => setCatFilter('all')}
-              className={`w-full px-4 py-2.5 text-left text-xs flex items-center justify-between transition-colors ${
-                catFilter === 'all'
-                  ? 'bg-emerald-600 text-white font-bold'
-                  : 'text-slate-700 hover:bg-slate-50 font-medium'
-              }`}
+              onClick={() => switchOriginTab('brand')}
+              className="group text-left bg-white border-2 border-[#184453]/25 hover:border-[#184453] rounded-2xl overflow-hidden shadow-xs hover:shadow-md transition-all active:scale-[0.99] flex flex-col justify-between"
             >
-              <span>{lang === 'bn' ? 'সকল ক্যাটাগরি' : 'All Categories'}</span>
-              <span className="tabular-nums">{products.length}</span>
+              <div>
+                <div className="relative h-36 sm:h-44 w-full overflow-hidden bg-[#14323A]">
+                  <img
+                    src={CATEGORY_IMAGES.oil_spices}
+                    alt={lang === 'bn' ? 'ব্র্যান্ড প্রোডাক্ট' : 'Brand Products'}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover opacity-80 group-hover:scale-105 transition-transform duration-300"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#14323A]/95 via-[#184453]/60 to-transparent" />
+                  <div className="absolute top-3.5 left-4 flex items-center gap-2 text-white/95">
+                    <Building2 className="w-5 h-5" />
+                    <span className="text-xs font-extrabold tracking-wide uppercase">
+                      {lang === 'bn' ? 'সকল কোম্পানি (বাংলাদেশ)' : 'All BD Companies'}
+                    </span>
+                  </div>
+                  <div className="absolute bottom-3.5 inset-x-4 flex items-end justify-between gap-2">
+                    <div>
+                      <h3 className="text-2xl sm:text-3xl font-extrabold text-white leading-tight">
+                        {lang === 'bn' ? 'ব্র্যান্ড প্রোডাক্ট' : 'Brand Products'}
+                      </h3>
+                      <p className="text-xs sm:text-sm font-semibold text-teal-100 mt-0.5 tabular-nums">
+                        {lang === 'bn'
+                          ? `${brandCompanyCards.length}টি কোম্পানি গ্রুপ · স্টকে ${brandStoreProducts.length}টি`
+                          : `${brandCompanyCards.length} Company Groups · ${brandStoreProducts.length} in stock`}
+                      </p>
+                    </div>
+                    <ChevronRight className="w-6 h-6 text-white shrink-0 group-hover:translate-x-1 transition-transform" />
+                  </div>
+                </div>
+
+                <div className="p-4 sm:p-5 space-y-3">
+                  <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+                    {lang === 'bn'
+                      ? 'এসিআই (ACI), সিটি গ্রুপ (তীর), মেঘনা গ্রুপ (ফ্রেশ), রূপচাঁদা, স্কয়ার (রাঁধুনি/মেরিল), প্রাণ, বসুন্ধরা, ইউনিলিভার, টি.কে (পুষ্টি), অলিম্পিক, ইস্পাহানি, আড়ং, ডেটল ও আকিজসহ বাংলাদেশের সকল কোম্পানির পণ্য।'
+                      : 'ACI, Teer, Fresh, Rupchanda, Square (Radhuni/Meril), PRAN, Bashundhara, Unilever, Pusti, Olympic, Ispahani, Aarong, Dettol, Akij & all packaged brands.'}
+                  </p>
+                  <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs font-bold tabular-nums">
+                    <span className="text-emerald-700">
+                      {lang === 'bn'
+                        ? `দোকানের স্টকে: ${brandStoreProducts.length}টি`
+                        : `In Stock: ${brandStoreProducts.length}`}
+                    </span>
+                    <span className="text-[#184453]">
+                      {lang === 'bn'
+                        ? `মোট ব্র্যান্ড লিস্ট: ${brandCatalog.length}+`
+                        : `Total Brand Catalog: ${brandCatalog.length}+`}
+                    </span>
+                  </div>
+                </div>
+              </div>
             </button>
-            {CATEGORIES.map((c) => {
-              const count = products.filter((p) => p.category === c.id).length;
-              const active = catFilter === c.id;
-              return (
+
+            {/* OPTION 2: লোকাল প্রোডাক্ট */}
+            <button
+              type="button"
+              onClick={() => switchOriginTab('local')}
+              className="group text-left bg-white border-2 border-emerald-300 hover:border-emerald-600 rounded-2xl overflow-hidden shadow-xs hover:shadow-md transition-all active:scale-[0.99] flex flex-col justify-between"
+            >
+              <div>
+                <div className="relative h-36 sm:h-44 w-full overflow-hidden bg-emerald-950">
+                  <img
+                    src={CATEGORY_IMAGES.rice_lentils}
+                    alt={lang === 'bn' ? 'লোকাল প্রোডাক্ট' : 'Local Products'}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover opacity-80 group-hover:scale-105 transition-transform duration-300"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-emerald-950/95 via-emerald-900/55 to-transparent" />
+                  <div className="absolute top-3.5 left-4 flex items-center gap-2 text-emerald-100">
+                    <Store className="w-5 h-5" />
+                    <span className="text-xs font-extrabold tracking-wide uppercase">
+                      {lang === 'bn' ? 'খোলা বাজার ও নিজস্ব এন্ট্রি' : 'Loose Market & Own Entries'}
+                    </span>
+                  </div>
+                  <div className="absolute bottom-3.5 inset-x-4 flex items-end justify-between gap-2">
+                    <div>
+                      <h3 className="text-2xl sm:text-3xl font-extrabold text-white leading-tight">
+                        {lang === 'bn' ? 'লোকাল প্রোডাক্ট' : 'Local Products'}
+                      </h3>
+                      <p className="text-xs sm:text-sm font-semibold text-emerald-100 mt-0.5 tabular-nums">
+                        {lang === 'bn'
+                          ? `${localCategoryCards.length}টি খোলা বিভাগ · স্টকে ${localStoreProducts.length}টি`
+                          : `${localCategoryCards.length} Local Groups · ${localStoreProducts.length} in stock`}
+                      </p>
+                    </div>
+                    <ChevronRight className="w-6 h-6 text-white shrink-0 group-hover:translate-x-1 transition-transform" />
+                  </div>
+                </div>
+
+                <div className="p-4 sm:p-5 space-y-3">
+                  <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+                    {lang === 'bn'
+                      ? 'খোলা চাল (মিনিকেট, স্বর্ণা, আটাশ, আতপ), ড্রামের ও খোলা তেল, খাঁটি গরুর দুধ ও খোলা দুধ, খোলা ডাল ও ছোলা, খোলা আটা-ময়দা-বেসন, দেশি গুড়, পেঁয়াজ-রসুন, ডিম, মুড়ি-চিড়া এবং দোকানের নিজস্ব এন্ট্রি।'
+                      : 'Loose rice, drum & loose edible oil, fresh cow milk, loose lentils & chickpeas, loose flour/besan, jaggery, spices, onion/garlic, eggs & your own custom entries.'}
+                  </p>
+                  <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs font-bold tabular-nums">
+                    <span className="text-emerald-700">
+                      {lang === 'bn'
+                        ? `দোকানের স্টকে: ${localStoreProducts.length}টি`
+                        : `In Stock: ${localStoreProducts.length}`}
+                    </span>
+                    <span className="text-amber-700">
+                      {lang === 'bn'
+                        ? `খোলা বাজার লিস্ট: ${localCatalog.length}+`
+                        : `Open Market List: ${localCatalog.length}+`}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </button>
+          </div>
+        </section>
+      ) : !isDrillDownActive && originTab === 'brand' ? (
+        /* BRAND PRODUCTS: Companies Grid (Default) OR Brand Categories Grid */
+        <section className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <button
-                  key={c.id}
                   type="button"
-                  onClick={() => setCatFilter(c.id)}
-                  className={`w-full px-4 py-2.5 text-left text-xs flex items-center justify-between transition-colors ${
-                    active
-                      ? 'bg-emerald-600 text-white font-bold'
-                      : 'text-slate-700 hover:bg-emerald-50/70 font-medium'
+                  onClick={resetToTwoOptions}
+                  className="min-h-[40px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-extrabold flex items-center gap-1.5 shrink-0"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  <span>{lang === 'bn' ? 'স্টক প্রোডাক্ট' : 'Back'}</span>
+                </button>
+                <div className="min-w-0">
+                  <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 truncate">
+                    {lang === 'bn' ? 'ব্র্যান্ড প্রোডাক্ট (সকল কোম্পানি)' : 'Brand Products (All Companies)'}
+                  </h2>
+                  <p className="text-xs text-slate-600 truncate">
+                    {lang === 'bn'
+                      ? 'যেকোনো কোম্পানিতে ক্লিক করে ঐ কোম্পানির সকল পণ্য দেখুন ও স্টকে যোগ করুন'
+                      : 'Select any company to browse all its products and add to stock'}
+                  </p>
+                </div>
+              </div>
+
+              {/* Quick Switcher between Brand & Local */}
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => switchOriginTab('brand')}
+                  className="min-h-[38px] px-3 rounded-xl bg-[#184453] text-white text-xs font-extrabold"
+                >
+                  {lang === 'bn' ? 'ব্র্যান্ড প্রোডাক্ট' : 'Brand'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchOriginTab('local')}
+                  className="min-h-[38px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold"
+                >
+                  {lang === 'bn' ? 'লোকাল প্রোডাক্ট' : 'Local'}
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setBrandBrowseMode('company')}
+                  className={`min-h-[34px] px-3 rounded-lg text-xs font-extrabold transition-colors ${
+                    brandBrowseMode === 'company'
+                      ? 'bg-white text-[#184453] shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  <span>{lang === 'bn' ? c.bn : c.en}</span>
-                  <span className="tabular-nums">{count}</span>
+                  {lang === 'bn'
+                    ? `কোম্পানি অনুযায়ী (${brandCompanyCards.length})`
+                    : `By Company (${brandCompanyCards.length})`}
                 </button>
-              );
-            })}
-            {customCategories.map((cat) => {
-              const count = products.filter((p) => p.category === cat).length;
-              const active = catFilter === cat;
-              return (
                 <button
-                  key={cat}
                   type="button"
-                  onClick={() => setCatFilter(cat)}
-                  className={`w-full px-4 py-2.5 text-left text-xs flex items-center justify-between transition-colors ${
-                    active
-                      ? 'bg-emerald-600 text-white font-bold'
-                      : 'text-slate-700 hover:bg-emerald-50/70 font-medium'
+                  onClick={() => setBrandBrowseMode('category')}
+                  className={`min-h-[34px] px-3 rounded-lg text-xs font-extrabold transition-colors ${
+                    brandBrowseMode === 'category'
+                      ? 'bg-white text-[#184453] shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  <span className="truncate">{cat}</span>
-                  <span className="tabular-nums">{count}</span>
+                  {lang === 'bn'
+                    ? `ক্যাটাগরি অনুযায়ী (${brandCategoryCards.length})`
+                    : `By Category (${brandCategoryCards.length})`}
                 </button>
-              );
-            })}
-          </div>
-        </div>
+              </div>
 
-        {/* Product List (Right 8 cols on desktop) */}
-        <div className="lg:col-span-8 bg-white border border-slate-200 rounded-2xl overflow-hidden">
-          <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-800">
-              {lang === 'bn' ? 'প্রোডাক্ট লিস্ট (ছবি ও কোম্পানিসহ)' : 'Product List'}
-            </span>
-            <span className="text-xs font-semibold text-slate-500 tabular-nums">
-              {filtered.length} {lang === 'bn' ? 'টি পণ্য' : 'items'}
-            </span>
-          </div>
-
-          {filtered.length === 0 ? (
-            <div className="p-8 text-center text-sm text-slate-500 space-y-3">
-              <div>{lang === 'bn' ? 'এই ক্যাটাগরিতে কোনো পণ্য পাওয়া যায়নি' : 'No products found'}</div>
               {canManageStock && (
                 <button
                   type="button"
-                  onClick={handleImportBangladeshiCatalog}
-                  className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold"
+                  disabled={importingCatalog}
+                  onClick={() => handleImportCatalogSubset(brandCatalog, 'ব্র্যান্ড পণ্য')}
+                  className="min-h-[38px] px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-400 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
                 >
-                  {lang === 'bn' ? 'বাংলাদেশি পণ্য লিস্ট আপলোড করুন' : 'Import Bangladeshi Grocery List'}
+                  <DownloadCloud className="w-4 h-4" />
+                  <span>
+                    {importingCatalog
+                      ? lang === 'bn'
+                        ? 'যোগ হচ্ছে...'
+                        : 'Importing...'
+                      : lang === 'bn'
+                      ? `সব কোম্পানির পণ্য স্টকে আনুন (${brandCatalog.length}+)`
+                      : `Import All Brand Items (${brandCatalog.length}+)`}
+                  </span>
                 </button>
               )}
             </div>
-          ) : (
-            <div className="divide-y divide-slate-100">
-              {filtered.map((p) => {
-                const meta = resolveProductDisplay(store.id, p);
-                const low = p.stock <= p.minStock;
-                return (
-                  <div
-                    key={p.id}
-                    className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/80 transition-colors"
-                  >
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
-                      <ProductThumb
-                        imageUrl={meta.imageUrl}
-                        name={p.name}
-                        category={p.category}
-                        packBadge={meta.packBadge}
-                        accentBg={meta.accentBg}
-                        isCustomImage={meta.isCustomImage}
-                        size="lg"
+          </div>
+
+          {brandBrowseMode === 'company' ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
+              {brandCompanyCards.map((card) => (
+                <button
+                  key={card.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedCompanyId(card.id);
+                    setSelectedCategory(null);
+                    setSubFilter('all');
+                  }}
+                  className="group bg-white border border-slate-200 hover:border-[#184453] rounded-2xl overflow-hidden text-left transition-all active:scale-[0.99] shadow-xs hover:shadow-md flex flex-col justify-between"
+                >
+                  <div>
+                    <div className="relative h-20 sm:h-24 w-full overflow-hidden bg-slate-100">
+                      <img
+                        src={card.image}
+                        alt={card.title}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                       />
-                      <div className="min-w-0 flex-1">
-                        <div className="text-sm font-bold text-slate-900 truncate">{p.name}</div>
-                        <div className="text-xs text-slate-600 mt-0.5 truncate">
-                          <span className="font-semibold text-indigo-700">{meta.company}</span>
-                          <span aria-hidden="true"> · </span>
-                          <span>{getCategoryLabel(p.category, lang)}</span>
-                        </div>
-                        <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2 tabular-nums">
-                          {meta.barcode && <span className="font-mono text-slate-500">BC: {meta.barcode}</span>}
-                          {canManageStock && (
-                            <span>
-                              {lang === 'bn' ? 'ক্রয়' : 'Buy'}: {formatMoney(p.purchasePrice)}
-                            </span>
-                          )}
-                          <span className="font-bold text-emerald-700">
-                            {lang === 'bn' ? 'বিক্রয়' : 'Sell'}: {formatMoney(p.sellingPrice)}/{p.unit}
-                          </span>
-                          {meta.defaultDiscount > 0 && (
-                            <span className="font-bold text-amber-700">
-                              {lang === 'bn' ? 'ছাড়' : 'Disc'}: {formatMoney(meta.defaultDiscount)}
-                            </span>
-                          )}
-                        </div>
+                      <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-900/45 to-transparent" />
+                      <div className="absolute bottom-2 inset-x-3 flex items-end justify-between gap-2">
+                        <span className="text-sm sm:text-base font-extrabold text-white leading-tight drop-shadow-xs">
+                          {card.title}
+                        </span>
+                        <ChevronRight className="w-4 h-4 text-white/90 shrink-0 group-hover:translate-x-0.5 transition-transform" />
                       </div>
                     </div>
-
-                    <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pl-16 sm:pl-0">
-                      <div className="text-left sm:text-right">
-                        <div className="text-[11px] text-slate-500">{lang === 'bn' ? 'বর্তমান স্টক' : 'Stock'}</div>
-                        <div className={`text-sm font-bold tabular-nums ${low ? 'text-amber-700' : 'text-emerald-700'}`}>
-                          {p.stock} {p.unit}
-                        </div>
+                    <div className="p-3.5 space-y-2">
+                      <p className="text-xs text-slate-600 leading-snug line-clamp-2 min-h-[32px]">
+                        {card.subtitle}
+                      </p>
+                      <div className="pt-1.5 border-t border-slate-100 flex items-center justify-between text-xs tabular-nums">
+                        <span className="font-bold text-emerald-700">
+                          {lang === 'bn' ? `স্টকে ${card.inStockCount}টি` : `${card.inStockCount} in stock`}
+                        </span>
+                        <span className="text-slate-500 font-semibold">
+                          {lang === 'bn' ? `মোট ${card.totalVarieties}টি পণ্য` : `${card.totalVarieties} products`}
+                        </span>
                       </div>
-
-                      {canManageStock && (
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => openModal(p)}
-                            className="p-2 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600"
-                            aria-label="Edit"
-                          >
-                            <Edit2 className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeleteTarget(p)}
-                            className="p-2 rounded-lg border border-red-200 hover:bg-red-50 text-red-600"
-                            aria-label="Delete"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                      {card.lowCount > 0 && (
+                        <div className="text-[11px] font-bold text-amber-700 tabular-nums">
+                          {lang === 'bn' ? `কম স্টক: ${card.lowCount}টি` : `Low stock: ${card.lowCount}`}
                         </div>
                       )}
                     </div>
                   </div>
-                );
-              })}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+              {brandCategoryCards.map((card) => (
+                <button
+                  key={card.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedCategory(card.id);
+                    setSelectedCompanyId(null);
+                    setSubFilter('all');
+                  }}
+                  className="group bg-white border border-slate-200 hover:border-emerald-500 rounded-2xl overflow-hidden text-left transition-all active:scale-[0.98] shadow-xs hover:shadow-md flex flex-col justify-between"
+                >
+                  <div>
+                    <div className="relative h-20 sm:h-24 w-full overflow-hidden bg-slate-100">
+                      <img
+                        src={card.image}
+                        alt={card.title}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-slate-950/85 via-slate-900/40 to-transparent" />
+                      <div className="absolute bottom-2 inset-x-3 flex items-end justify-between gap-2">
+                        <span className="text-base sm:text-lg font-extrabold text-white leading-tight drop-shadow-xs">
+                          {card.title}
+                        </span>
+                        <ChevronRight className="w-4 h-4 text-white/90 shrink-0 group-hover:translate-x-0.5 transition-transform" />
+                      </div>
+                    </div>
+                    <div className="p-3 space-y-2">
+                      <p className="text-xs text-slate-600 leading-snug line-clamp-2 min-h-[32px]">
+                        {card.subtitle}
+                      </p>
+                      <div className="pt-1 border-t border-slate-100 flex items-center justify-between gap-1 text-[11px] sm:text-xs tabular-nums">
+                        <span className="font-bold text-emerald-700">
+                          {lang === 'bn' ? `স্টকে ${card.inStockCount}টি` : `${card.inStockCount} in stock`}
+                        </span>
+                        <span className="text-slate-500 font-semibold">
+                          {lang === 'bn' ? `মোট ${card.totalVarieties}টি` : `${card.totalVarieties} items`}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </button>
+              ))}
             </div>
           )}
-        </div>
-      </div>
+        </section>
+      ) : !isDrillDownActive && originTab === 'local' ? (
+        /* LOCAL / OPEN-MARKET PRODUCTS GRID */
+        <section className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={resetToTwoOptions}
+                  className="min-h-[40px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-extrabold flex items-center gap-1.5 shrink-0"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  <span>{lang === 'bn' ? 'স্টক প্রোডাক্ট' : 'Back'}</span>
+                </button>
+                <div className="min-w-0">
+                  <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 truncate">
+                    {lang === 'bn'
+                      ? 'লোকাল প্রোডাক্ট (খোলা বাজার ও নিজস্ব এন্ট্রি)'
+                      : 'Local Products (Open Market & Custom)'}
+                  </h2>
+                  <p className="text-xs text-slate-600 truncate">
+                    {lang === 'bn'
+                      ? 'খোলা চাল, ড্রামের তেল, খাঁটি গরুর দুধ, খোলা ডাল-ছোলা, পেঁয়াজ-রসুন, ডিম ও দোকানের নিজস্ব এন্ট্রি'
+                      : 'Loose rice, drum oil, cow milk, loose lentils, onion/garlic, eggs & your own shop entries'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => switchOriginTab('brand')}
+                  className="min-h-[38px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold"
+                >
+                  {lang === 'bn' ? 'ব্র্যান্ড প্রোডাক্ট' : 'Brand'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchOriginTab('local')}
+                  className="min-h-[38px] px-3 rounded-xl bg-emerald-700 text-white text-xs font-extrabold"
+                >
+                  {lang === 'bn' ? 'লোকাল প্রোডাক্ট' : 'Local'}
+                </button>
+              </div>
+            </div>
+
+            {canManageStock && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => openModal(undefined, { defaultOrigin: 'local' })}
+                  className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-1.5"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{lang === 'bn' ? 'নিজস্ব লোকাল / খোলা পণ্য এন্ট্রি দিন' : 'Add Custom Local Item'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={importingCatalog}
+                  onClick={() => handleImportCatalogSubset(localCatalog, 'খোলা / লোকাল পণ্য')}
+                  className="min-h-[38px] px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-400 text-white text-xs font-bold flex items-center gap-1.5"
+                >
+                  <DownloadCloud className="w-4 h-4" />
+                  <span>
+                    {importingCatalog
+                      ? lang === 'bn'
+                        ? 'যোগ হচ্ছে...'
+                        : 'Importing...'
+                      : lang === 'bn'
+                      ? `সব খোলা বাজারের পণ্য স্টকে আনুন (${localCatalog.length}+)`
+                      : `Import All Local Items (${localCatalog.length}+)`}
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
+            {localCategoryCards.map((card) => (
+              <button
+                key={card.id}
+                type="button"
+                onClick={() => {
+                  setSelectedLocalGroupId(card.id);
+                  setSelectedCompanyId(null);
+                  setSelectedCategory(null);
+                }}
+                className="group bg-white border border-slate-200 hover:border-emerald-600 rounded-2xl overflow-hidden text-left transition-all active:scale-[0.99] shadow-xs hover:shadow-md flex flex-col justify-between"
+              >
+                <div>
+                  <div className="relative h-20 sm:h-24 w-full overflow-hidden bg-slate-100">
+                    <img
+                      src={card.image}
+                      alt={card.title}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-emerald-950/90 via-emerald-900/45 to-transparent" />
+                    <div className="absolute bottom-2 inset-x-3 flex items-end justify-between gap-2">
+                      <span className="text-sm sm:text-base font-extrabold text-white leading-tight drop-shadow-xs">
+                        {card.title}
+                      </span>
+                      <ChevronRight className="w-4 h-4 text-white/90 shrink-0 group-hover:translate-x-0.5 transition-transform" />
+                    </div>
+                  </div>
+                  <div className="p-3.5 space-y-2">
+                    <p className="text-xs text-slate-600 leading-snug line-clamp-2 min-h-[32px]">
+                      {card.subtitle}
+                    </p>
+                    <div className="pt-1.5 border-t border-slate-100 flex items-center justify-between text-xs tabular-nums">
+                      <span className="font-bold text-emerald-700">
+                        {lang === 'bn' ? `স্টকে ${card.inStockCount}টি` : `${card.inStockCount} in stock`}
+                      </span>
+                      <span className="text-slate-500 font-semibold">
+                        {lang === 'bn' ? `মোট ${card.totalVarieties} ধরন` : `${card.totalVarieties} varieties`}
+                      </span>
+                    </div>
+                    {card.lowCount > 0 && (
+                      <div className="text-[11px] font-bold text-amber-700 tabular-nums">
+                        {lang === 'bn' ? `কম স্টক: ${card.lowCount}টি` : `Low stock: ${card.lowCount}`}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+      ) : (
+        /* DRILL-DOWN VIEW: Selected Company / Category / Local Group / Search / All Stock / Low Stock */
+        <section className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start sm:items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={handleBackFromDrillDown}
+                  className="min-h-[42px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-extrabold flex items-center gap-1.5 shrink-0 transition-colors"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  <span>
+                    {selectedCompanyId
+                      ? lang === 'bn'
+                        ? 'সব কোম্পানি'
+                        : 'All Companies'
+                      : selectedLocalGroupId
+                      ? lang === 'bn'
+                        ? 'সব লোকাল বিভাগ'
+                        : 'All Local Groups'
+                      : selectedCategory
+                      ? lang === 'bn'
+                        ? 'সব ক্যাটাগরি'
+                        : 'All Categories'
+                      : lang === 'bn'
+                      ? 'ব্র্যান্ড / লোকাল'
+                      : 'Back'}
+                  </span>
+                </button>
+                <div className="min-w-0">
+                  <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 truncate">
+                    {drillDownHeading}
+                  </h2>
+                  <p className="text-xs text-slate-600 truncate">{drillDownSubtext}</p>
+                </div>
+              </div>
+
+              {canManageStock && missingInCurrentDrilldown.length > 0 && (
+                <button
+                  type="button"
+                  disabled={importingCatalog}
+                  onClick={() =>
+                    handleImportCatalogSubset(
+                      missingInCurrentDrilldown,
+                      originTab === 'local' ? 'লোকাল পণ্য' : 'ব্র্যান্ড পণ্য'
+                    )
+                  }
+                  className="min-h-[42px] px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-400 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <DownloadCloud className="w-4 h-4" />
+                  <span>
+                    {importingCatalog
+                      ? lang === 'bn'
+                        ? 'যোগ হচ্ছে...'
+                        : 'Importing...'
+                      : lang === 'bn'
+                      ? `সবগুলো স্টকে আনুন (+${missingInCurrentDrilldown.length})`
+                      : `Add All to Stock (+${missingInCurrentDrilldown.length})`}
+                  </span>
+                </button>
+              )}
+            </div>
+
+            {/* Sub-Type Filter Tabs inside Selected Category */}
+            {selectedCategory && activeCategoryMeta && activeCategoryMeta.subFilters.length > 0 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto pt-1 pb-0.5">
+                <button
+                  type="button"
+                  onClick={() => setSubFilter('all')}
+                  className={`min-h-[36px] px-3 rounded-lg text-xs font-bold whitespace-nowrap transition-colors ${
+                    subFilter === 'all'
+                      ? 'bg-[#184453] text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {lang === 'bn' ? `সব ${activeCategoryTitle}` : `All ${activeCategoryTitle}`}
+                </button>
+                {activeCategoryMeta.subFilters.map((sf) => (
+                  <button
+                    key={sf.id}
+                    type="button"
+                    onClick={() => setSubFilter(sf.id)}
+                    className={`min-h-[36px] px-3 rounded-lg text-xs font-bold whitespace-nowrap transition-colors ${
+                      subFilter === sf.id
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {lang === 'bn' ? sf.bn : sf.en}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Section A: Current Store Stock */}
+          <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+            <div className="px-4 py-3 bg-emerald-50/70 border-b border-slate-200 flex items-center justify-between">
+              <span className="text-xs sm:text-sm font-extrabold text-emerald-950 flex items-center gap-1.5">
+                <Package className="w-4 h-4 text-emerald-700" />
+                <span>{lang === 'bn' ? 'দোকানের বর্তমান স্টক' : 'Current Store Stock'}</span>
+              </span>
+              <span className="text-xs font-bold text-emerald-800 tabular-nums">
+                {filteredStoreProducts.length} {lang === 'bn' ? 'টি পণ্য' : 'items'}
+              </span>
+            </div>
+
+            {filteredStoreProducts.length === 0 ? (
+              <div className="p-6 text-center text-xs sm:text-sm text-slate-500">
+                {lang === 'bn'
+                  ? 'এই তালিকায় এখনো দোকানের স্টকে কোনো পণ্য যোগ করা হয়নি। নিচের বাজার তালিকা থেকে ১ ক্লিকে অথবা উপরের "নতুন পণ্য যোগ" বাটন থেকে এন্ট্রি দিন।'
+                  : 'No store stock items here yet. Add from the catalog below or click Add Product above.'}
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {filteredStoreProducts.map(({ product: p, meta }) => {
+                  const low = p.stock <= p.minStock;
+                  return (
+                    <div
+                      key={p.id}
+                      className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/80 transition-colors"
+                    >
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <ProductThumb
+                          imageUrl={meta.imageUrl}
+                          name={p.name}
+                          category={p.category}
+                          packBadge={meta.packBadge}
+                          accentBg={meta.accentBg}
+                          isCustomImage={meta.isCustomImage}
+                          size="lg"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-bold text-slate-900 truncate">{p.name}</div>
+                          <div className="text-xs text-slate-600 mt-0.5 truncate">
+                            <span className="font-semibold text-indigo-700">{meta.company}</span>
+                            <span aria-hidden="true"> · </span>
+                            <span>{getCategoryLabel(p.category, lang)}</span>
+                            <span aria-hidden="true"> · </span>
+                            <span className={meta.productType === 'brand' ? 'font-bold text-[#184453]' : 'font-bold text-emerald-700'}>
+                              {meta.productType === 'brand'
+                                ? lang === 'bn'
+                                  ? 'ব্র্যান্ড'
+                                  : 'Brand'
+                                : lang === 'bn'
+                                ? 'লোকাল'
+                                : 'Local'}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2 tabular-nums">
+                            {meta.barcode && <span className="font-mono text-slate-500">BC: {meta.barcode}</span>}
+                            {canManageStock && (
+                              <span>
+                                {lang === 'bn' ? 'ক্রয়' : 'Buy'}: {formatMoney(p.purchasePrice)}
+                              </span>
+                            )}
+                            <span className="font-bold text-emerald-700">
+                              {lang === 'bn' ? 'বিক্রয়' : 'Sell'}: {formatMoney(p.sellingPrice)}/{p.unit}
+                            </span>
+                            {meta.defaultDiscount > 0 && (
+                              <span className="font-bold text-amber-700">
+                                {lang === 'bn' ? 'ছাড়' : 'Disc'}: {formatMoney(meta.defaultDiscount)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pl-16 sm:pl-0">
+                        <div className="text-left sm:text-right">
+                          <div className="text-[11px] text-slate-500">{lang === 'bn' ? 'বর্তমান স্টক' : 'Stock'}</div>
+                          <div className={`text-sm font-bold tabular-nums ${low ? 'text-amber-700' : 'text-emerald-700'}`}>
+                            {p.stock} {p.unit}
+                          </div>
+                        </div>
+
+                        {canManageStock && (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openModal(p)}
+                              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600"
+                              aria-label="Edit"
+                            >
+                              <Edit2 className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(p)}
+                              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg border border-red-200 hover:bg-red-50 text-red-600"
+                              aria-label="Delete"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Section B: Market Catalog Ready to Add */}
+          {filteredMarketCatalog.length > 0 && (
+            <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+              <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+                <span className="text-xs sm:text-sm font-extrabold text-slate-800">
+                  {originTab === 'local'
+                    ? lang === 'bn'
+                      ? 'খোলা বাজারের আরও পণ্য (স্টকে যোগ করুন)'
+                      : 'More Open-Market Items (Add to Stock)'
+                    : lang === 'bn'
+                    ? 'বাংলাদেশ বাজারের আরও পণ্য (স্টকে যোগ করুন)'
+                    : 'More Bangladesh Market Products (Add to Stock)'}
+                </span>
+                <span className="text-xs font-bold text-slate-500 tabular-nums shrink-0">
+                  {filteredMarketCatalog.length} {lang === 'bn' ? 'টি ধরন' : 'varieties'}
+                </span>
+              </div>
+
+              <div className="divide-y divide-slate-100">
+                {filteredMarketCatalog.map((item) => {
+                  const itemOrigin = getCatalogItemOrigin(item);
+                  return (
+                    <div
+                      key={item.id}
+                      className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
+                    >
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <ProductThumb
+                          imageUrl={CATEGORY_IMAGES[item.imageGroup]}
+                          name={item.name}
+                          category={item.category}
+                          packBadge={item.packBadge}
+                          accentBg={item.accentBg}
+                          isCustomImage={false}
+                          size="lg"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-bold text-slate-900 truncate">{item.name}</div>
+                          <div className="text-xs text-slate-600 mt-0.5 truncate">
+                            <span className="font-semibold text-indigo-700">{item.company}</span>
+                            <span aria-hidden="true"> · </span>
+                            <span>{getCategoryLabel(item.category, lang)}</span>
+                            <span aria-hidden="true"> · </span>
+                            <span className={itemOrigin === 'brand' ? 'font-bold text-[#184453]' : 'font-bold text-emerald-700'}>
+                              {itemOrigin === 'brand'
+                                ? lang === 'bn'
+                                  ? 'ব্র্যান্ড'
+                                  : 'Brand'
+                                : lang === 'bn'
+                                ? 'লোকাল'
+                                : 'Local'}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2 tabular-nums">
+                            <span>
+                              {lang === 'bn' ? 'আনুমানিক ক্রয়' : 'Est. Buy'}: {formatMoney(item.purchasePrice)}
+                            </span>
+                            <span className="font-bold text-slate-700">
+                              {lang === 'bn' ? 'বিক্রয়' : 'Sell'}: {formatMoney(item.sellingPrice)}/{item.unit}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {canManageStock && (
+                        <div className="flex items-center justify-end pl-16 sm:pl-0 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => openModalFromCatalog(item)}
+                            className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap"
+                          >
+                            <Plus className="w-4 h-4" />
+                            <span>{lang === 'bn' ? 'স্টকে যোগ করুন' : 'Add to Stock'}</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Add / Edit Product Modal */}
       {showModal && (
@@ -527,11 +1662,52 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
           >
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900">
-                {editing ? (lang === 'bn' ? 'পণ্য সম্পাদনা' : 'Edit Product') : lang === 'bn' ? 'নতুন পণ্য যোগ' : 'Add Product'}
+                {editing
+                  ? lang === 'bn'
+                    ? 'পণ্য সম্পাদনা'
+                    : 'Edit Product'
+                  : lang === 'bn'
+                  ? 'নতুন স্টক প্রোডাক্ট যোগ'
+                  : 'Add Stock Product'}
               </h3>
-              <button onClick={() => setShowModal(false)} className="w-8 h-8 rounded-lg hover:bg-slate-100">✕</button>
+              <button onClick={() => setShowModal(false)} className="w-8 h-8 rounded-lg hover:bg-slate-100">
+                ✕
+              </button>
             </div>
             <form onSubmit={handleSave} className="p-5 space-y-3.5">
+              {/* Brand vs Local Type Selector */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  {lang === 'bn' ? 'পণ্যের ধরন *' : 'Product Type *'}
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setProductOrigin('brand')}
+                    className={`min-h-[42px] px-3 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors ${
+                      productOrigin === 'brand'
+                        ? 'bg-[#184453] border-[#184453] text-white'
+                        : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Building2 className="w-4 h-4 shrink-0" />
+                    <span>{lang === 'bn' ? 'ব্র্যান্ড প্রোডাক্ট' : 'Brand Product'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setProductOrigin('local')}
+                    className={`min-h-[42px] px-3 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors ${
+                      productOrigin === 'local'
+                        ? 'bg-emerald-700 border-emerald-700 text-white'
+                        : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Store className="w-4 h-4 shrink-0" />
+                    <span>{lang === 'bn' ? 'লোকাল / খোলা প্রোডাক্ট' : 'Local / Loose'}</span>
+                  </button>
+                </div>
+              </div>
+
               {/* Barcode + Scan */}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -557,24 +1733,50 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'পণ্যের নাম *' : 'Product Name *'}</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {lang === 'bn' ? 'পণ্যের নাম *' : 'Product Name *'}
+                </label>
                 <input
                   type="text"
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder={lang === 'bn' ? 'যেমন: রূপচাঁদা সয়াবিন তেল (১ লিটার)' : 'Product name'}
+                  placeholder={
+                    productOrigin === 'local'
+                      ? lang === 'bn'
+                        ? 'যেমন: খাঁটি গরুর দুধ / ড্রামের সয়াবিন তেল / খোলা মিনিকেট চাল'
+                        : 'e.g., Fresh Cow Milk / Drum Oil / Loose Rice'
+                      : lang === 'bn'
+                      ? 'যেমন: রূপচাঁদা সয়াবিন তেল (১ লিটার)'
+                      : 'Product name'
+                  }
                   className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'কোম্পানির নাম' : 'Company / Brand Name'}</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {productOrigin === 'local'
+                    ? lang === 'bn'
+                      ? 'উৎস / মিল / বাজারের নাম (ঐচ্ছিক)'
+                      : 'Source / Mill / Market (Optional)'
+                    : lang === 'bn'
+                    ? 'কোম্পানির নাম'
+                    : 'Company / Brand Name'}
+                </label>
                 <input
                   type="text"
                   value={company}
                   onChange={(e) => setCompany(e.target.value)}
-                  placeholder={lang === 'bn' ? 'যেমন: সিটি গ্রুপ (তীর), স্কয়ার (রাঁধুনি), প্রাণ' : 'Brand / Company'}
+                  placeholder={
+                    productOrigin === 'local'
+                      ? lang === 'bn'
+                        ? 'যেমন: খোলা বাজার / দেশি গোয়ালা / রাইস মিল'
+                        : 'e.g., Open Market / Local Dairy'
+                      : lang === 'bn'
+                      ? 'যেমন: এসিআই, সিটি গ্রুপ (তীর), স্কয়ার, প্রাণ, ইউনিলিভার'
+                      : 'Brand / Company'
+                  }
                   className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm"
                 />
               </div>
@@ -589,7 +1791,9 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                   size="lg"
                 />
                 <div className="flex-1 space-y-1.5">
-                  <div className="text-xs font-semibold text-slate-700">{lang === 'bn' ? 'পণ্যের ছবি' : 'Product Photo'}</div>
+                  <div className="text-xs font-semibold text-slate-700">
+                    {lang === 'bn' ? 'পণ্যের ছবি' : 'Product Photo'}
+                  </div>
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -621,12 +1825,22 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'ক্যাটাগরি' : 'Category'}</label>
-                  <select value={category} onChange={(e) => setCategory(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm bg-white">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {lang === 'bn' ? 'ক্যাটাগরি' : 'Category'}
+                  </label>
+                  <select
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value)}
+                    className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm bg-white"
+                  >
                     {CATEGORIES.map((c) => (
-                      <option key={c.id} value={c.id}>{lang === 'bn' ? c.bn : c.en}</option>
+                      <option key={c.id} value={c.id}>
+                        {lang === 'bn' ? c.bn : c.en}
+                      </option>
                     ))}
-                    <option value="__custom__">{lang === 'bn' ? '+ নিজে লিখুন (বাংলা/EN)' : '+ Custom Category'}</option>
+                    <option value="__custom__">
+                      {lang === 'bn' ? '+ নিজে লিখুন (বাংলা/EN)' : '+ Custom Category'}
+                    </option>
                   </select>
                   {category === '__custom__' && (
                     <input
@@ -641,7 +1855,9 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                   )}
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'একক (বাংলা/ইংরেজি)' : 'Unit'}</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {lang === 'bn' ? 'একক (বাংলা/ইংরেজি)' : 'Unit'}
+                  </label>
                   <input
                     type="text"
                     list="inv-units-list"
@@ -649,14 +1865,16 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                     maxLength={30}
                     value={unit}
                     onChange={(e) => setUnit(e.target.value)}
-                    placeholder={lang === 'bn' ? 'পিস / কেজি / pcs' : 'kg / pcs'}
+                    placeholder={lang === 'bn' ? 'কেজি / লিটার / পিস' : 'kg / ltr / pcs'}
                     className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm bg-white"
                   />
                 </div>
               </div>
               <div className="grid grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'ক্রয় মূল্য (৳) *' : 'Buy Price *'}</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {lang === 'bn' ? 'ক্রয় মূল্য (৳) *' : 'Buy Price *'}
+                  </label>
                   <input
                     type="text"
                     inputMode="decimal"
@@ -668,7 +1886,9 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'বিক্রয় মূল্য (৳) *' : 'Sell Price *'}</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {lang === 'bn' ? 'বিক্রয় মূল্য (৳) *' : 'Sell Price *'}
+                  </label>
                   <input
                     type="text"
                     inputMode="decimal"
@@ -680,7 +1900,9 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'বিক্রয়ে ছাড় (৳)' : 'Sale Disc (৳)'}</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {lang === 'bn' ? 'বিক্রয়ে ছাড় (৳)' : 'Sale Disc (৳)'}
+                  </label>
                   <input
                     type="text"
                     inputMode="decimal"
@@ -693,7 +1915,9 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'স্টক পরিমাণ *' : 'Stock *'}</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {lang === 'bn' ? 'স্টক পরিমাণ *' : 'Stock *'}
+                  </label>
                   <input
                     type="text"
                     inputMode="decimal"
@@ -705,7 +1929,9 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">{lang === 'bn' ? 'সতর্কতা সীমা' : 'Min Alert'}</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {lang === 'bn' ? 'সতর্কতা সীমা' : 'Min Alert'}
+                  </label>
                   <input
                     type="text"
                     inputMode="decimal"
@@ -717,8 +1943,19 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                 </div>
               </div>
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-                <button type="button" onClick={() => setShowModal(false)} className="min-h-[42px] px-4 rounded-xl border border-slate-200 text-xs font-semibold">{lang === 'bn' ? 'বাতিল' : 'Cancel'}</button>
-                <button type="submit" className="min-h-[42px] px-5 rounded-xl bg-emerald-600 text-white text-xs font-bold">{lang === 'bn' ? 'সংরক্ষণ' : 'Save'}</button>
+                <button
+                  type="button"
+                  onClick={() => setShowModal(false)}
+                  className="min-h-[42px] px-4 rounded-xl border border-slate-200 text-xs font-semibold"
+                >
+                  {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+                </button>
+                <button
+                  type="submit"
+                  className="min-h-[42px] px-5 rounded-xl bg-emerald-600 text-white text-xs font-bold"
+                >
+                  {lang === 'bn' ? 'সংরক্ষণ' : 'Save'}
+                </button>
               </div>
             </form>
           </div>

@@ -2,6 +2,7 @@ import {
   BD_GROCERY_CATALOG,
   CATEGORY_IMAGES,
   MasterGroceryItem,
+  inferProductOriginType,
 } from '../data/bdGroceryCatalog';
 import { Product } from '../types';
 import { bnToEnDigits } from './numberInput';
@@ -16,6 +17,7 @@ export interface ProductMetaOverride {
   sellingPrice?: number;
   imageUrl?: string;
   defaultDiscount?: number;
+  productType?: 'brand' | 'local';
 }
 
 const storageKey = (storeId: string) => `mudi_product_meta_${storeId}`;
@@ -95,6 +97,7 @@ export function saveProductMetaOverride(
         meta.defaultDiscount !== undefined && Number.isFinite(meta.defaultDiscount)
           ? Math.max(0, meta.defaultDiscount)
           : prev.defaultDiscount,
+      productType: meta.productType ?? prev.productType,
     };
     localStorage.setItem(storageKey(storeId), JSON.stringify(curr));
   } catch {
@@ -121,6 +124,7 @@ export interface ResolvedProductDisplay {
   accentBg: string;
   isCustomImage: boolean;
   defaultDiscount: number;
+  productType: 'brand' | 'local';
 }
 
 export function resolveProductDisplay(
@@ -142,12 +146,18 @@ export function resolveProductDisplay(
       ? overrideByName.defaultDiscount
       : 0;
 
+  const explicitCompany =
+    overrideById?.company || overrideByName?.company || catalogMatch?.company || '';
+  const resolvedType: 'brand' | 'local' =
+    overrideById?.productType ||
+    overrideByName?.productType ||
+    catalogMatch?.productType ||
+    inferProductOriginType(product.name, explicitCompany);
+
   return {
     company:
-      overrideById?.company ||
-      overrideByName?.company ||
-      catalogMatch?.company ||
-      'বাংলাদেশ স্ট্যান্ডার্ড ব্র্যান্ড',
+      explicitCompany ||
+      (resolvedType === 'local' ? 'খোলা / লোকাল বাজার' : 'বাংলাদেশ স্ট্যান্ডার্ড ব্র্যান্ড'),
     barcode:
       overrideById?.barcode ||
       overrideByName?.barcode ||
@@ -158,6 +168,7 @@ export function resolveProductDisplay(
     accentBg: catalogMatch?.accentBg || 'bg-emerald-100 text-emerald-900',
     isCustomImage: Boolean(customImg),
     defaultDiscount: Math.max(0, Number(resolvedDiscount) || 0),
+    productType: resolvedType,
   };
 }
 

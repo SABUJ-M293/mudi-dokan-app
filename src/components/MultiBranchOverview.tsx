@@ -27,7 +27,9 @@ export const MultiBranchOverview: React.FC<Props> = ({
   onSelectBranch,
 }) => {
   const today = getTodayISO(0);
-  const allBranches = branches;
+  const allBranches = branches.filter(
+    (b) => (b.store.branchNumber === 1 || b.store.branchNumber === 2) && !b.store.id.startsWith('branch_3_')
+  );
 
   const branchMetrics = allBranches.map((b) => {
     const todaySales = b.sales.filter((s) => s.date === today).reduce((sum, s) => sum + s.total, 0);
@@ -155,7 +157,7 @@ export const MultiBranchOverview: React.FC<Props> = ({
                       </div>
                     </div>
                     <span className="text-xs sm:text-sm font-extrabold px-2.5 py-1 rounded-md bg-slate-100 text-slate-700 shrink-0">
-                      {lang === 'bn' ? `শাখা ${st.branchNumber}` : `Branch ${st.branchNumber}`}
+                      {lang === 'bn' ? `শাখা:${st.branchNumber === 1 ? '১' : '২'}` : `Branch ${st.branchNumber}`}
                     </span>
                   </div>
 

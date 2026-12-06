@@ -19,7 +19,7 @@ export interface StoreConfig {
   id: string;
   ownerUid: string;
   ownerEmail: string;
-  branchNumber: 1 | 2 | 3;
+  branchNumber: 1 | 2;
   name: string;
   nameEn?: string;
   phone: string;

@@ -77,7 +77,7 @@ import {
   UserRole,
 } from './types';
 import { TEXT } from './i18n';
-import { AuthScreen, RegisterPayload } from './components/AuthScreen';
+import { AuthScreen, LoginBranchScope, RegisterPayload } from './components/AuthScreen';
 import type { PrintableVoucher } from './components/VoucherModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallBanner';
 import { AppUpdateManager } from './components/AppUpdateManager';
@@ -246,6 +246,7 @@ export default function App() {
   const customerBackRef = useRef<(() => boolean) | null>(null);
   const allowingExitRef = useRef(false);
   const handleStepBackRef = useRef<() => void>(() => {});
+  const pendingLoginScopeRef = useRef<LoginBranchScope | null>(null);
 
   const handleSetLang = (next: Language) => {
     setLang(next);
@@ -275,7 +276,10 @@ export default function App() {
     snaps.forEach((snap) => {
       snap.docs.forEach((d) => {
         const data = { id: d.id, ...(d.data() as Omit<StoreConfig, 'id'>) };
-        if (typeof data.branchNumber === 'number' && data.branchNumber >= 1) {
+        if (
+          (data.branchNumber === 1 || data.branchNumber === 2) &&
+          !data.id.startsWith('branch_3_')
+        ) {
           mergedMap.set(data.id, data);
         }
       });
@@ -389,6 +393,15 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [user, seeding, stores.length]);
 
+  useEffect(() => {
+    if (!user || (!seedError && stores.length > 0)) return;
+    const handleOnline = () => {
+      void syncSignedInUser(user);
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [user, seedError, stores.length]);
+
   // Watch live changes to own user profile and own approval request (for real-time approval updates)
   useEffect(() => {
     if (!authReady || !user) return;
@@ -431,7 +444,10 @@ export default function App() {
     const mergeAndSet = () => {
       const mergedMap = new Map<string, StoreConfig>();
       [...ownedList, ...staffList].forEach((s) => {
-        if (typeof s.branchNumber === 'number' && s.branchNumber >= 1) {
+        if (
+          (s.branchNumber === 1 || s.branchNumber === 2) &&
+          !s.id.startsWith('branch_3_')
+        ) {
           mergedMap.set(s.id, s);
         }
       });
@@ -760,28 +776,62 @@ export default function App() {
     };
   }, [authReady, user, userEmailLower, storeIdsKey, coOwnerNotesSig]);
 
-  // Keep selectedStoreId coherent with user role
+  // Keep selectedStoreId coherent with user role and preferred login branch scope
   useEffect(() => {
     if (stores.length === 0) return;
     if (!isOwnerAny) {
-      if (selectedStoreId === 'ALL' || !stores.some((s) => s.id === selectedStoreId)) {
-        setSelectedStoreId(stores[0].id);
+      pendingLoginScopeRef.current = null;
+      const assignedBranch =
+        userProfile?.branchNumber === 1 || userProfile?.branchNumber === 2
+          ? stores.find((s) => s.branchNumber === userProfile.branchNumber)
+          : undefined;
+      const targetId = assignedBranch?.id || stores[0].id;
+      if (selectedStoreId !== targetId) {
+        setSelectedStoreId(targetId);
       }
-    } else if (selectedStoreId !== 'ALL' && !stores.some((s) => s.id === selectedStoreId)) {
+      return;
+    }
+
+    if (pendingLoginScopeRef.current) {
+      const desired = pendingLoginScopeRef.current;
+      if (desired === 'ALL') {
+        setSelectedStoreId('ALL');
+        pendingLoginScopeRef.current = null;
+        return;
+      }
+      const targetBranchNum = desired === '2' ? 2 : 1;
+      const match = stores.find((s) => s.branchNumber === targetBranchNum);
+      if (match) {
+        setSelectedStoreId(match.id);
+        pendingLoginScopeRef.current = null;
+        return;
+      }
+    }
+
+    if (selectedStoreId !== 'ALL' && !stores.some((s) => s.id === selectedStoreId)) {
       setSelectedStoreId('ALL');
     }
-  }, [stores, isOwnerAny, selectedStoreId]);
+  }, [stores, isOwnerAny, selectedStoreId, userProfile?.branchNumber]);
 
-  const handlePasswordLogin = async (emailInput: string, passwordInput: string) => {
+  const handlePasswordLogin = async (
+    emailInput: string,
+    passwordInput: string,
+    scope?: LoginBranchScope
+  ) => {
     setAuthLoading(true);
     setAuthError(null);
     setAuthErrorCode(null);
     setAuthInfo(null);
     const cleanEmail = emailInput.trim().toLowerCase();
+    const resolvedScope: LoginBranchScope =
+      scope === '1' || scope === '2' || scope === 'ALL' ? scope : 'ALL';
+    pendingLoginScopeRef.current = resolvedScope;
+    localStorage.setItem('mudi_last_login_scope', resolvedScope);
     try {
       await signInWithEmailAndPassword(auth, cleanEmail, passwordInput);
       localStorage.setItem('mudi_last_email', cleanEmail);
     } catch (err) {
+      pendingLoginScopeRef.current = null;
       setAuthError(formatAuthError(err, lang));
       setAuthErrorCode(extractAuthErrorCode(err));
     } finally {
@@ -1404,7 +1454,15 @@ export default function App() {
     );
   }
 
-  const branches: BranchSnapshot[] = stores.map((s) => branchDataMap[s.id] || emptySnapshot(s));
+  const visibleStores =
+    !isOwnerAny && (userProfile?.branchNumber === 1 || userProfile?.branchNumber === 2)
+      ? (() => {
+          const matched = stores.filter((s) => s.branchNumber === userProfile.branchNumber);
+          return matched.length > 0 ? matched : stores;
+        })()
+      : stores;
+
+  const branches: BranchSnapshot[] = visibleStores.map((s) => branchDataMap[s.id] || emptySnapshot(s));
   const activeBranchSnapshot: BranchSnapshot =
     (selectedStoreId !== 'ALL' ? branches.find((b) => b.store.id === selectedStoreId) : null) || branches[0];
   const store = activeBranchSnapshot.store;
@@ -1428,7 +1486,7 @@ export default function App() {
     { id: 'inventory', label: t.navInventory, icon: <Package className="w-4 h-4" />, roles: ['owner', 'manager', 'salesman'] },
     { id: 'purchases', label: t.navPurchases, icon: <Truck className="w-4 h-4" />, roles: ['owner', 'manager'] },
     { id: 'notes', label: t.navNotes, icon: <StickyNote className="w-4 h-4" />, roles: ['owner', 'manager', 'salesman'] },
-    { id: 'staff', label: t.navStaff, icon: <UserCog className="w-4 h-4" />, roles: ['owner'] },
+    { id: 'staff', label: t.navStaff, icon: <UserCog className="w-4 h-4" />, roles: ['owner', 'manager', 'salesman'] },
     { id: 'qr', label: t.navQr, icon: <QrCode className="w-4 h-4" />, roles: ['owner', 'manager'] },
     { id: 'owner', label: t.navOwner, icon: <Lock className="w-4 h-4" />, roles: ['owner'] },
     { id: 'reports', label: t.navReports, icon: <BarChart3 className="w-4 h-4" />, roles: ['owner', 'manager', 'salesman'] },
@@ -1845,7 +1903,7 @@ export default function App() {
                   }`}
                 >
                   <Building2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>{lang === 'bn' ? `সকল দোকান (${stores.length})` : `All Stores (${stores.length})`}</span>
+                  <span>{lang === 'bn' ? 'সকল দোকান' : 'All Stores'}</span>
                 </button>
 
                 {stores.map((s) => (
@@ -1860,7 +1918,9 @@ export default function App() {
                   >
                     <Store className="w-3.5 h-3.5 shrink-0" />
                     <span>
-                      {lang === 'bn' ? `শাখা ${s.branchNumber}: ${s.name.split('—')[1] || s.name}` : s.nameEn || s.name}
+                      {lang === 'bn'
+                        ? `শাখা:${s.branchNumber === 1 ? '১' : '২'}`
+                        : `Branch ${s.branchNumber}`}
                     </span>
                   </button>
                 ))}
@@ -1919,6 +1979,9 @@ export default function App() {
               <>
                 {activeTab === 'dashboard' && (
                   <DashboardView
+                    store={store}
+                    staff={activeBranchSnapshot.staff}
+                    notes={activeBranchSnapshot.notes}
                     products={activeBranchSnapshot.products}
                     customers={activeBranchSnapshot.customers}
                     sales={activeBranchSnapshot.sales}
@@ -1999,12 +2062,24 @@ export default function App() {
                 {activeTab === 'notes' && (
                   <NotesView store={store} notes={activeBranchSnapshot.notes} lang={lang} onToast={addToast} />
                 )}
-                {activeTab === 'staff' && isOwnerAny && (
+                {activeTab === 'staff' && (
                   <StaffAndBranchesView
-                    branches={branches}
-                    approvalRequests={ownerApprovalRequests}
+                    branches={
+                      selectedStoreId === 'ALL' && isOwnerAny
+                        ? branches
+                        : [activeBranchSnapshot]
+                    }
+                    approvalRequests={
+                      selectedStoreId === 'ALL' && isOwnerAny
+                        ? ownerApprovalRequests
+                        : ownerApprovalRequests.filter(
+                            (r) => r.branchNumber === activeBranchSnapshot.store.branchNumber
+                          )
+                    }
                     ownerEmail={user.email || ''}
                     lang={lang}
+                    isSingleBranchMode={!(selectedStoreId === 'ALL' && isOwnerAny)}
+                    readOnly={!isStorePrimaryOrCoOwner}
                     onToast={addToast}
                   />
                 )}

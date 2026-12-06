@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import {
   Award,
@@ -27,6 +27,8 @@ interface Props {
   approvalRequests: ApprovalRequest[];
   ownerEmail: string;
   lang: Language;
+  isSingleBranchMode?: boolean;
+  readOnly?: boolean;
   onToast: (msg: string, type?: 'success' | 'warning' | 'error') => void;
 }
 
@@ -40,6 +42,8 @@ export const StaffAndBranchesView: React.FC<Props> = ({
   approvalRequests,
   ownerEmail,
   lang,
+  isSingleBranchMode = false,
+  readOnly = false,
   onToast,
 }) => {
   const [selectedBranchId, setSelectedBranchId] = useState<string>(branches[0]?.store.id || '');
@@ -59,7 +63,23 @@ export const StaffAndBranchesView: React.FC<Props> = ({
   const [savingCoOwner, setSavingCoOwner] = useState(false);
   const [removeCoOwnerTarget, setRemoveCoOwnerTarget] = useState<{ storeId: string; email: string } | null>(null);
 
-  const allBranches = branches;
+  const allBranches = branches.filter(
+    (b) => (b.store.branchNumber === 1 || b.store.branchNumber === 2) && !b.store.id.startsWith('branch_3_')
+  );
+  const branchesKey = allBranches.map((b) => b.store.id).join('|');
+
+  useEffect(() => {
+    if (allBranches.length === 0) return;
+    if (allBranches.length === 1 || !allBranches.some((b) => b.store.id === selectedBranchId)) {
+      setSelectedBranchId(allBranches[0].store.id);
+    }
+    if (isSingleBranchMode && allBranches[0]) {
+      setCoOwnerScope(allBranches[0].store.id);
+    } else if (!isSingleBranchMode) {
+      setCoOwnerScope('all');
+    }
+  }, [branchesKey, isSingleBranchMode]);
+
   const activeBranch = allBranches.find((b) => b.store.id === selectedBranchId) || allBranches[0];
   const allManagers = allBranches.flatMap((b) =>
     b.staff.filter((s) => s.role === 'manager').map((s) => ({ ...s, branchName: b.store.name }))
@@ -410,6 +430,30 @@ export const StaffAndBranchesView: React.FC<Props> = ({
 
   return (
     <div className="space-y-6">
+      {/* Scope Context Header Banner */}
+      <div className="bg-gradient-to-r from-[#14323A] via-[#184453] to-[#1e5365] text-white rounded-2xl px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-xs">
+        <div>
+          <h2 className="text-base sm:text-lg font-extrabold leading-snug">
+            {isSingleBranchMode && activeBranch
+              ? lang === 'bn'
+                ? `শাখা:${activeBranch.store.branchNumber === 1 ? '১' : '২'} — দায়িত্বপ্রাপ্ত ব্যক্তিবর্গ ও টিম`
+                : `Branch ${activeBranch.store.branchNumber} — Responsible Team`
+              : lang === 'bn'
+              ? 'সকল দোকান (শাখা:১ ও শাখা:২) — সমন্বিত মালিক ও স্টাফ তালিকা'
+              : 'All Stores (Branch 1 & Branch 2) — Combined Team'}
+          </h2>
+          <p className="text-xs text-teal-100 mt-0.5">
+            {isSingleBranchMode && activeBranch
+              ? lang === 'bn'
+                ? `${activeBranch.store.name} · শুধুমাত্র এই শাখার মালিক, ম্যানেজার, সেলসম্যান ও বিক্রয় হিসাব`
+                : `${activeBranch.store.nameEn || activeBranch.store.name} · Strictly scoped to this branch`
+              : lang === 'bn'
+              ? 'শাখা:১ ও শাখা:২ — দুই শাখার সকল মালিক, ম্যানেজার, সেলসম্যান ও অ্যাপ্রুভাল একসাথে'
+              : 'Combined owners, managers, salesmen & approvals across Branch 1 and Branch 2'}
+          </p>
+        </div>
+      </div>
+
       {/* Live Multi-Owner / Co-Owner Sync Panel */}
       <div className="bg-white border-2 border-emerald-200 rounded-2xl overflow-hidden shadow-xs">
         <div className="px-5 py-4 border-b border-emerald-200 bg-gradient-to-r from-emerald-50 via-teal-50 to-white flex items-center justify-between gap-3">
@@ -417,12 +461,20 @@ export const StaffAndBranchesView: React.FC<Props> = ({
             <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0" />
             <div>
               <h3 className="text-base font-extrabold text-emerald-950">
-                {lang === 'bn'
+                {readOnly
+                  ? lang === 'bn'
+                    ? 'এই শাখার মালিক ও সহ-মালিক'
+                    : 'Branch Owners & Co-Owners'
+                  : lang === 'bn'
                   ? 'সহ-মালিক / পার্টনার মালিক (লাইভ সিঙ্ক)'
                   : 'Co-Owners / Live Multi-Owner Sync'}
               </h3>
               <p className="text-xs text-slate-600">
-                {lang === 'bn'
+                {readOnly
+                  ? lang === 'bn'
+                    ? 'এই শাখার দায়িত্বপ্রাপ্ত মালিক ও পার্টনার মালিকদের তালিকা'
+                    : 'Responsible Owners and Co-Owners for this branch'
+                  : lang === 'bn'
                   ? 'দোকানের ২য় মালিকের Gmail আইডি এখানে যুক্ত করলে, দুজনেই আলাদা অ্যাকাউন্ট থেকে একসাথে লাইভ ক্রয়, বিক্রয়, স্টক, বাকি ও ক্যাশবক্সের হিসাব দেখতে ও এন্ট্রি করতে পারবেন।'
                   : 'Link another Owner Gmail ID so multiple owners see live purchases, sales, stock & customer dues in real time.'}
               </p>
@@ -431,36 +483,42 @@ export const StaffAndBranchesView: React.FC<Props> = ({
         </div>
 
         <div className="p-5 space-y-4">
-          <form onSubmit={handleAddCoOwner} className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
-            <input
-              type="email"
-              required
-              value={coOwnerEmailInput}
-              onChange={(e) => setCoOwnerEmailInput(e.target.value)}
-              placeholder={lang === 'bn' ? '২য় মালিকের Gmail লিখুন (যেমন: partner@gmail.com)' : 'partner@gmail.com'}
-              className="md:col-span-6 min-h-[44px] px-3.5 rounded-xl border border-slate-300 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
-            />
-            <select
-              value={coOwnerScope}
-              onChange={(e) => setCoOwnerScope(e.target.value)}
-              className="md:col-span-3 min-h-[44px] px-3 rounded-xl border border-slate-300 text-xs font-bold text-slate-800 bg-white"
-            >
-              <option value="all">{lang === 'bn' ? 'সকল শাখায় (লাইভ)' : 'All Branches (Live)'}</option>
-              {allBranches.map((b) => (
-                <option key={b.store.id} value={b.store.id}>
-                  {lang === 'bn' ? `শাখা ${b.store.branchNumber}` : `Branch ${b.store.branchNumber}`}
-                </option>
-              ))}
-            </select>
-            <button
-              type="submit"
-              disabled={savingCoOwner}
-              className="md:col-span-3 min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5"
-            >
-              <Plus className="w-4 h-4" />
-              <span>{savingCoOwner ? '...' : lang === 'bn' ? 'সহ-মালিক যুক্ত করুন' : 'Add Co-Owner'}</span>
-            </button>
-          </form>
+          {!readOnly && (
+            <form onSubmit={handleAddCoOwner} className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+              <input
+                type="email"
+                required
+                value={coOwnerEmailInput}
+                onChange={(e) => setCoOwnerEmailInput(e.target.value)}
+                placeholder={lang === 'bn' ? '২য় মালিকের Gmail লিখুন (যেমন: partner@gmail.com)' : 'partner@gmail.com'}
+                className="md:col-span-6 min-h-[44px] px-3.5 rounded-xl border border-slate-300 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+              />
+              <select
+                value={coOwnerScope}
+                onChange={(e) => setCoOwnerScope(e.target.value)}
+                className="md:col-span-3 min-h-[44px] px-3 rounded-xl border border-slate-300 text-xs font-bold text-slate-800 bg-white"
+              >
+                {!isSingleBranchMode && (
+                  <option value="all">{lang === 'bn' ? 'সকল শাখায় (লাইভ)' : 'All Branches (Live)'}</option>
+                )}
+                {allBranches.map((b) => (
+                  <option key={b.store.id} value={b.store.id}>
+                    {lang === 'bn'
+                      ? `শাখা:${b.store.branchNumber === 1 ? '১' : '২'}`
+                      : `Branch ${b.store.branchNumber}`}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="submit"
+                disabled={savingCoOwner}
+                className="md:col-span-3 min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{savingCoOwner ? '...' : lang === 'bn' ? 'সহ-মালিক যুক্ত করুন' : 'Add Co-Owner'}</span>
+              </button>
+            </form>
+          )}
 
           {/* Linked Owners & Co-Owners per branch */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -489,14 +547,16 @@ export const StaffAndBranchesView: React.FC<Props> = ({
                         <span className="text-[10px] font-bold text-emerald-800">
                           {lang === 'bn' ? 'সহ-মালিক' : 'Co-Owner'}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => setRemoveCoOwnerTarget({ storeId: b.store.id, email: ce })}
-                          className="p-1 rounded hover:bg-red-100 text-red-600"
-                          title={lang === 'bn' ? 'অ্যাক্সেস সরান' : 'Remove'}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {!readOnly && (
+                          <button
+                            type="button"
+                            onClick={() => setRemoveCoOwnerTarget({ storeId: b.store.id, email: ce })}
+                            className="p-1 rounded hover:bg-red-100 text-red-600"
+                            title={lang === 'bn' ? 'অ্যাক্সেস সরান' : 'Remove'}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -512,7 +572,8 @@ export const StaffAndBranchesView: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Pending Admin Approval Notifications */}
+      {/* Pending Admin Approval Notifications (Owners Only) */}
+      {!readOnly && (
       <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3 bg-amber-50/60">
           <div className="flex items-center gap-2">
@@ -661,11 +722,20 @@ export const StaffAndBranchesView: React.FC<Props> = ({
           )}
         </div>
       </div>
+      )}
 
       {/* Team Summary KPIs */}
       <div className="grid grid-cols-3 gap-3 sm:gap-4">
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
-          <div className="text-xs text-slate-500">{lang === 'bn' ? 'সক্রিয় দোকান (শাখা)' : 'Active Branches'}</div>
+          <div className="text-xs text-slate-500">
+            {isSingleBranchMode
+              ? lang === 'bn'
+                ? 'নির্বাচিত শাখা'
+                : 'Active Branch'
+              : lang === 'bn'
+              ? 'সক্রিয় দোকান (শাখা)'
+              : 'Active Branches'}
+          </div>
           <div className="mt-1 text-2xl font-bold text-slate-900 tabular-nums">{allBranches.length}</div>
         </div>
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
@@ -678,18 +748,20 @@ export const StaffAndBranchesView: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Role Access Guide */}
-      <div className="bg-indigo-50/70 border border-indigo-200 rounded-2xl p-4 text-xs text-indigo-950 space-y-1.5">
-        <div className="font-bold flex items-center gap-1.5">
-          <ShieldCheck className="w-4 h-4 text-indigo-700" />
-          <span>{lang === 'bn' ? 'স্টাফ লগইন ও অ্যাক্সেস নিয়ম' : 'Role-Based Access Rules'}</span>
+      {/* Role Access Guide (Owners Only) */}
+      {!readOnly && (
+        <div className="bg-indigo-50/70 border border-indigo-200 rounded-2xl p-4 text-xs text-indigo-950 space-y-1.5">
+          <div className="font-bold flex items-center gap-1.5">
+            <ShieldCheck className="w-4 h-4 text-indigo-700" />
+            <span>{lang === 'bn' ? 'স্টাফ লগইন ও অ্যাক্সেস নিয়ম' : 'Role-Based Access Rules'}</span>
+          </div>
+          <p className="leading-relaxed">
+            {lang === 'bn'
+              ? 'ম্যানেজার ও সেলসম্যানরা রেজিস্টার করলে উপরে আপনার কাছে নোটিফিকেশন আসবে—অ্যাপ্রুভ করলে তৈরি হওয়া কোড দিয়ে তারা লগইন করতে পারবেন। অথবা আপনি নিচ থেকেও সরাসরি তাদের ইমেইল যোগ/সম্পাদনা করতে পারবেন।'
+              : 'When Managers or Salesmen register, approve them above to issue their login code, or add/edit their branch email directly below.'}
+          </p>
         </div>
-        <p className="leading-relaxed">
-          {lang === 'bn'
-            ? 'ম্যানেজার ও সেলসম্যানরা রেজিস্টার করলে উপরে আপনার কাছে নোটিফিকেশন আসবে—অ্যাপ্রুভ করলে তৈরি হওয়া কোড দিয়ে তারা লগইন করতে পারবেন। অথবা আপনি নিচ থেকেও সরাসরি তাদের ইমেইল যোগ/সম্পাদনা করতে পারবেন।'
-            : 'When Managers or Salesmen register, approve them above to issue their login code, or add/edit their branch email directly below.'}
-        </p>
-      </div>
+      )}
 
       {/* Branch Tabs & Staff Roster */}
       {activeBranch && (
@@ -706,27 +778,31 @@ export const StaffAndBranchesView: React.FC<Props> = ({
                       : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                   }`}
                 >
-                  {lang === 'bn' ? `শাখা ${b.store.branchNumber}: ${b.store.name.split('—')[1] || b.store.name}` : b.store.nameEn || b.store.name}
+                  {lang === 'bn'
+                    ? `শাখা:${b.store.branchNumber === 1 ? '১' : '২'}`
+                    : `Branch ${b.store.branchNumber}`}
                 </button>
               ))}
             </div>
 
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => openAddModal('manager')}
-                className="min-h-[38px] px-3 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700 text-xs font-bold flex items-center gap-1"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{lang === 'bn' ? 'ম্যানেজার যোগ' : 'Add Manager'}</span>
-              </button>
-              <button
-                onClick={() => openAddModal('salesman')}
-                className="min-h-[38px] px-3 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center gap-1"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{lang === 'bn' ? 'সেলসম্যান যোগ' : 'Add Salesman'}</span>
-              </button>
-            </div>
+            {!readOnly && (
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => openAddModal('manager')}
+                  className="min-h-[38px] px-3 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700 text-xs font-bold flex items-center gap-1"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{lang === 'bn' ? 'ম্যানেজার যোগ' : 'Add Manager'}</span>
+                </button>
+                <button
+                  onClick={() => openAddModal('salesman')}
+                  className="min-h-[38px] px-3 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center gap-1"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{lang === 'bn' ? 'সেলসম্যান যোগ' : 'Add Salesman'}</span>
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="divide-y divide-slate-100">
@@ -755,22 +831,24 @@ export const StaffAndBranchesView: React.FC<Props> = ({
                         {st.phone} · <span className="font-mono text-slate-700">{st.email}</span>
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5 pl-6 sm:pl-0">
-                      <button
-                        onClick={() => openEditModal(st)}
-                        className="min-h-[34px] px-3 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs font-semibold text-slate-700 flex items-center gap-1"
-                      >
-                        <Edit2 className="w-3.5 h-3.5" />
-                        <span>{lang === 'bn' ? 'সম্পাদনা / ইমেইল' : 'Edit Email'}</span>
-                      </button>
-                      <button
-                        onClick={() => setDeleteStaffTarget(st)}
-                        className="min-h-[34px] p-2 rounded-lg hover:bg-red-50 text-red-600"
-                        aria-label="Remove"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
+                    {!readOnly && (
+                      <div className="flex items-center gap-1.5 pl-6 sm:pl-0">
+                        <button
+                          onClick={() => openEditModal(st)}
+                          className="min-h-[34px] px-3 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs font-semibold text-slate-700 flex items-center gap-1"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                          <span>{lang === 'bn' ? 'সম্পাদনা / ইমেইল' : 'Edit Email'}</span>
+                        </button>
+                        <button
+                          onClick={() => setDeleteStaffTarget(st)}
+                          className="min-h-[34px] p-2 rounded-lg hover:bg-red-50 text-red-600"
+                          aria-label="Remove"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ))
             )}

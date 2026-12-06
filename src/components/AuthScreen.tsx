@@ -17,6 +17,7 @@ import { bnToEnDigits } from '../utils/numberInput';
 import { PWAInstallButton } from './PWAInstallBanner';
 
 export type AuthMode = 'login' | 'register' | 'approve_admin';
+export type LoginBranchScope = 'ALL' | '1' | '2';
 
 export interface RegisterPayload {
   name: string;
@@ -32,7 +33,7 @@ export interface RegisterPayload {
 interface Props {
   lang: Language;
   onSetLang: (lang: Language) => void;
-  onPasswordLogin: (email: string, password: string) => Promise<void>;
+  onPasswordLogin: (email: string, password: string, scope?: LoginBranchScope) => Promise<void>;
   onRegister: (payload: RegisterPayload) => Promise<void>;
   onApproveAdminLogin: (email: string, password: string, approvalCode: string) => Promise<void>;
   onResetPassword: (email: string) => Promise<void>;
@@ -59,10 +60,14 @@ export const AuthScreen: React.FC<Props> = ({
   const [mode, setMode] = useState<AuthMode>('login');
   const [showPass, setShowPass] = useState(false);
 
-  // Login & Approve Admin shared fields (remember last Gmail across logouts)
+  // Login & Approve Admin shared fields (remember last Gmail & branch scope across logouts)
   const [email, setEmail] = useState(() => localStorage.getItem('mudi_last_email') || '');
   const [password, setPassword] = useState('');
   const [approvalCode, setApprovalCode] = useState('');
+  const [loginScope, setLoginScope] = useState<LoginBranchScope>(() => {
+    const saved = localStorage.getItem('mudi_last_login_scope');
+    return saved === '1' || saved === '2' || saved === 'ALL' ? saved : 'ALL';
+  });
 
   // Registration fields
   const [regName, setRegName] = useState('');
@@ -88,7 +93,7 @@ export const AuthScreen: React.FC<Props> = ({
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!email.trim() || !password) return;
-    await onPasswordLogin(email.trim(), password);
+    await onPasswordLogin(email.trim(), password, loginScope);
   };
 
   const handleRegisterSubmit = async (e: React.FormEvent) => {
@@ -310,7 +315,7 @@ export const AuthScreen: React.FC<Props> = ({
                           setPassword(targetPass);
                           setMode('login');
                           if (targetEmail && targetPass) {
-                            await onPasswordLogin(targetEmail, targetPass);
+                            await onPasswordLogin(targetEmail, targetPass, loginScope);
                           }
                         }}
                         className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-xs"
@@ -428,6 +433,41 @@ export const AuthScreen: React.FC<Props> = ({
                       {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    {lang === 'bn' ? 'কোন দোকান / শাখায় লগইন করবেন?' : 'Login Store / Branch'}
+                  </label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: 'ALL', bn: 'সকল দোকান', en: 'All Stores' },
+                        { id: '1', bn: 'শাখা:১', en: 'Branch 1' },
+                        { id: '2', bn: 'শাখা:২', en: 'Branch 2' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setLoginScope(opt.id)}
+                        className={`min-h-[38px] px-2 rounded-xl border text-xs font-extrabold transition-colors ${
+                          loginScope === opt.id
+                            ? opt.id === 'ALL'
+                              ? 'bg-[#184453] border-[#184453] text-white'
+                              : 'bg-emerald-600 border-emerald-600 text-white'
+                            : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {lang === 'bn' ? opt.bn : opt.en}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1 leading-snug">
+                    {lang === 'bn'
+                      ? 'মালিক সকল দোকান, শাখা:১ বা শাখা:২ নির্বাচন করতে পারবেন; ম্যানেজার ও সেলসম্যান কেবল নিজ শাখায় প্রবেশ করবেন।'
+                      : 'Owners can enter All Stores, Branch 1, or Branch 2; Managers & Salesmen enter their assigned branch.'}
+                  </p>
                 </div>
 
                 <button

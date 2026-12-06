@@ -59,7 +59,7 @@ interface BranchSeedInput {
   storeId: string;
   uid: string;
   ownerEmail: string;
-  branchNumber: 1 | 2 | 3;
+  branchNumber: 1 | 2;
   name: string;
   nameEn: string;
   phone: string;
@@ -1111,64 +1111,6 @@ export async function ensureMultiBranchSeeded(
   }
 }
 
-export async function createThirdBranch(
-  uid: string,
-  ownerEmail: string,
-  name: string,
-  nameEn: string,
-  phone: string,
-  address: string
-): Promise<string> {
-  const storeId = `branch_3_${uid}`;
-  const cfg: BranchSeedInput = {
-    storeId,
-    uid,
-    ownerEmail,
-    branchNumber: 3,
-    name: name.trim() || `${STORE_BRAND.nameBn} — শাখা ৩`,
-    nameEn: nameEn.trim() || `${STORE_BRAND.nameEn} — Branch 3`,
-    phone: phone.trim() || STORE_BRAND.phonesShort,
-    address: address.trim() || STORE_BRAND.addressBn,
-    area: address.trim() || 'কাশিমপুর, গাজীপুর সিটি',
-    initialCapital: 100000,
-    openingCash: 3000,
-    manager: {
-      id: 'mgr_3',
-      name: 'ম্যানেজার — শাখা ৩',
-      phone: '01911-900003',
-      email: 'manager3.store@gmail.com',
-    },
-    salesmen: [],
-    supplier: {
-      id: 'sup_3',
-      name: 'সাপ্লায়ার — শাখা ৩',
-      company: 'প্রাথমিক ডিলার',
-      phone: '01955-112233',
-      totalAmount: 10000,
-      paidAmount: 10000,
-      items: 'প্রারম্ভিক চাল, ডাল ও তেল স্টক',
-    },
-    customers: [],
-    sales: [],
-    stockMultiplier: 0.5,
-  };
-
-  try {
-    // Step 1: Create parent store doc first so isStoreOwner(storeId) succeeds for subcollections
-    const storeBatch = writeBatch(db);
-    addStoreDocToBatch(storeBatch, cfg);
-    await storeBatch.commit();
-
-    // Step 2: Populate subcollections and mark seeded: true
-    const subBatch = writeBatch(db);
-    addBranchSubcollectionsToBatch(subBatch, cfg);
-    await subBatch.commit();
-
-    return storeId;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `stores/${storeId}`);
-  }
-}
 
 async function commitOpsInChunks(
   ops: Array<(batch: ReturnType<typeof writeBatch>) => void>

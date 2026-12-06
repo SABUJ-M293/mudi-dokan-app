@@ -5,16 +5,35 @@ import {
   Lock,
   Package,
   QrCode,
+  ShieldCheck,
   ShoppingCart,
   StickyNote,
+  Store,
   TrendingUp,
+  UserCheck,
   Users,
   Wallet,
 } from 'lucide-react';
-import { CashboxEntry, Customer, CustomerPayment, Language, Product, Sale, TabId, UserRole } from '../types';
+import {
+  BusinessNote,
+  CashboxEntry,
+  Customer,
+  CustomerPayment,
+  Language,
+  Product,
+  Sale,
+  StaffMember,
+  StoreConfig,
+  TabId,
+  UserRole,
+} from '../types';
 import { formatMoney, getTodayISO } from '../i18n';
+import { extractCoOwnerEmailsFromNotes } from '../utils/customerArchive';
 
 interface Props {
+  store: StoreConfig;
+  staff: StaffMember[];
+  notes: BusinessNote[];
   products: Product[];
   customers: Customer[];
   sales: Sale[];
@@ -27,6 +46,9 @@ interface Props {
 }
 
 export const DashboardView: React.FC<Props> = ({
+  store,
+  staff,
+  notes,
   products,
   customers,
   sales,
@@ -37,6 +59,17 @@ export const DashboardView: React.FC<Props> = ({
   onNavigate,
   onOpenVoucher,
 }) => {
+  const branchLabelBn = store.branchNumber === 2 ? 'শাখা:২' : 'শাখা:১';
+  const branchLabelEn = `Branch ${store.branchNumber}`;
+  const branchCoOwners = Array.from(
+    new Set([
+      ...(store.coOwnerEmails || []).map((e) => e.trim().toLowerCase()),
+      ...extractCoOwnerEmailsFromNotes(notes || []),
+    ])
+  ).filter((e) => e && e !== (store.ownerEmail || '').trim().toLowerCase());
+  const branchManagers = staff.filter((s) => s.role === 'manager' && s.active !== false);
+  const branchSalesmen = staff.filter((s) => s.role === 'salesman' && s.active !== false);
+
   const today = getTodayISO(0);
   const todaySales = sales.filter((s) => s.date === today);
   const todayCashSales = todaySales.reduce((a, s) => a + s.paid, 0);
@@ -78,8 +111,8 @@ export const DashboardView: React.FC<Props> = ({
     },
     {
       id: 'inventory',
-      labelBn: 'স্টক ও পণ্য',
-      labelEn: 'Stock Items',
+      labelBn: 'স্টক প্রোডাক্ট',
+      labelEn: 'Stock Products',
       icon: <Package className="w-5 h-5 text-teal-700" />,
       color: 'bg-teal-50/80 text-teal-950 border-2 border-teal-300 hover:border-teal-500 shadow-xs',
     },
@@ -244,6 +277,100 @@ export const DashboardView: React.FC<Props> = ({
                 </span>
               </button>
             ))}
+        </div>
+      </section>
+
+      {/* Strictly Branch-Scoped Responsible Persons Card (Owners, Managers, Salesmen of THIS Branch Only) */}
+      <section className="bg-white border-2 border-slate-200 rounded-2xl overflow-hidden">
+        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 bg-gradient-to-r from-[#f0f6f8] via-white to-emerald-50/70 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Store className="w-5 h-5 text-[#184453] shrink-0" />
+            <div className="min-w-0">
+              <h2 className="text-base sm:text-lg font-extrabold text-slate-900 truncate">
+                {lang === 'bn'
+                  ? `${branchLabelBn} — দায়িত্বপ্রাপ্ত ব্যক্তিবর্গ`
+                  : `${branchLabelEn} — Responsible Team`}
+              </h2>
+              <p className="text-xs text-slate-600 truncate">
+                {lang === 'bn'
+                  ? `${store.name} · শুধুমাত্র এই শাখার মালিক, ম্যানেজার ও সেলসম্যান`
+                  : `${store.nameEn || store.name} · Owner, Manager & Salesmen of this branch only`}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('staff')}
+            className="min-h-[36px] px-3 rounded-xl bg-[#184453] hover:bg-[#14323A] text-white text-xs font-extrabold whitespace-nowrap shrink-0"
+          >
+            {lang === 'bn' ? 'শাখা ও টিম →' : 'Branch Team →'}
+          </button>
+        </div>
+
+        <div className="p-4 grid grid-cols-1 md:grid-cols-3 gap-3">
+          {/* Owner / Co-Owners */}
+          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+            <div className="text-xs font-extrabold text-[#184453] flex items-center gap-1.5">
+              <ShieldCheck className="w-4 h-4 shrink-0" />
+              <span>{lang === 'bn' ? 'মালিক / সহ-মালিক' : 'Owner / Co-Owners'}</span>
+            </div>
+            <div className="text-xs font-bold text-slate-900 font-mono truncate">
+              {store.ownerEmail || (lang === 'bn' ? 'প্রধান মালিক' : 'Primary Owner')}
+            </div>
+            {branchCoOwners.map((email) => (
+              <div key={email} className="text-xs text-emerald-800 font-mono truncate">
+                {email} · {lang === 'bn' ? 'সহ-মালিক' : 'Co-Owner'}
+              </div>
+            ))}
+          </div>
+
+          {/* Managers of this branch */}
+          <div className="p-3 rounded-xl bg-indigo-50/50 border border-indigo-200/80 space-y-1.5">
+            <div className="text-xs font-extrabold text-indigo-900 flex items-center gap-1.5">
+              <UserCheck className="w-4 h-4 shrink-0 text-indigo-700" />
+              <span>
+                {lang === 'bn'
+                  ? `ম্যানেজার (${branchManagers.length} জন)`
+                  : `Managers (${branchManagers.length})`}
+              </span>
+            </div>
+            {branchManagers.length === 0 ? (
+              <div className="text-xs text-slate-500">
+                {lang === 'bn' ? 'এই শাখায় কোনো ম্যানেজার যুক্ত নেই' : 'No manager assigned'}
+              </div>
+            ) : (
+              branchManagers.map((m) => (
+                <div key={m.id} className="text-xs text-slate-800 truncate">
+                  <span className="font-bold">{m.name}</span>
+                  {m.phone ? <span className="text-slate-600 tabular-nums"> · {m.phone}</span> : null}
+                </div>
+              ))
+            )}
+          </div>
+
+          {/* Salesmen of this branch */}
+          <div className="p-3 rounded-xl bg-emerald-50/50 border border-emerald-200/80 space-y-1.5">
+            <div className="text-xs font-extrabold text-emerald-900 flex items-center gap-1.5">
+              <Users className="w-4 h-4 shrink-0 text-emerald-700" />
+              <span>
+                {lang === 'bn'
+                  ? `সেলসম্যান (${branchSalesmen.length} জন)`
+                  : `Salesmen (${branchSalesmen.length})`}
+              </span>
+            </div>
+            {branchSalesmen.length === 0 ? (
+              <div className="text-xs text-slate-500">
+                {lang === 'bn' ? 'এই শাখায় কোনো সেলসম্যান যুক্ত নেই' : 'No salesman assigned'}
+              </div>
+            ) : (
+              branchSalesmen.map((sm) => (
+                <div key={sm.id} className="text-xs text-slate-800 truncate">
+                  <span className="font-bold">{sm.name}</span>
+                  {sm.phone ? <span className="text-slate-600 tabular-nums"> · {sm.phone}</span> : null}
+                </div>
+              ))
+            )}
+          </div>
         </div>
       </section>
 
