@@ -141,6 +141,8 @@ export const CustomersView: React.FC<Props> = ({
 
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
+  const [deleteCustomerTarget, setDeleteCustomerTarget] = useState<Customer | null>(null);
+  const [deletingCustomer, setDeletingCustomer] = useState(false);
   const [photoModalMode, setPhotoModalMode] = useState<'form' | { customer: Customer; forceCamera?: boolean } | null>(null);
   const [, setMetaVersion] = useState(0);
 
@@ -338,6 +340,10 @@ export const CustomersView: React.FC<Props> = ({
   useEffect(() => {
     if (!onRegisterBackHandler) return;
     onRegisterBackHandler(() => {
+      if (deleteCustomerTarget) {
+        setDeleteCustomerTarget(null);
+        return true;
+      }
       if (showCartScanner) {
         setShowCartScanner(false);
         return true;
@@ -374,6 +380,7 @@ export const CustomersView: React.FC<Props> = ({
     return () => onRegisterBackHandler(null);
   }, [
     onRegisterBackHandler,
+    deleteCustomerTarget,
     showCartScanner,
     photoModalMode,
     reminderCustomer,
@@ -771,6 +778,35 @@ export const CustomersView: React.FC<Props> = ({
     }
     return true;
   });
+
+  const handleConfirmDeleteCustomer = async () => {
+    if (!deleteCustomerTarget || deletingCustomer) return;
+    const target = deleteCustomerTarget;
+    setDeletingCustomer(true);
+    try {
+      const batch = writeBatch(db);
+      batch.delete(doc(db, 'stores', store.id, 'customers', target.id));
+      batch.delete(doc(db, 'stores', store.id, 'publicCustomers', target.id));
+      await batch.commit();
+      setDeleteCustomerTarget(null);
+      setShowAddModal(false);
+      setEditingCustomer(null);
+      if (activeCustomerId === target.id) {
+        setActiveCustomerId(null);
+        setLastReceipt(null);
+        setCreditCart([]);
+      }
+      onToast(
+        lang === 'bn'
+          ? `"${target.name}" কাস্টমারকে তালিকা থেকে বাদ দেওয়া হয়েছে`
+          : `Customer "${target.name}" removed`
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `stores/${store.id}/customers/${target.id}`);
+    } finally {
+      setDeletingCustomer(false);
+    }
+  };
 
   const handleSaveCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2064,20 +2100,35 @@ export const CustomersView: React.FC<Props> = ({
                   <input type="date" value={cDueDate} onChange={(e) => setCDueDate(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm tabular-nums" />
                 </div>
               )}
-              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowAddModal(false);
-                    setEditingCustomer(null);
-                  }}
-                  className="min-h-[42px] px-4 rounded-xl border border-slate-200 text-xs font-semibold"
-                >
-                  {lang === 'bn' ? 'বাতিল' : 'Cancel'}
-                </button>
-                <button type="submit" className="min-h-[42px] px-5 rounded-xl bg-emerald-600 text-white text-xs font-bold">
-                  {editingCustomer ? (lang === 'bn' ? 'আপডেট করুন' : 'Update') : lang === 'bn' ? 'সংরক্ষণ' : 'Save'}
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100">
+                {editingCustomer && canModifyTx ? (
+                  <button
+                    type="button"
+                    disabled={deletingCustomer}
+                    onClick={() => setDeleteCustomerTarget(editingCustomer)}
+                    className="min-h-[42px] px-3.5 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-extrabold flex items-center gap-1.5 transition-colors"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>{lang === 'bn' ? 'কাস্টমার বাদ দিন' : 'Delete Customer'}</span>
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <div className="flex items-center gap-2 ml-auto">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAddModal(false);
+                      setEditingCustomer(null);
+                    }}
+                    className="min-h-[42px] px-4 rounded-xl border border-slate-200 text-xs font-semibold"
+                  >
+                    {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+                  </button>
+                  <button type="submit" className="min-h-[42px] px-5 rounded-xl bg-emerald-600 text-white text-xs font-bold">
+                    {editingCustomer ? (lang === 'bn' ? 'আপডেট করুন' : 'Update') : lang === 'bn' ? 'সংরক্ষণ' : 'Save'}
+                  </button>
+                </div>
               </div>
             </form>
           </div>
@@ -2116,6 +2167,32 @@ export const CustomersView: React.FC<Props> = ({
           onClose={() => setPhotoModalMode(null)}
         />
       )}
+
+      {/* Delete Customer PIN Verification Modal */}
+      <PinConfirmModal
+        open={Boolean(deleteCustomerTarget)}
+        expectedPin={store.ownerPin || '1234'}
+        lang={lang}
+        title={lang === 'bn' ? 'কাস্টমার বাদ দেওয়ার যাচাই' : 'Verify Delete Customer'}
+        description={
+          deleteCustomerTarget
+            ? (() => {
+                const dueAmt =
+                  customerStatsMap.get(deleteCustomerTarget.id)?.effectiveDue ??
+                  deleteCustomerTarget.due;
+                const dueWarningBn =
+                  dueAmt > 0 ? ` (বর্তমান বাকি: ${formatMoney(dueAmt)})` : '';
+                const dueWarningEn =
+                  dueAmt > 0 ? ` (Current due: ${formatMoney(dueAmt)})` : '';
+                return lang === 'bn'
+                  ? `"${deleteCustomerTarget.name}"${dueWarningBn} কাস্টমারকে তালিকা থেকে স্থায়ীভাবে বাদ দিতে মালিকের পুঁজি ও লাভের গোপন পিন দিন।`
+                  : `Enter Owner Security PIN to permanently remove "${deleteCustomerTarget.name}"${dueWarningEn} from your customer list.`;
+              })()
+            : ''
+        }
+        onConfirm={handleConfirmDeleteCustomer}
+        onCancel={() => setDeleteCustomerTarget(null)}
+      />
     </>
   );
 
