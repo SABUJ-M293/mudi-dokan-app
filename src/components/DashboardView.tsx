@@ -5,6 +5,7 @@ import {
   Lock,
   Package,
   QrCode,
+  Receipt,
   ShieldCheck,
   ShoppingCart,
   StickyNote,
@@ -124,11 +125,11 @@ export const DashboardView: React.FC<Props> = ({
       color: 'bg-cyan-50/80 text-cyan-950 border-2 border-cyan-300 hover:border-cyan-500 shadow-xs',
     },
     {
-      id: 'notes',
-      labelBn: 'ব্যবসার নোট',
-      labelEn: 'Business Notes',
-      icon: <StickyNote className="w-5 h-5 text-indigo-700" />,
-      color: 'bg-indigo-50/80 text-indigo-950 border-2 border-indigo-300 hover:border-indigo-500 shadow-xs',
+      id: 'expenses',
+      labelBn: 'দৈনিক ও মাসিক খরচ',
+      labelEn: 'Daily & Monthly Expenses',
+      icon: <Receipt className="w-5 h-5 text-orange-600" />,
+      color: 'bg-orange-50/80 text-orange-950 border-2 border-orange-300 hover:border-orange-500 shadow-xs',
     },
     {
       id: 'qr',
@@ -143,6 +144,13 @@ export const DashboardView: React.FC<Props> = ({
       labelEn: 'Owner Capital & P&L',
       icon: <Lock className="w-5 h-5 text-rose-700" />,
       color: 'bg-rose-50/80 text-rose-950 border-2 border-rose-300 hover:border-rose-500 shadow-xs',
+    },
+    {
+      id: 'notes',
+      labelBn: 'ব্যবসার নোট',
+      labelEn: 'Business Notes',
+      icon: <StickyNote className="w-5 h-5 text-indigo-700" />,
+      color: 'bg-indigo-50/80 text-indigo-950 border-2 border-indigo-300 hover:border-indigo-500 shadow-xs',
     },
     {
       id: 'reports',

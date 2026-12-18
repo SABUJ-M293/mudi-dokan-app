@@ -583,7 +583,7 @@ service cloud.firestore {
       match /products/{productId} {
         allow get: if isValidId(productId) && (isBranchStaff(storeId) || isAdmin());
         allow list: if isAdmin() || (isVerifiedUser() && (existing().ownerUid == request.auth.uid || authEmailLower() in existing().authorizedEmails));
-        allow create: if isValidId(productId) && (isStoreOwnerOrCoOwner(storeId) || isStoreManager(storeId)) && isValidProduct(incoming())
+        allow create: if isValidId(productId) && isStoreOwnerOrCoOwner(storeId) && isValidProduct(incoming())
           && incoming().ownerUid == getStoreData(storeId).ownerUid
           && incoming().createdAt == request.time && incoming().updatedAt == request.time;
         allow update: if isValidId(productId) && isValidProduct(incoming())
@@ -593,10 +593,9 @@ service cloud.firestore {
           && (
             isAdmin() ||
             (isStoreOwnerOrCoOwner(storeId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'unit', 'purchasePrice', 'sellingPrice', 'stock', 'minStock', 'authorizedEmails', 'updatedAt'])) ||
-            (isStoreManager(storeId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'unit', 'purchasePrice', 'sellingPrice', 'stock', 'minStock', 'updatedAt'])) ||
-            (isStoreSalesman(storeId) && incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'updatedAt']))
+            ((isStoreManager(storeId) || isStoreSalesman(storeId)) && incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'updatedAt']))
           );
-        allow delete: if isValidId(productId) && (isStoreOwnerOrCoOwner(storeId) || isStoreManager(storeId) || isAdmin());
+        allow delete: if isValidId(productId) && (isStoreOwnerOrCoOwner(storeId) || isAdmin());
       }
 
       match /customers/{customerId} {
@@ -677,11 +676,11 @@ service cloud.firestore {
         allow delete: if isValidId(saleId) && (isStoreOwnerOrCoOwner(storeId) || isStoreManager(storeId) || isAdmin());
       }
 
-      // Suppliers & Purchases restricted to Owner, Co-Owner + Assigned Branch Manager (NOT Salesmen)
+      // Suppliers & Purchases writes restricted to Owner / Co-Owner (Staff can read live)
       match /suppliers/{supplierId} {
         allow get: if isValidId(supplierId) && (isStoreOwnerOrCoOwner(storeId) || isStoreManager(storeId) || isAdmin());
         allow list: if isAdmin() || (isVerifiedUser() && (existing().ownerUid == request.auth.uid || authEmailLower() in existing().managerEmails));
-        allow create: if isValidId(supplierId) && (isStoreOwnerOrCoOwner(storeId) || isStoreManager(storeId)) && isValidSupplier(incoming())
+        allow create: if isValidId(supplierId) && isStoreOwnerOrCoOwner(storeId) && isValidSupplier(incoming())
           && incoming().ownerUid == getStoreData(storeId).ownerUid
           && incoming().createdAt == request.time && incoming().updatedAt == request.time;
         allow update: if isValidId(supplierId) && isValidSupplier(incoming())
@@ -690,16 +689,15 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (
             isAdmin() ||
-            (isStoreOwnerOrCoOwner(storeId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'company', 'phone', 'totalAmount', 'paidAmount', 'dueAmount', 'managerEmails', 'updatedAt'])) ||
-            (isStoreManager(storeId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'company', 'phone', 'totalAmount', 'paidAmount', 'dueAmount', 'updatedAt']))
+            (isStoreOwnerOrCoOwner(storeId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'company', 'phone', 'totalAmount', 'paidAmount', 'dueAmount', 'managerEmails', 'updatedAt']))
           );
-        allow delete: if isValidId(supplierId) && (isStoreOwnerOrCoOwner(storeId) || isStoreManager(storeId) || isAdmin());
+        allow delete: if isValidId(supplierId) && (isStoreOwnerOrCoOwner(storeId) || isAdmin());
       }
 
       match /purchases/{purchaseId} {
         allow get: if isValidId(purchaseId) && (isStoreOwnerOrCoOwner(storeId) || isStoreManager(storeId) || isAdmin());
         allow list: if isAdmin() || (isVerifiedUser() && (existing().ownerUid == request.auth.uid || authEmailLower() in existing().managerEmails));
-        allow create: if isValidId(purchaseId) && (isStoreOwnerOrCoOwner(storeId) || isStoreManager(storeId)) && isValidPurchase(incoming())
+        allow create: if isValidId(purchaseId) && isStoreOwnerOrCoOwner(storeId) && isValidPurchase(incoming())
           && incoming().ownerUid == getStoreData(storeId).ownerUid
           && incoming().createdAt == request.time && incoming().updatedAt == request.time;
         allow update: if isValidId(purchaseId) && isValidPurchase(incoming()) && (isStoreOwnerOrCoOwner(storeId) || isAdmin())
@@ -707,7 +705,7 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['managerEmails', 'updatedAt']);
-        allow delete: if isValidId(purchaseId) && (isStoreOwnerOrCoOwner(storeId) || isStoreManager(storeId) || isAdmin());
+        allow delete: if isValidId(purchaseId) && (isStoreOwnerOrCoOwner(storeId) || isAdmin());
       }
 
       match /cashbox/{entryId} {

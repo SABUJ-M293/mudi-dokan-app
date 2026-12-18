@@ -30,6 +30,7 @@ import {
   Menu,
   Package,
   QrCode,
+  Receipt,
   RefreshCw,
   Settings,
   ShieldAlert,
@@ -1454,13 +1455,23 @@ export default function App() {
     );
   }
 
-  const visibleStores =
-    !isOwnerAny && (userProfile?.branchNumber === 1 || userProfile?.branchNumber === 2)
-      ? (() => {
-          const matched = stores.filter((s) => s.branchNumber === userProfile.branchNumber);
-          return matched.length > 0 ? matched : stores;
-        })()
-      : stores;
+  const visibleStores = useMemo(() => {
+    if (isOwnerAny) return stores;
+    if (userProfile?.branchNumber === 1 || userProfile?.branchNumber === 2) {
+      const matched = stores.filter((s) => s.branchNumber === userProfile.branchNumber);
+      if (matched.length > 0) return matched;
+    }
+    const staffAssigned = stores.filter(
+      (s) =>
+        (s.managerEmails || []).some((e) => e.trim().toLowerCase() === userEmailLower) ||
+        (s.salesmanEmails || []).some((e) => e.trim().toLowerCase() === userEmailLower)
+    );
+    if (staffAssigned.length > 0) {
+      const branch2Only = staffAssigned.filter((s) => s.branchNumber === 2);
+      return branch2Only.length > 0 ? branch2Only : [staffAssigned[0]];
+    }
+    return stores;
+  }, [isOwnerAny, stores, userProfile?.branchNumber, userEmailLower]);
 
   const branches: BranchSnapshot[] = visibleStores.map((s) => branchDataMap[s.id] || emptySnapshot(s));
   const activeBranchSnapshot: BranchSnapshot =
@@ -1484,10 +1495,11 @@ export default function App() {
     { id: 'customers', label: t.navCustomers, icon: <Users className="w-4 h-4" />, roles: ['owner', 'manager', 'salesman'] },
     { id: 'cashbox', label: t.navCashbox, icon: <Wallet className="w-4 h-4" />, roles: ['owner', 'manager', 'salesman'] },
     { id: 'inventory', label: t.navInventory, icon: <Package className="w-4 h-4" />, roles: ['owner', 'manager', 'salesman'] },
-    { id: 'purchases', label: t.navPurchases, icon: <Truck className="w-4 h-4" />, roles: ['owner', 'manager'] },
+    { id: 'purchases', label: t.navPurchases, icon: <Truck className="w-4 h-4" />, roles: ['owner', 'manager', 'salesman'] },
     { id: 'notes', label: t.navNotes, icon: <StickyNote className="w-4 h-4" />, roles: ['owner', 'manager', 'salesman'] },
     { id: 'staff', label: t.navStaff, icon: <UserCog className="w-4 h-4" />, roles: ['owner', 'manager', 'salesman'] },
     { id: 'qr', label: t.navQr, icon: <QrCode className="w-4 h-4" />, roles: ['owner', 'manager'] },
+    { id: 'expenses', label: t.navExpenses, icon: <Receipt className="w-4 h-4" />, roles: ['owner', 'manager', 'salesman'] },
     { id: 'owner', label: t.navOwner, icon: <Lock className="w-4 h-4" />, roles: ['owner'] },
     { id: 'reports', label: t.navReports, icon: <BarChart3 className="w-4 h-4" />, roles: ['owner', 'manager', 'salesman'] },
   ];
@@ -2036,6 +2048,20 @@ export default function App() {
                     sales={activeBranchSnapshot.sales}
                     payments={activeBranchSnapshot.payments}
                     notes={activeBranchSnapshot.notes}
+                    viewMode="cashbox"
+                    onOpenExpenses={() => handleNavClick('expenses')}
+                    lang={lang}
+                    onToast={addToast}
+                  />
+                )}
+                {activeTab === 'expenses' && (
+                  <CashboxView
+                    store={store}
+                    cashbox={activeBranchSnapshot.cashbox}
+                    sales={activeBranchSnapshot.sales}
+                    payments={activeBranchSnapshot.payments}
+                    notes={activeBranchSnapshot.notes}
+                    viewMode="expenses"
                     lang={lang}
                     onToast={addToast}
                   />
@@ -2044,17 +2070,20 @@ export default function App() {
                   <InventoryView
                     store={store}
                     products={activeBranchSnapshot.products}
+                    notes={activeBranchSnapshot.notes}
                     userRole={currentRole}
                     lang={lang}
                     onToast={addToast}
                   />
                 )}
-                {activeTab === 'purchases' && (currentRole === 'owner' || currentRole === 'manager') && (
+                {activeTab === 'purchases' && (
                   <PurchasesView
                     store={store}
                     products={activeBranchSnapshot.products}
                     suppliers={activeBranchSnapshot.suppliers}
                     purchases={activeBranchSnapshot.purchases}
+                    notes={activeBranchSnapshot.notes}
+                    userRole={currentRole}
                     lang={lang}
                     onToast={addToast}
                   />

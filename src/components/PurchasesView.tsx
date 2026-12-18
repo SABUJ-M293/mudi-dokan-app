@@ -18,8 +18,17 @@ import {
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { getStoreEmailLists } from '../data/seedStore';
-import { syncSharedProductMetaNote } from '../utils/customerArchive';
-import { Language, Product, Purchase, StoreConfig, Supplier } from '../types';
+import {
+  extractCustomCategoriesFromNotes,
+  extractSharedPurchasesFromNotes,
+  formatShortDateLabel,
+  formatTimeLabel,
+  getTxTimestamp,
+  syncCustomCategoryNote,
+  syncSharedProductMetaNote,
+  syncSharedPurchaseFeedNote,
+} from '../utils/customerArchive';
+import { BusinessNote, Language, Product, Purchase, StoreConfig, Supplier, UserRole } from '../types';
 import { CATEGORIES, UNITS, formatMoney, generateDocId, getCategoryLabel, getTodayISO } from '../i18n';
 import { BD_GROCERY_CATALOG, CATEGORY_IMAGES } from '../data/bdGroceryCatalog';
 import {
@@ -35,7 +44,6 @@ import { ProductThumb } from './ProductThumb';
 import { PrinterSelectModal } from './PrinterSelectModal';
 import { PinConfirmModal } from './PinConfirmModal';
 import { bnToEnDigits, parseFlexNumber, sanitizeFlexDecimalInput } from '../utils/numberInput';
-import { formatShortDateLabel, formatTimeLabel, getTxTimestamp } from '../utils/customerArchive';
 
 const BarcodeScannerModal = lazy(() =>
   import('./BarcodeScannerModal').then((m) => ({ default: m.BarcodeScannerModal }))
@@ -46,6 +54,8 @@ interface Props {
   products: Product[];
   suppliers: Supplier[];
   purchases: Purchase[];
+  notes?: BusinessNote[];
+  userRole?: UserRole;
   lang: Language;
   onToast: (msg: string, type?: 'success' | 'warning' | 'error') => void;
 }
@@ -143,9 +153,20 @@ export const PurchasesView: React.FC<Props> = ({
   products,
   suppliers,
   purchases,
+  notes = [],
+  userRole = 'owner',
   lang,
   onToast,
 }) => {
+  const canManagePurchases = userRole === 'owner';
+  const savedCustomCategories = useMemo(
+    () => extractCustomCategoriesFromNotes(store.id, notes),
+    [store.id, notes]
+  );
+  const effectivePurchases = useMemo(
+    () => (purchases.length > 0 ? purchases : extractSharedPurchasesFromNotes(store.ownerUid, notes)),
+    [purchases, store.ownerUid, notes]
+  );
   const today = getTodayISO(0);
   const currentMonth = today.slice(0, 7);
 
@@ -221,17 +242,17 @@ export const PurchasesView: React.FC<Props> = ({
   }, [suppliers, store.id]);
 
   const totalSupplierDue = dueSuppliers.reduce((a, s) => a + s.dueAmount, 0);
-  const totalPurchased = purchases.reduce((a, p) => a + p.totalAmount, 0);
+  const totalPurchased = effectivePurchases.reduce((a, p) => a + p.totalAmount, 0);
   const todayPurchases = useMemo(
-    () => purchases.filter((p) => p.date === today),
-    [purchases, today]
+    () => effectivePurchases.filter((p) => p.date === today),
+    [effectivePurchases, today]
   );
   const todayTotalAmount = todayPurchases.reduce((a, p) => a + p.totalAmount, 0);
 
   // Monthly & Daily Auto-Closed Breakdown
   const monthPurchases = useMemo(
-    () => purchases.filter((p) => (p.date || '').startsWith(selectedMonth)),
-    [purchases, selectedMonth]
+    () => effectivePurchases.filter((p) => (p.date || '').startsWith(selectedMonth)),
+    [effectivePurchases, selectedMonth]
   );
 
   const monthStats = useMemo(() => {
@@ -281,18 +302,18 @@ export const PurchasesView: React.FC<Props> = ({
 
   const currentMonthTotal = useMemo(
     () =>
-      purchases
+      effectivePurchases
         .filter((p) => (p.date || '').startsWith(currentMonth))
         .reduce((a, p) => a + p.totalAmount, 0),
-    [purchases, currentMonth]
+    [effectivePurchases, currentMonth]
   );
 
   // Automatic Item-wise & Supplier-wise Summary (Today / Selected Month / All Time)
   const scopedPurchases = useMemo(() => {
-    if (summaryScope === 'today') return purchases.filter((p) => p.date === today);
-    if (summaryScope === 'month') return purchases.filter((p) => (p.date || '').startsWith(selectedMonth));
-    return purchases;
-  }, [purchases, summaryScope, today, selectedMonth]);
+    if (summaryScope === 'today') return effectivePurchases.filter((p) => p.date === today);
+    if (summaryScope === 'month') return effectivePurchases.filter((p) => (p.date || '').startsWith(selectedMonth));
+    return effectivePurchases;
+  }, [effectivePurchases, summaryScope, today, selectedMonth]);
 
   const autoSummaryData = useMemo(() => {
     const itemMap = new Map<
@@ -811,6 +832,7 @@ export const PurchasesView: React.FC<Props> = ({
           sellingPrice: resolvedSell,
           imageUrl: imgPatch,
           defaultDiscount: item.defaultDiscount,
+          productType: (purchaseSource === 'local_market' ? 'local' : 'brand') as 'brand' | 'local',
         };
         saveProductMetaOverride(store.id, existingProd.id, metaPayload);
         saveProductMetaOverride(store.id, item.name.trim().toLowerCase(), metaPayload);
@@ -838,6 +860,9 @@ export const PurchasesView: React.FC<Props> = ({
           createdAt: ts,
           updatedAt: ts,
         });
+        if (resolvedCat && !CATEGORIES.some((c) => c.id === resolvedCat)) {
+          void syncCustomCategoryNote(store, resolvedCat);
+        }
         const newImgPatch = item.isCustomImage ? item.imageUrl : '';
         const metaPayload = {
           name: item.name,
@@ -849,6 +874,7 @@ export const PurchasesView: React.FC<Props> = ({
           sellingPrice: resolvedSell,
           imageUrl: newImgPatch,
           defaultDiscount: item.defaultDiscount,
+          productType: (purchaseSource === 'local_market' ? 'local' : 'brand') as 'brand' | 'local',
         };
         saveProductMetaOverride(store.id, newProdId, metaPayload);
         saveProductMetaOverride(store.id, item.name.trim().toLowerCase(), metaPayload);
@@ -863,6 +889,15 @@ export const PurchasesView: React.FC<Props> = ({
 
     try {
       await batch.commit();
+      void syncSharedPurchaseFeedNote(store, {
+        id: purId,
+        date: getTodayISO(0),
+        supplierName: resolvedSupplierName,
+        items: itemsSummary,
+        totalAmount: tot,
+        paidAmount: paid,
+        dueAmount: due,
+      });
       setShowModal(false);
       setPurchaseSource('supplier');
       setSelectedExistingSupId('');
@@ -998,23 +1033,37 @@ export const PurchasesView: React.FC<Props> = ({
             </div>
             <div className="mt-1 text-2xl font-extrabold tabular-nums">{dueSuppliers.length}</div>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setPendingUnknownBarcode(null);
-              setShowManualEntry(false);
-              setUnknownName('');
-              setUnknownCompany('');
-              setUnknownImageUrl('');
-              setShowModal(true);
-            }}
-            className="min-h-[44px] px-4 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-slate-950 border-2 border-yellow-200 text-xs font-extrabold flex items-center gap-1.5 shadow-sm whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4" />
-            <span>{lang === 'bn' ? 'নতুন ক্রয়' : 'Record Purchase'}</span>
-          </button>
+          {canManagePurchases ? (
+            <button
+              type="button"
+              onClick={() => {
+                setPendingUnknownBarcode(null);
+                setShowManualEntry(false);
+                setUnknownName('');
+                setUnknownCompany('');
+                setUnknownImageUrl('');
+                setShowModal(true);
+              }}
+              className="min-h-[44px] px-4 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-slate-950 border-2 border-yellow-200 text-xs font-extrabold flex items-center gap-1.5 shadow-sm whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" />
+              <span>{lang === 'bn' ? 'নতুন ক্রয়' : 'Record Purchase'}</span>
+            </button>
+          ) : (
+            <span className="px-3 py-1.5 rounded-xl bg-white/15 border border-white/25 text-[11px] font-bold text-white whitespace-nowrap">
+              {lang === 'bn' ? 'শুধু মালিক ক্রয় এন্ট্রি দেবেন' : 'Owner Only Entry'}
+            </span>
+          )}
         </div>
       </div>
+
+      {!canManagePurchases && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5 text-xs font-bold text-amber-900">
+          {lang === 'bn'
+            ? 'শুধু মালিক নতুন ক্রয় এন্ট্রি দিতে পারবেন · এখানে আপনি মালিকের সব ক্রয়ের লাইভ হিসাব দেখতে পারবেন'
+            : 'Only the Owner can record new purchases · Live read-only purchase view'}
+        </div>
+      )}
 
       {/* Sub-Tabs */}
       <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-slate-200/80 border border-slate-300 w-fit">
@@ -1023,7 +1072,7 @@ export const PurchasesView: React.FC<Props> = ({
             { id: 'suppliers', bn: `সাপ্লায়ার বাকি (${dueSuppliers.length})`, en: `Due Suppliers (${dueSuppliers.length})` },
             { id: 'daily_monthly', bn: 'দৈনিক ও মাসিক (অটো)', en: 'Daily & Monthly (Auto)' },
             { id: 'auto_summary', bn: 'অটো সামারি (আইটেম ও সাপ্লায়ার)', en: 'Auto Summary' },
-            { id: 'history', bn: `ক্রয়ের ইতিহাস (${purchases.length})`, en: `History (${purchases.length})` },
+            { id: 'history', bn: `ক্রয়ের ইতিহাস (${effectivePurchases.length})`, en: `History (${effectivePurchases.length})` },
           ] as const
         ).map((tab) => (
           <button
@@ -1071,25 +1120,29 @@ export const PurchasesView: React.FC<Props> = ({
                   <span className="text-sm font-extrabold tabular-nums text-red-600 mr-1">
                     {lang === 'bn' ? 'দেনা:' : 'Due:'} {formatMoney(s.dueAmount)}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPayingSupplier(s);
-                      setPayAmt(String(s.dueAmount));
-                    }}
-                    className="min-h-[36px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
-                  >
-                    {lang === 'bn' ? 'পরিশোধ' : 'Pay Due'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPinRemoveSupTarget(s)}
-                    title={lang === 'bn' ? 'পিন দিয়ে সাপ্লায়ার সরান' : 'Remove supplier (PIN)'}
-                    className="min-h-[36px] px-2.5 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold flex items-center gap-1"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>{lang === 'bn' ? 'সরান' : 'Remove'}</span>
-                  </button>
+                  {canManagePurchases && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPayingSupplier(s);
+                          setPayAmt(String(s.dueAmount));
+                        }}
+                        className="min-h-[36px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                      >
+                        {lang === 'bn' ? 'পরিশোধ' : 'Pay Due'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPinRemoveSupTarget(s)}
+                        title={lang === 'bn' ? 'পিন দিয়ে সাপ্লায়ার সরান' : 'Remove supplier (PIN)'}
+                        className="min-h-[36px] px-2.5 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold flex items-center gap-1"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{lang === 'bn' ? 'সরান' : 'Remove'}</span>
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             ))
@@ -1484,12 +1537,12 @@ export const PurchasesView: React.FC<Props> = ({
       {/* TAB 4: Purchase History */}
       {subTab === 'history' && (
         <div className="bg-white border-2 border-slate-200 rounded-2xl overflow-hidden divide-y divide-slate-100">
-          {purchases.length === 0 ? (
+          {effectivePurchases.length === 0 ? (
             <div className="p-8 text-center text-sm text-slate-500">
               {lang === 'bn' ? 'কোনো ক্রয়ের ইতিহাস নেই' : 'No purchase history'}
             </div>
           ) : (
-            [...purchases]
+            [...effectivePurchases]
               .sort((a, b) => b.date.localeCompare(a.date) || getTxTimestamp(b) - getTxTimestamp(a))
               .map((p) => {
                 const pTime = formatTimeLabel(getTxTimestamp(p), lang);
@@ -1512,14 +1565,16 @@ export const PurchasesView: React.FC<Props> = ({
                           {p.dueAmount > 0 ? ` · ${lang === 'bn' ? 'বাকি' : 'Due'}: ${formatMoney(p.dueAmount)}` : ''}
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setPinDeletePurTarget(p)}
-                        className="p-2 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
-                        title={lang === 'bn' ? 'পিন দিয়ে এন্ট্রি মুছুন' : 'Delete purchase (PIN)'}
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      {canManagePurchases && (
+                        <button
+                          type="button"
+                          onClick={() => setPinDeletePurTarget(p)}
+                          className="p-2 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
+                          title={lang === 'bn' ? 'পিন দিয়ে এন্ট্রি মুছুন' : 'Delete purchase (PIN)'}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -1724,6 +1779,9 @@ export const PurchasesView: React.FC<Props> = ({
                         >
                           {CATEGORIES.map((c) => (
                             <option key={c.id} value={c.id}>{lang === 'bn' ? c.bn : c.en}</option>
+                          ))}
+                          {savedCustomCategories.map((cat) => (
+                            <option key={cat} value={cat}>{cat}</option>
                           ))}
                           <option value="__custom__">{lang === 'bn' ? '+ নিজে লিখুন (বাংলা/EN)' : '+ Custom Category'}</option>
                         </select>
@@ -2078,7 +2136,7 @@ export const PurchasesView: React.FC<Props> = ({
                           : 'bg-white border-slate-200 text-slate-700'
                       }`}
                     >
-                      {lang === 'bn' ? 'লোকাল মার্কেট' : 'Local Market'}
+                      {lang === 'bn' ? 'খোলা মার্কেট / নগদ' : 'Open Market'}
                     </button>
                   </div>
                 </div>
@@ -2274,6 +2332,9 @@ export const PurchasesView: React.FC<Props> = ({
       <datalist id="pur-cats-list">
         {CATEGORIES.map((c) => (
           <option key={c.id} value={lang === 'bn' ? c.bn : c.en} />
+        ))}
+        {savedCustomCategories.map((cat) => (
+          <option key={cat} value={cat} />
         ))}
       </datalist>
 

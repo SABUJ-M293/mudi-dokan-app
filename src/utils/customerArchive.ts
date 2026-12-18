@@ -1,6 +1,6 @@
 import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { db } from '../firebase';
-import { BusinessNote, StoreConfig } from '../types';
+import { BusinessNote, Purchase, StoreConfig } from '../types';
 import { bnToEnDigits } from './numberInput';
 import { saveProductMetaOverride, ProductMetaOverride, getStoreProductMetaMap } from './productMeta';
 import { saveCustomerMetaOverride, CustomerMetaOverride, getStoreCustomerMetaMap } from './customerMeta';
@@ -11,6 +11,8 @@ export const SYS_COOWNER_PREFIX = '__SYS_COOWNER__:';
 export const SYS_PMETA_PREFIX = '__SYS_PMETA__:';
 export const SYS_CMETA_PREFIX = '__SYS_CMETA__:';
 export const SYS_DEMO_TEMP_PREFIX = '__SYS_DEMO_TEMP__:';
+export const SYS_CUSTOM_CAT_PREFIX = '__SYS_CAT__:';
+export const SYS_PUR_FEED_PREFIX = '__SYS_PUR_FEED__:';
 
 export interface CustomerArchiveCycle {
   id: string;
@@ -39,6 +41,7 @@ export interface CashboxClosedCycle {
 
 const localArchiveKey = (storeId: string) => `mudi_cust_archives_${storeId}`;
 const localCashboxCloseKey = (storeId: string) => `mudi_cashbox_closes_${storeId}`;
+const localCustomCatsKey = (storeId: string) => `mudi_custom_cats_${storeId}`;
 
 export function isSystemArchiveNote(note: Pick<BusinessNote, 'title'>): boolean {
   return Boolean(
@@ -48,7 +51,9 @@ export function isSystemArchiveNote(note: Pick<BusinessNote, 'title'>): boolean 
         note.title.startsWith(SYS_COOWNER_PREFIX) ||
         note.title.startsWith(SYS_PMETA_PREFIX) ||
         note.title.startsWith(SYS_CMETA_PREFIX) ||
-        note.title.startsWith(SYS_DEMO_TEMP_PREFIX))
+        note.title.startsWith(SYS_DEMO_TEMP_PREFIX) ||
+        note.title.startsWith(SYS_CUSTOM_CAT_PREFIX) ||
+        note.title.startsWith(SYS_PUR_FEED_PREFIX))
   );
 }
 
@@ -97,6 +102,7 @@ export async function syncSharedProductMetaNote(
     if (meta.purchasePrice !== undefined) payload.pp = Number(meta.purchasePrice) || 0;
     if (meta.sellingPrice !== undefined) payload.sp = Number(meta.sellingPrice) || 0;
     if (meta.defaultDiscount !== undefined) payload.dd = Number(meta.defaultDiscount) || 0;
+    if (meta.productType) payload.pt = meta.productType;
     if (Object.keys(payload).length === 0) return;
 
     const authEmails = Array.from(
@@ -206,6 +212,7 @@ export function applySharedMetaFromNotes(storeId: string, notes: BusinessNote[])
           pp?: number;
           sp?: number;
           dd?: number;
+          pt?: 'brand' | 'local';
         };
         const existing = prodMap[key];
         const changed =
@@ -213,7 +220,8 @@ export function applySharedMetaFromNotes(storeId: string, notes: BusinessNote[])
           (d.nm && d.nm !== existing?.name) ||
           (d.cp && d.cp !== existing?.company) ||
           (d.bc && d.bc !== existing?.barcode) ||
-          (d.dd !== undefined && d.dd !== existing?.defaultDiscount);
+          (d.dd !== undefined && d.dd !== existing?.defaultDiscount) ||
+          (d.pt && d.pt !== existing?.productType);
         const overridePayload: ProductMetaOverride = {
           productId: d.pid,
           name: d.nm,
@@ -224,6 +232,7 @@ export function applySharedMetaFromNotes(storeId: string, notes: BusinessNote[])
           purchasePrice: d.pp,
           sellingPrice: d.sp,
           defaultDiscount: d.dd,
+          productType: d.pt,
         };
         if (changed) {
           saveProductMetaOverride(storeId, key, overridePayload);
@@ -454,4 +463,182 @@ export function formatShortDateLabel(isoDate: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((isoDate || '').trim());
   if (!m) return isoDate;
   return `${m[3]}.${m[2]}.${m[1].slice(2)}`;
+}
+
+function getLocalCustomCats(storeId: string): string[] {
+  try {
+    const raw = localStorage.getItem(localCustomCatsKey(storeId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function extractCustomCategoriesFromNotes(storeId: string, notes: BusinessNote[]): string[] {
+  const set = new Set<string>(getLocalCustomCats(storeId).map((c) => c.trim()).filter(Boolean));
+  notes.forEach((n) => {
+    if (!n.title || !n.title.startsWith(SYS_CUSTOM_CAT_PREFIX)) return;
+    const catFromTitle = n.title.slice(SYS_CUSTOM_CAT_PREFIX.length).trim();
+    if (catFromTitle) set.add(catFromTitle);
+    if (n.content) {
+      try {
+        const parsed = JSON.parse(n.content) as { name?: string };
+        if (parsed.name && parsed.name.trim()) set.add(parsed.name.trim());
+      } catch {
+        // ignore
+      }
+    }
+  });
+  return Array.from(set);
+}
+
+export async function syncCustomCategoryNote(
+  store: Pick<StoreConfig, 'id' | 'ownerUid' | 'ownerEmail' | 'coOwnerEmails' | 'managerEmails' | 'salesmanEmails' | 'authorizedEmails'>,
+  categoryName: string
+): Promise<void> {
+  const cleanCat = categoryName.trim().slice(0, 40);
+  if (!store?.id || !cleanCat) return;
+  try {
+    const curr = getLocalCustomCats(store.id);
+    if (!curr.some((c) => c.trim().toLowerCase() === cleanCat.toLowerCase())) {
+      localStorage.setItem(localCustomCatsKey(store.id), JSON.stringify([...curr, cleanCat]));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  try {
+    const authEmails = Array.from(
+      new Set(
+        [
+          store.ownerEmail,
+          ...(store.coOwnerEmails || []),
+          ...(store.managerEmails || []),
+          ...(store.salesmanEmails || []),
+          ...(store.authorizedEmails || []),
+        ]
+          .map((e) => (e || '').trim().toLowerCase())
+          .filter(Boolean)
+      )
+    ).slice(0, 30);
+
+    const ts = serverTimestamp();
+    const noteRef = doc(db, 'stores', store.id, 'notes', `__sys_cat_${safeDocSlug(cleanCat.toLowerCase())}`);
+    const noteTitle = `${SYS_CUSTOM_CAT_PREFIX}${cleanCat}`.slice(0, 155);
+    const noteContent = JSON.stringify({ name: cleanCat }).slice(0, 990);
+    const noteDate = new Date().toISOString().slice(0, 10);
+
+    try {
+      await updateDoc(noteRef, { title: noteTitle, content: noteContent, date: noteDate, done: true, updatedAt: ts });
+    } catch {
+      await setDoc(noteRef, {
+        ownerUid: store.ownerUid,
+        title: noteTitle,
+        content: noteContent,
+        date: noteDate,
+        done: true,
+        authorizedEmails: authEmails,
+        createdAt: ts,
+        updatedAt: ts,
+      });
+    }
+  } catch {
+    // non-fatal custom category sync fallback
+  }
+}
+
+export async function syncSharedPurchaseFeedNote(
+  store: Pick<StoreConfig, 'id' | 'ownerUid' | 'ownerEmail' | 'coOwnerEmails' | 'managerEmails' | 'salesmanEmails' | 'authorizedEmails'>,
+  purchase: {
+    id: string;
+    date: string;
+    supplierName: string;
+    items: string;
+    totalAmount: number;
+    paidAmount: number;
+    dueAmount: number;
+  }
+): Promise<void> {
+  if (!store?.id || !purchase.id) return;
+  try {
+    const authEmails = Array.from(
+      new Set(
+        [
+          store.ownerEmail,
+          ...(store.coOwnerEmails || []),
+          ...(store.managerEmails || []),
+          ...(store.salesmanEmails || []),
+          ...(store.authorizedEmails || []),
+        ]
+          .map((e) => (e || '').trim().toLowerCase())
+          .filter(Boolean)
+      )
+    ).slice(0, 30);
+
+    const ts = serverTimestamp();
+    const noteRef = doc(db, 'stores', store.id, 'notes', `__sys_pur_${safeDocSlug(purchase.id)}`);
+    const noteTitle = `${SYS_PUR_FEED_PREFIX}${purchase.id}`.slice(0, 155);
+    const noteContent = JSON.stringify({
+      id: purchase.id,
+      dt: purchase.date,
+      sn: purchase.supplierName.slice(0, 90),
+      it: purchase.items.slice(0, 550),
+      ta: Number(purchase.totalAmount) || 0,
+      pa: Number(purchase.paidAmount) || 0,
+      da: Number(purchase.dueAmount) || 0,
+    }).slice(0, 990);
+
+    try {
+      await updateDoc(noteRef, { title: noteTitle, content: noteContent, date: purchase.date, done: true, updatedAt: ts });
+    } catch {
+      await setDoc(noteRef, {
+        ownerUid: store.ownerUid,
+        title: noteTitle,
+        content: noteContent,
+        date: purchase.date,
+        done: true,
+        authorizedEmails: authEmails,
+        createdAt: ts,
+        updatedAt: ts,
+      });
+    }
+  } catch {
+    // non-fatal purchase feed sync fallback
+  }
+}
+
+export function extractSharedPurchasesFromNotes(storeOwnerUid: string, notes: BusinessNote[]): Purchase[] {
+  const list: Purchase[] = [];
+  notes.forEach((n) => {
+    if (!n.title || !n.title.startsWith(SYS_PUR_FEED_PREFIX) || !n.content) return;
+    try {
+      const d = JSON.parse(n.content) as {
+        id?: string;
+        dt?: string;
+        sn?: string;
+        it?: string;
+        ta?: number;
+        pa?: number;
+        da?: number;
+      };
+      if (!d.it && !d.sn) return;
+      list.push({
+        id: d.id || n.id,
+        ownerUid: storeOwnerUid,
+        date: d.dt || n.date || '',
+        supplierId: '',
+        supplierName: d.sn || 'নগদ / মার্কেট ক্রয়',
+        company: '',
+        phone: '',
+        items: d.it || '',
+        totalAmount: Number(d.ta) || 0,
+        paidAmount: Number(d.pa) || 0,
+        dueAmount: Number(d.da) || 0,
+      });
+    } catch {
+      // ignore malformed shared purchase note
+    }
+  });
+  return list.sort((a, b) => b.date.localeCompare(a.date));
 }

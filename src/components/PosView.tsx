@@ -1,6 +1,6 @@
 import React, { Suspense, lazy, useState } from 'react';
 import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
-import { Camera, MapPin, Minus, Plus, ScanBarcode, Search, ShoppingBag, Trash2, UserCheck, UserPlus, X } from 'lucide-react';
+import { ArrowLeft, Camera, MapPin, Minus, Plus, ScanBarcode, Search, ShoppingBag, Trash2, UserCheck, UserPlus, X } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { getStoreEmailLists } from '../data/seedStore';
 import { syncSharedCustomerMetaNote } from '../utils/customerArchive';
@@ -110,6 +110,49 @@ export const PosView: React.FC<Props> = ({
   const [customItemDiscount, setCustomItemDiscount] = useState('');
 
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [posOrigin, setPosOrigin] = useState<'brand' | 'local' | null>(null);
+  const [posSelectedCat, setPosSelectedCat] = useState<string | null>(null);
+
+  const originGroupedProducts = React.useMemo(() => {
+    const brand: Product[] = [];
+    const local: Product[] = [];
+    products.forEach((p) => {
+      const meta = resolveProductDisplay(store.id, p);
+      if (meta.productType === 'local') local.push(p);
+      else brand.push(p);
+    });
+    return { brand, local };
+  }, [products, store.id]);
+
+  const posOriginProducts = posOrigin === 'brand'
+    ? originGroupedProducts.brand
+    : posOrigin === 'local'
+      ? originGroupedProducts.local
+      : [];
+
+  const posCategoryGroups = React.useMemo(() => {
+    const map = new Map<string, Product[]>();
+    posOriginProducts.forEach((p) => {
+      const catKey = (p.category || 'other').trim() || 'other';
+      const arr = map.get(catKey) || [];
+      arr.push(p);
+      map.set(catKey, arr);
+    });
+    return Array.from(map.entries())
+      .map(([id, items]) => ({
+        id,
+        label: getCategoryLabel(id, lang),
+        count: items.length,
+        items,
+      }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'bn'));
+  }, [posOriginProducts, lang]);
+
+  const posCategoryProducts = React.useMemo(() => {
+    if (!posSelectedCat) return [];
+    const found = posCategoryGroups.find((g) => g.id === posSelectedCat);
+    return found ? found.items : [];
+  }, [posCategoryGroups, posSelectedCat]);
 
   const filteredProducts = React.useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -928,6 +971,201 @@ export const PosView: React.FC<Props> = ({
                 </div>
                 <Plus className="w-4 h-4 text-amber-800 shrink-0" />
               </button>
+            </div>
+          )}
+        </div>
+
+        {/* Easy Two-Button Product Browser: ব্র্যান্ড প্রোডাক্ট & খোলা প্রোডাক্ট -> ক্যাটাগরি -> সিঙ্গেল প্রোডাক্ট */}
+        <div className="bg-white border border-slate-200 rounded-2xl p-3 space-y-2.5">
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (posOrigin === 'brand' && posSelectedCat === null) {
+                  setPosOrigin(null);
+                } else {
+                  setPosOrigin('brand');
+                  setPosSelectedCat(null);
+                }
+              }}
+              className={`px-3 py-2.5 rounded-xl border text-left transition-all flex items-center justify-between gap-2 ${
+                posOrigin === 'brand'
+                  ? 'bg-emerald-950 text-white border-emerald-950 shadow-sm'
+                  : 'bg-slate-50 hover:bg-emerald-50 text-slate-800 border-slate-200'
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="text-xs sm:text-sm font-bold truncate">
+                  {lang === 'bn' ? 'ব্র্যান্ড প্রোডাক্ট' : 'Brand Products'}
+                </div>
+                <div
+                  className={`text-[10px] tabular-nums ${
+                    posOrigin === 'brand' ? 'text-emerald-200' : 'text-slate-500'
+                  }`}
+                >
+                  {originGroupedProducts.brand.length} {lang === 'bn' ? 'টি পণ্য' : 'items'}
+                </div>
+              </div>
+              <span
+                className={`text-xs font-bold shrink-0 ${
+                  posOrigin === 'brand' ? 'text-emerald-300' : 'text-slate-400'
+                }`}
+              >
+                {posOrigin === 'brand' ? '▾' : '▸'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (posOrigin === 'local' && posSelectedCat === null) {
+                  setPosOrigin(null);
+                } else {
+                  setPosOrigin('local');
+                  setPosSelectedCat(null);
+                }
+              }}
+              className={`px-3 py-2.5 rounded-xl border text-left transition-all flex items-center justify-between gap-2 ${
+                posOrigin === 'local'
+                  ? 'bg-teal-900 text-white border-teal-900 shadow-sm'
+                  : 'bg-slate-50 hover:bg-teal-50 text-slate-800 border-slate-200'
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="text-xs sm:text-sm font-bold truncate">
+                  {lang === 'bn' ? 'খোলা প্রোডাক্ট' : 'Open Products'}
+                </div>
+                <div
+                  className={`text-[10px] tabular-nums ${
+                    posOrigin === 'local' ? 'text-teal-200' : 'text-slate-500'
+                  }`}
+                >
+                  {originGroupedProducts.local.length} {lang === 'bn' ? 'টি পণ্য' : 'items'}
+                </div>
+              </div>
+              <span
+                className={`text-xs font-bold shrink-0 ${
+                  posOrigin === 'local' ? 'text-teal-300' : 'text-slate-400'
+                }`}
+              >
+                {posOrigin === 'local' ? '▾' : '▸'}
+              </span>
+            </button>
+          </div>
+
+          {posOrigin && (
+            <div className="border-t border-slate-100 pt-2.5">
+              {posSelectedCat === null ? (
+                posCategoryGroups.length === 0 ? (
+                  <div className="py-5 text-center text-xs text-slate-500">
+                    {lang === 'bn'
+                      ? posOrigin === 'brand'
+                        ? 'ব্র্যান্ড প্রোডাক্ট স্টকে কোনো পণ্য নেই'
+                        : 'খোলা প্রোডাক্ট স্টকে কোনো পণ্য নেই'
+                      : 'No products in this section'}
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between px-0.5">
+                      <span className="text-[11px] font-bold text-slate-600">
+                        {lang === 'bn'
+                          ? `${posOrigin === 'brand' ? 'ব্র্যান্ড প্রোডাক্ট' : 'খোলা প্রোডাক্ট'} — ক্যাটাগরি নির্বাচন করুন`
+                          : 'Select Category'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setPosOrigin(null)}
+                        className="text-[11px] text-slate-500 hover:text-slate-800 font-semibold"
+                      >
+                        {lang === 'bn' ? 'বন্ধ করুন' : 'Close'}
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {posCategoryGroups.map((cat) => (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() => setPosSelectedCat(cat.id)}
+                          className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-emerald-50 hover:border-emerald-300 text-left transition-colors"
+                        >
+                          <div className="text-xs font-bold text-slate-900 truncate">{cat.label}</div>
+                          <div className="text-[10px] text-emerald-700 font-semibold mt-0.5 tabular-nums">
+                            {cat.count} {lang === 'bn' ? 'টি পণ্য' : 'items'}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )
+              ) : (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => setPosSelectedCat(null)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      {lang === 'bn' ? 'সব ক্যাটাগরি' : 'All Categories'}
+                    </button>
+                    <span className="text-xs font-bold text-emerald-900 truncate">
+                      {getCategoryLabel(posSelectedCat, lang)} ({posCategoryProducts.length})
+                    </span>
+                  </div>
+                  <div className="max-h-[340px] overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-100">
+                    {posCategoryProducts.map((p) => {
+                      const out = p.stock <= 0;
+                      const meta = resolveProductDisplay(store.id, p);
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => addProductToCart(p)}
+                          disabled={out}
+                          className="w-full text-left px-3 py-2 flex items-center justify-between gap-2.5 hover:bg-emerald-50/70 disabled:opacity-50 transition-colors"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                            <ProductThumb
+                              imageUrl={meta.imageUrl}
+                              name={p.name}
+                              category={p.category}
+                              company={meta.company}
+                              packBadge={meta.packBadge}
+                              accentBg={meta.accentBg}
+                              isCustomImage={meta.isCustomImage}
+                              size="sm"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-bold text-slate-900 truncate">{p.name}</div>
+                              <div className="text-[10px] text-slate-500 truncate">
+                                {meta.company}
+                                {meta.defaultDiscount > 0 && (
+                                  <span className="ml-1.5 text-amber-700 font-bold tabular-nums">
+                                    · {lang === 'bn' ? 'ছাড়' : 'Disc'}: {formatMoney(meta.defaultDiscount)}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className="text-xs font-bold text-emerald-700 tabular-nums">
+                              {formatMoney(p.sellingPrice)}
+                              <span className="text-[10px] font-normal text-slate-500">/{p.unit}</span>
+                            </div>
+                            <div className={`text-[10px] tabular-nums ${out ? 'text-rose-600 font-bold' : 'text-slate-500'}`}>
+                              {out
+                                ? lang === 'bn'
+                                  ? 'স্টক শেষ'
+                                  : 'Out'
+                                : `${lang === 'bn' ? 'স্টক' : 'Stock'}: ${p.stock}`}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

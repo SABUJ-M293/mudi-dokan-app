@@ -11,6 +11,7 @@ export type TabId =
   | 'purchases'
   | 'notes'
   | 'qr'
+  | 'expenses'
   | 'owner'
   | 'staff'
   | 'reports';

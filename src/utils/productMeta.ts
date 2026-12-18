@@ -170,7 +170,7 @@ export function resolveProductDisplay(
   return {
     company:
       explicitCompany ||
-      (resolvedType === 'local' ? 'খোলা / লোকাল বাজার' : 'বাংলাদেশ স্ট্যান্ডার্ড ব্র্যান্ড'),
+      (resolvedType === 'local' ? 'খোলা বাজার' : 'বাংলাদেশ স্ট্যান্ডার্ড ব্র্যান্ড'),
     barcode:
       overrideById?.barcode ||
       overrideByName?.barcode ||

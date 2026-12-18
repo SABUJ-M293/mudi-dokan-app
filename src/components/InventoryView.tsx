@@ -18,8 +18,12 @@ import {
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { getStoreEmailLists } from '../data/seedStore';
-import { syncSharedProductMetaNote } from '../utils/customerArchive';
-import { Language, Product, StoreConfig, UserRole } from '../types';
+import {
+  extractCustomCategoriesFromNotes,
+  syncCustomCategoryNote,
+  syncSharedProductMetaNote,
+} from '../utils/customerArchive';
+import { BusinessNote, Language, Product, StoreConfig, UserRole } from '../types';
 import { CATEGORIES, UNITS, formatMoney, generateDocId, getCategoryLabel } from '../i18n';
 import {
   BD_GROCERY_CATALOG,
@@ -54,6 +58,7 @@ const BarcodeScannerModal = lazy(() =>
 interface Props {
   store: StoreConfig;
   products: Product[];
+  notes?: BusinessNote[];
   userRole: UserRole;
   lang: Language;
   onToast: (msg: string) => void;
@@ -63,8 +68,11 @@ type OriginTab = null | 'brand' | 'local';
 type BrandBrowseMode = 'company' | 'category';
 type ListMode = 'browse' | 'all_stock' | 'low_stock';
 
-export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang, onToast }) => {
-  const canManageStock = userRole === 'owner' || userRole === 'manager';
+export const InventoryView: React.FC<Props> = ({ store, products, notes = [], userRole, lang, onToast }) => {
+  const canManageStock = userRole === 'owner';
+  const [showNewCatBox, setShowNewCatBox] = useState(false);
+  const [newCatInput, setNewCatInput] = useState('');
+  const [savingNewCat, setSavingNewCat] = useState(false);
   const [search, setSearch] = useState('');
   const [originTab, setOriginTab] = useState<OriginTab>(null);
   const [brandBrowseMode, setBrandBrowseMode] = useState<BrandBrowseMode>('category');
@@ -395,14 +403,20 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
     return Array.from(groupMap.values()).filter((c) => c.totalVarieties > 0 || c.inStockCount > 0);
   }, [brandStoreProducts, brandCatalog, existingIdsSet, existingNamesSet, lang]);
 
+  const savedCustomCategories = useMemo(
+    () => extractCustomCategoriesFromNotes(store.id, notes),
+    [store.id, notes]
+  );
+
   // Brand Category Cards (optional "ক্যাটাগরি অনুযায়ী" view inside Brand Products)
   const brandCategoryCards = useMemo(() => {
     const customBrandCats = Array.from(
-      new Set(
-        brandStoreProducts
+      new Set([
+        ...savedCustomCategories,
+        ...brandStoreProducts
           .map((ep) => ep.product.category)
-          .filter((cat) => Boolean(cat) && !CATEGORIES.some((c) => c.id === cat))
-      )
+          .filter((cat) => Boolean(cat) && !CATEGORIES.some((c) => c.id === cat)),
+      ])
     );
 
     const preset = CATEGORIES.map((c) => {
@@ -439,7 +453,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
     });
 
     return [...preset, ...customs];
-  }, [brandStoreProducts, brandCatalog, existingIdsSet, existingNamesSet, lang]);
+  }, [brandStoreProducts, brandCatalog, savedCustomCategories, existingIdsSet, existingNamesSet, lang]);
 
   // Local / Open-Market Category Cards
   const localCategoryCards = useMemo(() => {
@@ -589,7 +603,10 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
       const cleanBarcode = normalizeScannedBarcodeText(barcode);
       const compactBc = cleanBarcode ? bnToEnDigits(cleanBarcode).replace(/[\s-]+/g, '').toLowerCase() : '';
       const cleanCompany =
-        company.trim() || (productOrigin === 'local' ? 'খোলা / লোকাল বাজার' : '');
+        company.trim() || (productOrigin === 'local' ? 'খোলা / বাজার' : '');
+      if (category === '__custom__' && resolvedCategory && !CATEGORIES.some((c) => c.id === resolvedCategory)) {
+        void syncCustomCategoryNote(store, resolvedCategory);
+      }
       const metaPayload = {
         productId: targetId,
         name: cleanName,
@@ -619,7 +636,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
       setPrefillCatalogId(null);
       onToast(
         lang === 'bn'
-          ? `${productOrigin === 'brand' ? 'ব্র্যান্ড' : 'লোকাল'} পণ্য স্টকে সংরক্ষিত হয়েছে`
+          ? `${productOrigin === 'brand' ? 'ব্র্যান্ড' : 'খোলা'} পণ্য স্টকে সংরক্ষিত হয়েছে`
           : 'Product saved to stock'
       );
     } catch (err) {
@@ -878,7 +895,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
               }`}
             >
               <Layers className="w-4 h-4" />
-              <span>{lang === 'bn' ? 'ব্র্যান্ড / লোকাল' : 'Brand / Local'}</span>
+              <span>{lang === 'bn' ? 'ব্র্যান্ড / খোলা' : 'Brand / Open'}</span>
             </button>
             <button
               type="button"
@@ -919,8 +936,16 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
           </div>
         </div>
 
-        {canManageStock && (
+        {canManageStock ? (
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowNewCatBox((v) => !v)}
+              className="min-h-[44px] px-3.5 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" />
+              <span>{lang === 'bn' ? 'নতুন ক্যাটাগরি' : 'New Category'}</span>
+            </button>
             <button
               type="button"
               onClick={() =>
@@ -936,16 +961,64 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
               <span>
                 {originTab === 'local'
                   ? lang === 'bn'
-                    ? 'নতুন লোকাল পণ্য এন্ট্রি'
-                    : 'Add Local Product'
+                    ? 'নতুন খোলা পণ্য এন্ট্রি'
+                    : 'Add Open Product'
                   : lang === 'bn'
                   ? 'নতুন পণ্য যোগ'
                   : 'Add Product'}
               </span>
             </button>
           </div>
+        ) : (
+          <span className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-900">
+            {lang === 'bn'
+              ? 'শুধু মালিক নতুন পণ্য ও স্টক এন্ট্রি দিতে পারবেন · আপনি লাইভ স্টক দেখতে পারবেন'
+              : 'Owner only for stock entry · Live view active'}
+          </span>
         )}
       </div>
+
+      {canManageStock && showNewCatBox && (
+        <div className="bg-indigo-50/80 border border-indigo-200 rounded-2xl p-3.5 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+          <input
+            type="text"
+            maxLength={40}
+            value={newCatInput}
+            onChange={(e) => setNewCatInput(e.target.value)}
+            placeholder={lang === 'bn' ? 'নতুন প্রোডাক্ট ক্যাটাগরির নাম লিখুন (যেমন: ফলমূল / বেকারি)...' : 'Enter new product category...'}
+            className="flex-1 min-h-[40px] px-3 rounded-xl border border-indigo-200 bg-white text-sm"
+          />
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={savingNewCat || !newCatInput.trim()}
+              onClick={async () => {
+                const clean = newCatInput.trim();
+                if (!clean) return;
+                setSavingNewCat(true);
+                await syncCustomCategoryNote(store, clean);
+                setSavingNewCat(false);
+                setNewCatInput('');
+                setShowNewCatBox(false);
+                onToast(lang === 'bn' ? `নতুন ক্যাটাগরি "${clean}" তৈরি হয়েছে` : `Category "${clean}" created`);
+              }}
+              className="min-h-[40px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-400 text-white text-xs font-extrabold"
+            >
+              {savingNewCat ? '...' : lang === 'bn' ? 'ক্যাটাগরি সেভ করুন' : 'Save Category'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowNewCatBox(false);
+                setNewCatInput('');
+              }}
+              className="min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600"
+            >
+              {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* ROOT VIEW: Compact Two-Row List — ব্র্যান্ড প্রোডাক্ট & লোকাল প্রোডাক্ট */}
       {originTab === null && !isDrillDownActive ? (
@@ -981,7 +1054,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
               <ChevronRight className="w-5 h-5 text-slate-400 shrink-0" />
             </button>
 
-            {/* ROW 2: লোকাল প্রোডাক্ট */}
+            {/* ROW 2: খোলা প্রোডাক্ট */}
             <button
               type="button"
               onClick={() => switchOriginTab('local')}
@@ -993,7 +1066,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                 </div>
                 <div className="min-w-0">
                   <h3 className="text-sm sm:text-base font-extrabold text-slate-900 leading-tight">
-                    {lang === 'bn' ? 'লোকাল প্রোডাক্ট' : 'Local Products'}
+                    {lang === 'bn' ? 'খোলা প্রোডাক্ট' : 'Open / Loose Products'}
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5 tabular-nums truncate">
                     {lang === 'bn'
@@ -1154,7 +1227,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                 <span>{lang === 'bn' ? 'স্টক প্রোডাক্ট' : 'Back'}</span>
               </button>
               <h2 className="text-base sm:text-lg font-extrabold text-slate-900 truncate">
-                {lang === 'bn' ? 'লোকাল প্রোডাক্ট — ক্যাটাগরি' : 'Local Products — Categories'}
+                {lang === 'bn' ? 'খোলা প্রোডাক্ট — ক্যাটাগরি' : 'Open Products — Categories'}
               </h2>
             </div>
 
@@ -1165,7 +1238,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                 className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-1.5 shrink-0"
               >
                 <Plus className="w-4 h-4" />
-                <span>{lang === 'bn' ? 'নিজস্ব লোকাল পণ্য' : 'Add Local Item'}</span>
+                <span>{lang === 'bn' ? 'নিজস্ব খোলা পণ্য' : 'Add Open Item'}</span>
               </button>
             )}
           </div>
@@ -1227,14 +1300,14 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                         : 'All Companies'
                       : selectedLocalGroupId
                       ? lang === 'bn'
-                        ? 'সব লোকাল বিভাগ'
-                        : 'All Local Groups'
+                        ? 'সব খোলা বিভাগ'
+                        : 'All Open Groups'
                       : selectedCategory
                       ? lang === 'bn'
                         ? 'সব ক্যাটাগরি'
                         : 'All Categories'
                       : lang === 'bn'
-                      ? 'ব্র্যান্ড / লোকাল'
+                      ? 'ব্র্যান্ড / খোলা'
                       : 'Back'}
                   </span>
                 </button>
@@ -1361,8 +1434,8 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                                   ? 'ব্র্যান্ড'
                                   : 'Brand'
                                 : lang === 'bn'
-                                ? 'লোকাল'
-                                : 'Local'}
+                                ? 'খোলা'
+                                : 'Open'}
                             </span>
                           </div>
                           <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2 tabular-nums">
@@ -1470,8 +1543,8 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                                   ? 'ব্র্যান্ড'
                                   : 'Brand'
                                 : lang === 'bn'
-                                ? 'লোকাল'
-                                : 'Local'}
+                                ? 'খোলা'
+                                : 'Open'}
                             </span>
                           </div>
                           <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2 tabular-nums">
@@ -1601,7 +1674,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                     }`}
                   >
                     <Store className="w-4 h-4 shrink-0" />
-                    <span>{lang === 'bn' ? 'লোকাল / খোলা প্রোডাক্ট' : 'Local / Loose'}</span>
+                    <span>{lang === 'bn' ? 'খোলা প্রোডাক্ট' : 'Open / Loose'}</span>
                   </button>
                 </div>
               </div>
@@ -1767,6 +1840,11 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                     {CATEGORIES.map((c) => (
                       <option key={c.id} value={c.id}>
                         {lang === 'bn' ? c.bn : c.en}
+                      </option>
+                    ))}
+                    {savedCustomCategories.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
                       </option>
                     ))}
                     <option value="__custom__">

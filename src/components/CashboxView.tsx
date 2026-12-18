@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { deleteDoc, doc, serverTimestamp, setDoc, writeBatch } from 'firebase/firestore';
 import {
   Archive,
@@ -40,6 +40,8 @@ interface Props {
   sales: Sale[];
   payments: CustomerPayment[];
   notes?: BusinessNote[];
+  viewMode?: 'cashbox' | 'expenses';
+  onOpenExpenses?: () => void;
   lang: Language;
   onToast: (msg: string) => void;
 }
@@ -330,17 +332,30 @@ export const CashboxView: React.FC<Props> = ({
   sales,
   payments,
   notes = [],
+  viewMode = 'cashbox',
+  onOpenExpenses,
   lang,
   onToast,
 }) => {
+  const isExpensesView = viewMode === 'expenses';
   const today = getTodayISO(0);
-  const [mode, setMode] = useState<CashboxMode>('expense');
+  const [mode, setMode] = useState<CashboxMode>(isExpensesView ? 'expense' : 'in');
   const [expensePeriod, setExpensePeriod] = useState<ExpensePeriod>('daily');
-  const [draftRows, setDraftRows] = useState<DraftExpenseRow[]>(() => [
-    makeBlankRow(),
-    makeBlankRow(),
-    makeBlankRow(),
-  ]);
+  const [draftRows, setDraftRows] = useState<DraftExpenseRow[]>(() =>
+    isExpensesView
+      ? [makeBlankRow(), makeBlankRow(), makeBlankRow()]
+      : [{ ...makeBlankRow(), description: lang === 'bn' ? 'হাতে নগদ / জমা' : 'Cash In' }]
+  );
+
+  useEffect(() => {
+    setMode(isExpensesView ? 'expense' : 'in');
+    setHistoryFilter('all');
+    if (isExpensesView) {
+      setDraftRows([makeBlankRow(), makeBlankRow(), makeBlankRow()]);
+    } else {
+      setDraftRows([{ ...makeBlankRow(), description: lang === 'bn' ? 'হাতে নগদ / জমা' : 'Cash In' }]);
+    }
+  }, [isExpensesView, lang]);
   const [note, setNote] = useState('');
   const [date, setDate] = useState(today);
   const [saving, setSaving] = useState(false);
@@ -443,7 +458,10 @@ export const CashboxView: React.FC<Props> = ({
 
   const displayedEntries = useMemo(() => {
     const base = viewScope === 'all' ? parsedEntries : openEntries;
-    const byKind = historyFilter === 'all' ? base : base.filter((e) => e.kind === historyFilter);
+    const byView = isExpensesView
+      ? base.filter((e) => e.kind === 'daily_expense' || e.kind === 'monthly_expense')
+      : base.filter((e) => e.kind === 'in' || e.kind === 'capital_out');
+    const byKind = historyFilter === 'all' ? byView : byView.filter((e) => e.kind === historyFilter);
     const byDate = dateFilterActive
       ? byKind.filter((e) => e.date >= normalizedFromDate && e.date <= normalizedToDate)
       : byKind;
@@ -451,7 +469,7 @@ export const CashboxView: React.FC<Props> = ({
       entry,
       serial: idx + 1,
     }));
-  }, [viewScope, parsedEntries, openEntries, historyFilter, dateFilterActive, normalizedFromDate, normalizedToDate]);
+  }, [viewScope, parsedEntries, openEntries, isExpensesView, historyFilter, dateFilterActive, normalizedFromDate, normalizedToDate]);
 
   const displayedTotalOut = useMemo(
     () => displayedEntries.filter(({ entry }) => entry.type === 'out').reduce((s, { entry }) => s + entry.amount, 0),
@@ -901,12 +919,38 @@ export const CashboxView: React.FC<Props> = ({
         </div>
       </div>
 
+      {!isExpensesView && onOpenExpenses && (
+        <div className="bg-orange-50/80 border border-orange-200 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs sm:text-sm font-semibold text-orange-950 flex items-center gap-2">
+            <Receipt className="w-4 h-4 text-orange-600 shrink-0" />
+            <span>
+              {lang === 'bn'
+                ? 'দৈনিক ও মাসিক খরচের হিসাব আলাদা সেকশনে নেওয়া হয়েছে'
+                : 'Daily & Monthly expenses now have a dedicated section'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenExpenses}
+            className="min-h-[36px] px-3.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold whitespace-nowrap"
+          >
+            {lang === 'bn' ? 'দৈনিক ও মাসিক খরচের হিসাব দেখুন →' : 'Open Expenses →'}
+          </button>
+        </div>
+      )}
+
       {/* Add Entry Form (Serial Multi-Row) + Expense Table & Date-Range Vouchers */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <form onSubmit={handleAddEntry} className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-slate-900">
-              {lang === 'bn' ? 'নতুন খরচ / ক্যাশ আউট / জমা এন্ট্রি' : 'New Expense / Cash Out / In Entry'}
+              {isExpensesView
+                ? lang === 'bn'
+                  ? 'দৈনিক ও মাসিক দোকান খরচ এন্ট্রি'
+                  : 'Daily & Monthly Shop Expense Entry'
+                : lang === 'bn'
+                ? 'ক্যাশে জমা / মূলধন আউট এন্ট্রি'
+                : 'Cash In / Capital Out Entry'}
             </h3>
             {draftSummary.validCount > 0 && (
               <span className="px-2.5 py-0.5 rounded-full bg-orange-100 text-orange-800 text-[11px] font-bold tabular-nums">
@@ -915,39 +959,31 @@ export const CashboxView: React.FC<Props> = ({
             )}
           </div>
 
-          {/* 3-Way Mode Selector */}
-          <div className="grid grid-cols-3 gap-1.5">
-            <button
-              type="button"
-              onClick={() => switchMode('expense')}
-              className={`min-h-[42px] px-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1 transition-colors ${
-                mode === 'expense' ? 'bg-orange-600 border-orange-600 text-white' : 'border-slate-200 text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              <Receipt className="w-3.5 h-3.5 shrink-0" />
-              <span>{lang === 'bn' ? 'দোকান খরচ' : 'Shop Exp.'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => switchMode('capital_out')}
-              className={`min-h-[42px] px-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1 transition-colors ${
-                mode === 'capital_out' ? 'bg-purple-700 border-purple-700 text-white' : 'border-slate-200 text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
-              <span>{lang === 'bn' ? 'মূলধন আউট' : 'Capital Out'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => switchMode('in')}
-              className={`min-h-[42px] px-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1 transition-colors ${
-                mode === 'in' ? 'bg-emerald-600 border-emerald-600 text-white' : 'border-slate-200 text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              <ArrowDownLeft className="w-3.5 h-3.5 shrink-0" />
-              <span>{lang === 'bn' ? 'ক্যাশে জমা' : 'Cash In'}</span>
-            </button>
-          </div>
+          {/* Mode Selector (Cashbox: Cash In / Capital Out; Expenses: Expense only) */}
+          {!isExpensesView && (
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => switchMode('in')}
+                className={`min-h-[42px] px-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
+                  mode === 'in' ? 'bg-emerald-600 border-emerald-600 text-white' : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <ArrowDownLeft className="w-3.5 h-3.5 shrink-0" />
+                <span>{lang === 'bn' ? 'ক্যাশে জমা' : 'Cash In'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => switchMode('capital_out')}
+                className={`min-h-[42px] px-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
+                  mode === 'capital_out' ? 'bg-purple-700 border-purple-700 text-white' : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+                <span>{lang === 'bn' ? 'মূলধন আউট' : 'Capital Out'}</span>
+              </button>
+            </div>
+          )}
 
           {/* Daily vs Monthly Accounting Toggle */}
           {mode === 'expense' && (
@@ -1251,14 +1287,17 @@ export const CashboxView: React.FC<Props> = ({
             {viewScope !== 'closed' && (
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap gap-1.5">
-                  {(
-                    [
-                      ['all', lang === 'bn' ? 'সকল' : 'All'],
-                      ['daily_expense', lang === 'bn' ? 'দৈনিক খরচ' : 'Daily Exp.'],
-                      ['monthly_expense', lang === 'bn' ? 'মাসিক খরচ' : 'Monthly Exp.'],
-                      ['capital_out', lang === 'bn' ? 'মূলধন আউট' : 'Capital Out'],
-                      ['in', lang === 'bn' ? 'ক্যাশে জমা' : 'Cash In'],
-                    ] as const
+                  {(isExpensesView
+                    ? ([
+                        ['all', lang === 'bn' ? 'সকল' : 'All'],
+                        ['daily_expense', lang === 'bn' ? 'দৈনিক খরচ' : 'Daily Exp.'],
+                        ['monthly_expense', lang === 'bn' ? 'মাসিক খরচ' : 'Monthly Exp.'],
+                      ] as const)
+                    : ([
+                        ['all', lang === 'bn' ? 'সকল' : 'All'],
+                        ['in', lang === 'bn' ? 'ক্যাশে জমা' : 'Cash In'],
+                        ['capital_out', lang === 'bn' ? 'মূলধন আউট' : 'Capital Out'],
+                      ] as const)
                   ).map(([key, label]) => (
                     <button
                       key={key}
