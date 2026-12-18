@@ -8,6 +8,7 @@ import { Product } from '../types';
 import { bnToEnDigits } from './numberInput';
 
 export interface ProductMetaOverride {
+  productId?: string;
   name?: string;
   company?: string;
   barcode?: string;
@@ -79,6 +80,7 @@ export function saveProductMetaOverride(
     const nextImageUrl =
       meta.imageUrl !== undefined ? meta.imageUrl.trim() : prev.imageUrl;
     curr[productKey] = {
+      productId: meta.productId !== undefined ? meta.productId.trim() || prev.productId : prev.productId,
       name: meta.name !== undefined ? meta.name.trim() || prev.name : prev.name,
       company: meta.company !== undefined ? meta.company.trim() || prev.company : prev.company,
       barcode: meta.barcode !== undefined ? meta.barcode.trim() || prev.barcode : prev.barcode,
@@ -117,6 +119,8 @@ for (const item of BD_GROCERY_CATALOG) {
   if (nameEnKey && !CATALOG_BY_NAME.has(nameEnKey)) CATALOG_BY_NAME.set(nameEnKey, item);
   const bcKey = bnToEnDigits(item.barcode).toLowerCase();
   if (bcKey && !CATALOG_BY_BARCODE.has(bcKey)) CATALOG_BY_BARCODE.set(bcKey, item);
+  const compactBcKey = bcKey.replace(/[\s-]+/g, '');
+  if (compactBcKey && !CATALOG_BY_BARCODE.has(compactBcKey)) CATALOG_BY_BARCODE.set(compactBcKey, item);
 }
 
 export function findCatalogItemForProduct(p: Pick<Product, 'id' | 'name' | 'category'>): MasterGroceryItem | undefined {
@@ -207,19 +211,24 @@ export function findMatchByBarcode(
   if (!code) return null;
 
   const normCode = bnToEnDigits(code).toLowerCase();
+  const compactCode = normCode.replace(/[\s-]+/g, '');
   const codeLang = detectBarcodeLanguage(code);
   const metaMap = getStoreProductMetaMap(storeId);
 
-  // 1. Check store inventory products + custom barcode overrides (exact or digit/case normalized, or name match)
+  // 1. Check store inventory products + custom barcode overrides (exact, normalized, or compact barcode match)
   for (const prod of storeProducts) {
     const resolved = resolveProductDisplay(storeId, prod);
     const override = metaMap[prod.id] || metaMap[prod.name.trim().toLowerCase()];
     const prodBarcode = normalizeScannedBarcodeText(override?.barcode || resolved.barcode || '');
     const normProdBc = prodBarcode ? bnToEnDigits(prodBarcode).toLowerCase() : '';
+    const compactProdBc = normProdBc ? normProdBc.replace(/[\s-]+/g, '') : '';
     const normProdName = bnToEnDigits(prod.name.trim()).toLowerCase();
 
     if (
-      (prodBarcode && (prodBarcode === code || normProdBc === normCode)) ||
+      (prodBarcode &&
+        (prodBarcode === code ||
+          normProdBc === normCode ||
+          (compactCode && compactProdBc === compactCode))) ||
       normProdName === normCode
     ) {
       return {
@@ -242,17 +251,32 @@ export function findMatchByBarcode(
 
   // 2. Check all saved purchase/inventory barcode metadata entries (catches barcode-keyed or renamed entries)
   const directBcKey = `bc_${normCode}`;
-  const candidateMetaEntries: Array<[string, ProductMetaOverride]> = metaMap[directBcKey]
-    ? [[directBcKey, metaMap[directBcKey]], ...Object.entries(metaMap)]
-    : Object.entries(metaMap);
+  const compactBcKey = `bc_${compactCode}`;
+  const directCandidates: Array<[string, ProductMetaOverride]> = [];
+  if (metaMap[directBcKey]) directCandidates.push([directBcKey, metaMap[directBcKey]]);
+  if (compactBcKey !== directBcKey && metaMap[compactBcKey]) {
+    directCandidates.push([compactBcKey, metaMap[compactBcKey]]);
+  }
+  const candidateMetaEntries: Array<[string, ProductMetaOverride]> =
+    directCandidates.length > 0
+      ? [...directCandidates, ...Object.entries(metaMap)]
+      : Object.entries(metaMap);
 
   for (const [metaKey, entry] of candidateMetaEntries) {
     if (!entry?.barcode) continue;
     const entryBc = normalizeScannedBarcodeText(entry.barcode);
     const normEntryBc = bnToEnDigits(entryBc).toLowerCase();
-    if (entryBc !== code && normEntryBc !== normCode) continue;
+    const compactEntryBc = normEntryBc.replace(/[\s-]+/g, '');
+    if (
+      entryBc !== code &&
+      normEntryBc !== normCode &&
+      (!compactCode || compactEntryBc !== compactCode)
+    ) {
+      continue;
+    }
 
     const linkedProd =
+      (entry.productId ? storeProducts.find((p) => p.id === entry.productId) : undefined) ||
       storeProducts.find((p) => p.id === metaKey) ||
       (entry.name
         ? storeProducts.find((p) => p.name.trim().toLowerCase() === entry.name!.trim().toLowerCase())
@@ -295,8 +319,11 @@ export function findMatchByBarcode(
     }
   }
 
-  // 3. Check Master Bangladeshi Grocery Catalog (O(1) by barcode, Bangla name, or English name)
-  const catItem = CATALOG_BY_BARCODE.get(normCode) || CATALOG_BY_NAME.get(normCode);
+  // 3. Check Master Bangladeshi Grocery Catalog (O(1) by barcode, compact barcode, Bangla name, or English name)
+  const catItem =
+    CATALOG_BY_BARCODE.get(normCode) ||
+    (compactCode ? CATALOG_BY_BARCODE.get(compactCode) : undefined) ||
+    CATALOG_BY_NAME.get(normCode);
   if (catItem) {
     const existingInStore = storeProducts.find(
       (p) =>

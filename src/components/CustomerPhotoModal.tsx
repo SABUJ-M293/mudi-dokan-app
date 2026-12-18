@@ -5,6 +5,7 @@ import { compressImageFileToDataUrl } from '../utils/customerMeta';
 
 interface Props {
   lang: Language;
+  title?: string;
   customerName?: string;
   initialPhoto?: string;
   forceCameraOnOpen?: boolean;
@@ -14,6 +15,7 @@ interface Props {
 
 export const CustomerPhotoModal: React.FC<Props> = ({
   lang,
+  title,
   customerName,
   initialPhoto,
   forceCameraOnOpen = false,
@@ -133,7 +135,7 @@ export const CustomerPhotoModal: React.FC<Props> = ({
           <div>
             <h3 className="text-base font-bold text-slate-900 flex items-center gap-1.5">
               <Camera className="w-4 h-4 text-emerald-600" />
-              <span>{lang === 'bn' ? 'কাস্টমারের ছবি তুলুন / শনাক্তকরণ' : 'Customer Photo Capture'}</span>
+              <span>{title || (lang === 'bn' ? 'কাস্টমারের ছবি তুলুন / শনাক্তকরণ' : 'Customer Photo Capture')}</span>
             </h3>
             {customerName && (
               <p className="text-xs text-slate-500 mt-0.5">{customerName}</p>

@@ -3,6 +3,7 @@ import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/fir
 import {
   ArrowLeft,
   Building2,
+  Camera,
   ChevronRight,
   Edit2,
   ImagePlus,
@@ -43,6 +44,7 @@ import {
 import { compressProductImageFile } from '../utils/imageCompress';
 import { ProductThumb } from './ProductThumb';
 import { PinConfirmModal } from './PinConfirmModal';
+import { CustomerPhotoModal } from './CustomerPhotoModal';
 import { bnToEnDigits, parseFlexNumber, sanitizeFlexDecimalInput } from '../utils/numberInput';
 
 const BarcodeScannerModal = lazy(() =>
@@ -77,6 +79,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
   const [prefillCatalogId, setPrefillCatalogId] = useState<string | null>(null);
   const [showModal, setShowModal] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
+  const [showPhotoCamera, setShowPhotoCamera] = useState(false);
   const [quickStockInputs, setQuickStockInputs] = useState<Record<string, string>>({});
   const [savingQuickId, setSavingQuickId] = useState<string | null>(null);
   const [visibleCatalogCount, setVisibleCatalogCount] = useState(40);
@@ -503,10 +506,13 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
         updatedAt: ts,
       });
 
+      const cleanBc = normalizeScannedBarcodeText(item.barcode);
+      const compactBc = cleanBc ? bnToEnDigits(cleanBc).replace(/[\s-]+/g, '').toLowerCase() : '';
       const metaPayload = {
+        productId: targetId,
         name: item.name,
         company: item.company,
-        barcode: item.barcode,
+        barcode: cleanBc,
         category: item.category,
         unit: item.unit,
         purchasePrice: item.purchasePrice,
@@ -517,6 +523,15 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
       saveProductMetaOverride(store.id, targetId, metaPayload);
       saveProductMetaOverride(store.id, item.name.trim().toLowerCase(), metaPayload);
       void syncSharedProductMetaNote(store, targetId, metaPayload);
+      if (compactBc) {
+        const bcKey = `bc_${bnToEnDigits(cleanBc).toLowerCase()}`;
+        saveProductMetaOverride(store.id, bcKey, metaPayload);
+        void syncSharedProductMetaNote(store, bcKey, metaPayload);
+        const compactKey = `bc_${compactBc}`;
+        if (compactKey !== bcKey) {
+          saveProductMetaOverride(store.id, compactKey, metaPayload);
+        }
+      }
 
       setQuickStockInputs((prev) => {
         const next = { ...prev };
@@ -530,27 +545,6 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
       );
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `stores/${store.id}/products`);
-    } finally {
-      setSavingQuickId(null);
-    }
-  };
-
-  const handleQuickAdjustExistingStock = async (p: Product, delta: number) => {
-    if (!canManageStock || savingQuickId) return;
-    const nextStock = Math.max(0, Number((p.stock + delta).toFixed(2)));
-    setSavingQuickId(p.id);
-    try {
-      await updateDoc(doc(db, 'stores', store.id, 'products', p.id), {
-        stock: nextStock,
-        updatedAt: serverTimestamp(),
-      });
-      onToast(
-        lang === 'bn'
-          ? `${p.name}: স্টক ${nextStock} ${p.unit}`
-          : `${p.name}: Stock ${nextStock} ${p.unit}`
-      );
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `stores/${store.id}/products/${p.id}`);
     } finally {
       setSavingQuickId(null);
     }
@@ -593,9 +587,11 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
       }
       const discVal = Math.max(0, parseFlexNumber(defaultDiscount));
       const cleanBarcode = normalizeScannedBarcodeText(barcode);
+      const compactBc = cleanBarcode ? bnToEnDigits(cleanBarcode).replace(/[\s-]+/g, '').toLowerCase() : '';
       const cleanCompany =
         company.trim() || (productOrigin === 'local' ? 'খোলা / লোকাল বাজার' : '');
       const metaPayload = {
+        productId: targetId,
         name: cleanName,
         company: cleanCompany,
         barcode: cleanBarcode,
@@ -610,10 +606,14 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
       saveProductMetaOverride(store.id, targetId, metaPayload);
       saveProductMetaOverride(store.id, cleanName.toLowerCase(), metaPayload);
       void syncSharedProductMetaNote(store, targetId, metaPayload);
-      if (cleanBarcode) {
+      if (compactBc) {
         const bcKey = `bc_${bnToEnDigits(cleanBarcode).toLowerCase()}`;
         saveProductMetaOverride(store.id, bcKey, metaPayload);
         void syncSharedProductMetaNote(store, bcKey, metaPayload);
+        const compactKey = `bc_${compactBc}`;
+        if (compactKey !== bcKey) {
+          saveProductMetaOverride(store.id, compactKey, metaPayload);
+        }
       }
       setShowModal(false);
       setPrefillCatalogId(null);
@@ -1384,36 +1384,12 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0 pl-16 sm:pl-0">
-                        <div className="flex items-center gap-1.5">
-                          {canManageStock && (
-                            <button
-                              type="button"
-                              disabled={savingQuickId === p.id || p.stock <= 0}
-                              onClick={() => handleQuickAdjustExistingStock(p, -1)}
-                              className="min-h-[34px] min-w-[34px] rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-40 text-sm font-extrabold text-slate-700"
-                              title={lang === 'bn' ? '১ কমান' : 'Decrease 1'}
-                            >
-                              -1
-                            </button>
-                          )}
-                          <div className="text-center min-w-[64px]">
-                            <div className="text-[11px] text-slate-500">{lang === 'bn' ? 'বর্তমান স্টক' : 'Stock'}</div>
-                            <div className={`text-sm font-bold tabular-nums ${low ? 'text-amber-700' : 'text-emerald-700'}`}>
-                              {p.stock} {p.unit}
-                            </div>
+                      <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pl-16 sm:pl-0">
+                        <div className="text-left sm:text-right">
+                          <div className="text-[11px] text-slate-500">{lang === 'bn' ? 'বর্তমান স্টক' : 'Stock'}</div>
+                          <div className={`text-sm font-bold tabular-nums ${low ? 'text-amber-700' : 'text-emerald-700'}`}>
+                            {p.stock} {p.unit}
                           </div>
-                          {canManageStock && (
-                            <button
-                              type="button"
-                              disabled={savingQuickId === p.id}
-                              onClick={() => handleQuickAdjustExistingStock(p, 1)}
-                              className="min-h-[34px] min-w-[34px] rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 text-sm font-extrabold text-emerald-700"
-                              title={lang === 'bn' ? '১ বাড়ান' : 'Increase 1'}
-                            >
-                              +1
-                            </button>
-                          )}
                         </div>
 
                         {canManageStock && (
@@ -1728,11 +1704,19 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
+                        onClick={() => setShowPhotoCamera(true)}
+                        className="min-h-[36px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs"
+                      >
+                        <Camera className="w-3.5 h-3.5" />
+                        <span>{lang === 'bn' ? 'ক্যামেরা' : 'Camera'}</span>
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => fileInputRef.current?.click()}
-                        className="min-h-[34px] px-3 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5"
+                        className="min-h-[36px] px-3 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5"
                       >
                         <ImagePlus className="w-3.5 h-3.5" />
-                        <span>{lang === 'bn' ? 'ছবি আপলোড / ক্যামেরা' : 'Upload / Camera'}</span>
+                        <span>{lang === 'bn' ? 'ফটো গ্যালারি' : 'Photo Gallery'}</span>
                       </button>
                       <a
                         href={`https://www.google.com/search?tbm=isch&q=${encodeURIComponent(
@@ -1740,7 +1724,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                         )}`}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="min-h-[34px] px-3 rounded-lg bg-blue-50 border border-blue-200 hover:bg-blue-100 text-xs font-bold text-blue-700 inline-flex items-center gap-1"
+                        className="min-h-[36px] px-3 rounded-lg bg-blue-50 border border-blue-200 hover:bg-blue-100 text-xs font-bold text-blue-700 inline-flex items-center gap-1"
                       >
                         <Search className="w-3.5 h-3.5" />
                         <span>{lang === 'bn' ? 'Google ছবি খুঁজুন' : 'Search Google Images'}</span>
@@ -1749,7 +1733,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
                         <button
                           type="button"
                           onClick={() => setImageUrl('')}
-                          className="min-h-[34px] px-2.5 rounded-lg bg-red-50 border border-red-200 hover:bg-red-100 text-xs font-bold text-red-700"
+                          className="min-h-[36px] px-2.5 rounded-lg bg-red-50 border border-red-200 hover:bg-red-100 text-xs font-bold text-red-700"
                         >
                           {lang === 'bn' ? 'ছবি সরান' : 'Remove'}
                         </button>
@@ -1917,6 +1901,21 @@ export const InventoryView: React.FC<Props> = ({ store, products, userRole, lang
             onClose={() => setShowScanner(false)}
           />
         </Suspense>
+      )}
+
+      {showPhotoCamera && (
+        <CustomerPhotoModal
+          lang={lang}
+          title={lang === 'bn' ? 'পণ্যের ছবি তুলুন (ক্যামেরা)' : 'Capture Product Photo'}
+          customerName={name.trim() || undefined}
+          initialPhoto={imageUrl || undefined}
+          forceCameraOnOpen={true}
+          onSave={(dataUrl) => {
+            setImageUrl(dataUrl);
+            setShowPhotoCamera(false);
+          }}
+          onClose={() => setShowPhotoCamera(false)}
+        />
       )}
 
       <PinConfirmModal

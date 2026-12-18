@@ -1,6 +1,7 @@
-import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { BusinessNote, StoreConfig } from '../types';
+import { bnToEnDigits } from './numberInput';
 import { saveProductMetaOverride, ProductMetaOverride, getStoreProductMetaMap } from './productMeta';
 import { saveCustomerMetaOverride, CustomerMetaOverride, getStoreCustomerMetaMap } from './customerMeta';
 
@@ -87,6 +88,7 @@ export async function syncSharedProductMetaNote(
   if (!store?.id || !productKey) return;
   try {
     const payload: Record<string, unknown> = {};
+    if (meta.productId) payload.pid = meta.productId.trim().slice(0, 128);
     if (meta.name) payload.nm = meta.name.trim().slice(0, 100);
     if (meta.company) payload.cp = meta.company.trim().slice(0, 100);
     if (meta.barcode) payload.bc = meta.barcode.trim().slice(0, 100);
@@ -109,23 +111,34 @@ export async function syncSharedProductMetaNote(
           .map((e) => (e || '').trim().toLowerCase())
           .filter(Boolean)
       )
-    ).slice(0, 35);
+    ).slice(0, 30);
 
     const ts = serverTimestamp();
-    await setDoc(
-      doc(db, 'stores', store.id, 'notes', `__sys_pm_${safeDocSlug(productKey)}`),
-      {
+    const noteRef = doc(db, 'stores', store.id, 'notes', `__sys_pm_${safeDocSlug(productKey)}`);
+    const noteTitle = `${SYS_PMETA_PREFIX}${productKey}`.slice(0, 155);
+    const noteContent = JSON.stringify(payload).slice(0, 990);
+    const noteDate = new Date().toISOString().slice(0, 10);
+
+    try {
+      await updateDoc(noteRef, {
+        title: noteTitle,
+        content: noteContent,
+        date: noteDate,
+        done: true,
+        updatedAt: ts,
+      });
+    } catch {
+      await setDoc(noteRef, {
         ownerUid: store.ownerUid,
-        title: `${SYS_PMETA_PREFIX}${productKey}`.slice(0, 155),
-        content: JSON.stringify(payload).slice(0, 990),
-        date: new Date().toISOString().slice(0, 10),
+        title: noteTitle,
+        content: noteContent,
+        date: noteDate,
         done: true,
         authorizedEmails: authEmails,
         createdAt: ts,
         updatedAt: ts,
-      },
-      { merge: true }
-    );
+      });
+    }
   } catch {
     // non-fatal metadata sync fallback
   }
@@ -184,6 +197,7 @@ export function applySharedMetaFromNotes(storeId: string, notes: BusinessNote[])
       if (!key) return;
       try {
         const d = JSON.parse(n.content) as {
+          pid?: string;
           nm?: string;
           cp?: string;
           bc?: string;
@@ -195,21 +209,34 @@ export function applySharedMetaFromNotes(storeId: string, notes: BusinessNote[])
         };
         const existing = prodMap[key];
         const changed =
+          (d.pid && d.pid !== existing?.productId) ||
           (d.nm && d.nm !== existing?.name) ||
           (d.cp && d.cp !== existing?.company) ||
           (d.bc && d.bc !== existing?.barcode) ||
           (d.dd !== undefined && d.dd !== existing?.defaultDiscount);
+        const overridePayload: ProductMetaOverride = {
+          productId: d.pid,
+          name: d.nm,
+          company: d.cp,
+          barcode: d.bc,
+          category: d.ct,
+          unit: d.un,
+          purchasePrice: d.pp,
+          sellingPrice: d.sp,
+          defaultDiscount: d.dd,
+        };
         if (changed) {
-          saveProductMetaOverride(storeId, key, {
-            name: d.nm,
-            company: d.cp,
-            barcode: d.bc,
-            category: d.ct,
-            unit: d.un,
-            purchasePrice: d.pp,
-            sellingPrice: d.sp,
-            defaultDiscount: d.dd,
-          });
+          saveProductMetaOverride(storeId, key, overridePayload);
+        }
+        if (d.bc) {
+          const normBc = bnToEnDigits(d.bc).trim().toLowerCase();
+          const compactBc = normBc.replace(/[\s-]+/g, '');
+          if (normBc && !prodMap[`bc_${normBc}`]) {
+            saveProductMetaOverride(storeId, `bc_${normBc}`, overridePayload);
+          }
+          if (compactBc && compactBc !== normBc && !prodMap[`bc_${compactBc}`]) {
+            saveProductMetaOverride(storeId, `bc_${compactBc}`, overridePayload);
+          }
         }
       } catch {
         // ignore malformed shared product meta
