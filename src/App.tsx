@@ -2333,7 +2333,13 @@ export default function App() {
           <StoreSettingsModal
             store={store}
             allStores={stores}
+            branches={branches}
+            approvalRequests={ownerApprovalRequests}
             lang={lang}
+            onOpenStaffManage={() => {
+              setShowSettings(false);
+              handleNavClick('staff');
+            }}
             onClose={() => setShowSettings(false)}
             onToast={addToast}
           />
