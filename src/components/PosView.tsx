@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { ArrowLeft, Camera, MapPin, Minus, Plus, ScanBarcode, Search, ShoppingBag, Trash2, UserCheck, UserPlus, X } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
@@ -28,6 +28,21 @@ type CartDraftItem = SaleItem & {
   discountText: string;
 };
 
+interface PosBranchDraft {
+  cart: CartDraftItem[];
+  selectedCustomerId: string;
+  saleDate: string;
+  paymentMethod: 'cash' | 'mobile' | 'due';
+  mobileProvider: string;
+  mobileTrx: string;
+  extraDiscountInput: string;
+  paidInput: string;
+  posOrigin: 'brand' | 'local' | null;
+  posSelectedCat: string | null;
+}
+
+const POS_DRAFT_BY_STORE: Record<string, PosBranchDraft> = {};
+
 interface Props {
   store: StoreConfig;
   products: Product[];
@@ -55,18 +70,25 @@ export const PosView: React.FC<Props> = ({
   onSaleCreated,
   onToast,
 }) => {
+  const initialDraft = POS_DRAFT_BY_STORE[store.id];
   const [search, setSearch] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
   const [showProductList, setShowProductList] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
-  const [cart, setCart] = useState<CartDraftItem[]>([]);
-  const [selectedCustomerId, setSelectedCustomerId] = useState<string>('cash_walkin');
-  const [saleDate, setSaleDate] = useState<string>(getTodayISO(0));
-  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'mobile' | 'due'>('cash');
-  const [mobileProvider, setMobileProvider] = useState('bKash');
-  const [mobileTrx, setMobileTrx] = useState('');
-  const [extraDiscountInput, setExtraDiscountInput] = useState<string>('');
-  const [paidInput, setPaidInput] = useState<string>('');
+  const [cart, setCart] = useState<CartDraftItem[]>(() => initialDraft?.cart || []);
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string>(
+    () => initialDraft?.selectedCustomerId || 'cash_walkin'
+  );
+  const [saleDate, setSaleDate] = useState<string>(() => initialDraft?.saleDate || getTodayISO(0));
+  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'mobile' | 'due'>(
+    () => initialDraft?.paymentMethod || 'cash'
+  );
+  const [mobileProvider, setMobileProvider] = useState(() => initialDraft?.mobileProvider || 'bKash');
+  const [mobileTrx, setMobileTrx] = useState(() => initialDraft?.mobileTrx || '');
+  const [extraDiscountInput, setExtraDiscountInput] = useState<string>(
+    () => initialDraft?.extraDiscountInput || ''
+  );
+  const [paidInput, setPaidInput] = useState<string>(() => initialDraft?.paidInput || '');
   const [submitting, setSubmitting] = useState(false);
 
   const activeSalesStaff = staff.filter((s) => s.active);
@@ -110,8 +132,39 @@ export const PosView: React.FC<Props> = ({
   const [customItemDiscount, setCustomItemDiscount] = useState('');
 
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
-  const [posOrigin, setPosOrigin] = useState<'brand' | 'local' | null>(null);
-  const [posSelectedCat, setPosSelectedCat] = useState<string | null>(null);
+  const [posOrigin, setPosOrigin] = useState<'brand' | 'local' | null>(
+    () => initialDraft?.posOrigin ?? null
+  );
+  const [posSelectedCat, setPosSelectedCat] = useState<string | null>(
+    () => initialDraft?.posSelectedCat ?? null
+  );
+
+  useEffect(() => {
+    POS_DRAFT_BY_STORE[store.id] = {
+      cart,
+      selectedCustomerId,
+      saleDate,
+      paymentMethod,
+      mobileProvider,
+      mobileTrx,
+      extraDiscountInput,
+      paidInput,
+      posOrigin,
+      posSelectedCat,
+    };
+  }, [
+    store.id,
+    cart,
+    selectedCustomerId,
+    saleDate,
+    paymentMethod,
+    mobileProvider,
+    mobileTrx,
+    extraDiscountInput,
+    paidInput,
+    posOrigin,
+    posSelectedCat,
+  ]);
 
   const originGroupedProducts = React.useMemo(() => {
     const brand: Product[] = [];
@@ -769,6 +822,7 @@ export const PosView: React.FC<Props> = ({
         customerAddress: selectedCust?.address || '',
         customerSerialNo: custIdentity?.serialNo || '',
       };
+      delete POS_DRAFT_BY_STORE[store.id];
       setCart([]);
       setExtraDiscountInput('');
       setPaidInput('');

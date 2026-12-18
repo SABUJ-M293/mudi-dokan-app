@@ -250,6 +250,9 @@ export default function App() {
   const handleStepBackRef = useRef<() => void>(() => {});
   const pendingLoginScopeRef = useRef<LoginBranchScope | null>(null);
   const autoSyncedBranchSigRef = useRef<Record<string, string>>({});
+  const branchViewMemoryRef = useRef<
+    Record<string, { tab: TabId; customerFilter: 'all' | 'temp_credit' | 'monthly_credit' | 'overdue' }>
+  >({});
 
   const handleSetLang = (next: Language) => {
     setLang(next);
@@ -1587,6 +1590,8 @@ export default function App() {
   const navItems = allNavItems.filter((item) => item.roles.includes(currentRole));
 
   const openCustomersWithFilter = (f: 'all' | 'temp_credit' | 'monthly_credit' | 'overdue') => {
+    const targetStoreId = selectedStoreId === 'ALL' ? branches[0].store.id : selectedStoreId;
+    branchViewMemoryRef.current[targetStoreId] = { tab: 'customers', customerFilter: f };
     setCustomerFilter(f);
     setCustomerFilterNonce((n) => n + 1);
     setActiveTab('customers');
@@ -1634,6 +1639,12 @@ export default function App() {
   ];
 
   const handleNavClick = (tabId: TabId) => {
+    const nextFilter = tabId === 'customers' ? 'monthly_credit' : customerFilter;
+    const targetStoreId =
+      selectedStoreId === 'ALL' && tabId !== 'dashboard' && tabId !== 'staff' && tabId !== 'owner'
+        ? branches[0].store.id
+        : selectedStoreId;
+    branchViewMemoryRef.current[targetStoreId] = { tab: tabId, customerFilter: nextFilter };
     setActiveTab(tabId);
     setMobileSidebarOpen(false);
     if (tabId === 'customers') {
@@ -1641,8 +1652,38 @@ export default function App() {
       setCustomerFilterNonce((n) => n + 1);
     }
     // If Owner is in Consolidated "ALL" mode and switches to an operational tab (POS, Purchases, etc.), focus Branch 1 cleanly
-    if (selectedStoreId === 'ALL' && tabId !== 'dashboard' && tabId !== 'staff') {
+    if (selectedStoreId === 'ALL' && tabId !== 'dashboard' && tabId !== 'staff' && tabId !== 'owner') {
       setSelectedStoreId(branches[0].store.id);
+    }
+  };
+
+  const switchStoreScope = (nextStoreId: string, explicitTab?: TabId) => {
+    if (selectedStoreId) {
+      branchViewMemoryRef.current[selectedStoreId] = {
+        tab: activeTab,
+        customerFilter,
+      };
+    }
+    setSelectedStoreId(nextStoreId);
+    if (explicitTab) {
+      const nextFilter = explicitTab === 'customers' ? 'monthly_credit' : customerFilter;
+      branchViewMemoryRef.current[nextStoreId] = { tab: explicitTab, customerFilter: nextFilter };
+      setActiveTab(explicitTab);
+      if (explicitTab === 'customers') {
+        setCustomerFilter('monthly_credit');
+        setCustomerFilterNonce((n) => n + 1);
+      }
+      return;
+    }
+    const remembered = branchViewMemoryRef.current[nextStoreId];
+    if (remembered) {
+      setActiveTab(remembered.tab);
+      setCustomerFilter(remembered.customerFilter);
+      if (remembered.tab === 'customers') {
+        setCustomerFilterNonce((n) => n + 1);
+      }
+    } else if (nextStoreId === 'ALL') {
+      setActiveTab('dashboard');
     }
   };
 
@@ -1984,10 +2025,7 @@ export default function App() {
             {isOwnerAny ? (
               <div className="flex items-center gap-1.5 sm:gap-2 min-w-max">
                 <button
-                  onClick={() => {
-                    setSelectedStoreId('ALL');
-                    setActiveTab('dashboard');
-                  }}
+                  onClick={() => switchStoreScope('ALL', 'dashboard')}
                   className={`min-h-[34px] px-2.5 sm:px-3 py-1 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-1.5 border transition-colors ${
                     selectedStoreId === 'ALL'
                       ? 'bg-indigo-700 border-indigo-500 text-white shadow-xs'
@@ -2001,9 +2039,30 @@ export default function App() {
                 {stores.map((s) => (
                   <button
                     key={s.id}
-                    onClick={() => setSelectedStoreId(s.id)}
+                    onClick={() => switchStoreScope(s.id)}
                     className={`min-h-[34px] px-2.5 sm:px-3 py-1 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-1.5 border transition-colors ${
                       selectedStoreId === s.id
+                        ? 'bg-emerald-600 border-emerald-500 text-white shadow-xs'
+                        : 'bg-white text-emerald-900 hover:bg-emerald-50 border-emerald-300'
+                    }`}
+                  >
+                    <Store className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {lang === 'bn'
+                        ? `শাখা:${s.branchNumber === 1 ? '১' : '২'}`
+                        : `Branch ${s.branchNumber}`}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : visibleStores.length > 1 ? (
+              <div className="flex items-center gap-1.5 sm:gap-2 min-w-max">
+                {visibleStores.map((s) => (
+                  <button
+                    key={s.id}
+                    onClick={() => switchStoreScope(s.id)}
+                    className={`min-h-[34px] px-2.5 sm:px-3 py-1 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-1.5 border transition-colors ${
+                      store.id === s.id
                         ? 'bg-emerald-600 border-emerald-500 text-white shadow-xs'
                         : 'bg-white text-emerald-900 hover:bg-emerald-50 border-emerald-300'
                     }`}
@@ -2061,10 +2120,7 @@ export default function App() {
                 ownerUid={user.uid}
                 ownerEmail={user.email || ''}
                 lang={lang}
-                onSelectBranch={(id, nextTab) => {
-                  setSelectedStoreId(id);
-                  if (nextTab) setActiveTab(nextTab);
-                }}
+                onSelectBranch={(id, nextTab) => switchStoreScope(id, nextTab)}
                 onToast={addToast}
               />
             ) : (
@@ -2087,6 +2143,7 @@ export default function App() {
                 )}
                 {activeTab === 'pos' && (
                   <PosView
+                    key={store.id}
                     store={store}
                     products={activeBranchSnapshot.products}
                     purchases={activeBranchSnapshot.purchases}
