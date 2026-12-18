@@ -1455,7 +1455,7 @@ export default function App() {
     );
   }
 
-  const visibleStores = useMemo(() => {
+  const visibleStores: StoreConfig[] = (() => {
     if (isOwnerAny) return stores;
     if (userProfile?.branchNumber === 1 || userProfile?.branchNumber === 2) {
       const matched = stores.filter((s) => s.branchNumber === userProfile.branchNumber);
@@ -1471,7 +1471,7 @@ export default function App() {
       return branch2Only.length > 0 ? branch2Only : [staffAssigned[0]];
     }
     return stores;
-  }, [isOwnerAny, stores, userProfile?.branchNumber, userEmailLower]);
+  })();
 
   const branches: BranchSnapshot[] = visibleStores.map((s) => branchDataMap[s.id] || emptySnapshot(s));
   const activeBranchSnapshot: BranchSnapshot =
