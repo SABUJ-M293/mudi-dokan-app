@@ -155,7 +155,37 @@ export const DashboardView: React.FC<Props> = ({
 
   return (
     <div className="space-y-6">
-      {/* Top 5 Vibrant Bordered KPI Cards (Baki Maroon/Red First, then Today's Sales, Today's Credit, Cash, Low Stock) */}
+      {/* TallyKhata Quick Access Grid (Top Section) */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 flex items-center gap-2">
+            <BookOpen className="w-5 h-5 text-emerald-600 shrink-0" />
+            <span>{lang === 'bn' ? 'টালিখাতা শর্টকাট' : 'Store Shortcuts'}</span>
+          </h2>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {quickTiles
+            .filter((tile) => {
+              if (userRole === 'salesman' && (tile.id === 'owner' || tile.id === 'purchases')) return false;
+              if (userRole === 'manager' && tile.id === 'owner') return false;
+              return true;
+            })
+            .map((tile) => (
+              <button
+                key={tile.id}
+                onClick={() => onNavigate(tile.id)}
+                className={`min-w-0 min-h-[70px] px-3.5 sm:px-4 py-3.5 rounded-2xl flex items-center gap-2.5 sm:gap-3 text-left transition-colors ${tile.color}`}
+              >
+                <span className="shrink-0">{tile.icon}</span>
+                <span className="text-base sm:text-lg font-extrabold leading-snug break-words">
+                  {lang === 'bn' ? tile.labelBn : tile.labelEn}
+                </span>
+              </button>
+            ))}
+        </div>
+      </section>
+
+      {/* 5 Vibrant Bordered KPI Cards (Below Shortcuts: Baki Maroon/Red First, then Today's Sales, Today's Credit, Cash, Low Stock) */}
       <section className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
         {/* 1. মোট পাওনা (বাকি) -> লাল/খয়েরী কালার (Maroon / Red) — সবার আগে */}
         <button
@@ -248,36 +278,6 @@ export const DashboardView: React.FC<Props> = ({
               : 'All stock healthy'}
           </div>
         </button>
-      </section>
-
-      {/* TallyKhata Quick Access Grid */}
-      <section className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 flex items-center gap-2">
-            <BookOpen className="w-5 h-5 text-emerald-600 shrink-0" />
-            <span>{lang === 'bn' ? 'টালিখাতা শর্টকাট' : 'Store Shortcuts'}</span>
-          </h2>
-        </div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          {quickTiles
-            .filter((tile) => {
-              if (userRole === 'salesman' && (tile.id === 'owner' || tile.id === 'purchases')) return false;
-              if (userRole === 'manager' && tile.id === 'owner') return false;
-              return true;
-            })
-            .map((tile) => (
-              <button
-                key={tile.id}
-                onClick={() => onNavigate(tile.id)}
-                className={`min-w-0 min-h-[70px] px-3.5 sm:px-4 py-3.5 rounded-2xl flex items-center gap-2.5 sm:gap-3 text-left transition-colors ${tile.color}`}
-              >
-                <span className="shrink-0">{tile.icon}</span>
-                <span className="text-base sm:text-lg font-extrabold leading-snug break-words">
-                  {lang === 'bn' ? tile.labelBn : tile.labelEn}
-                </span>
-              </button>
-            ))}
-        </div>
       </section>
 
       {/* Strictly Branch-Scoped Responsible Persons Card (Owners, Managers, Salesmen of THIS Branch Only) */}
