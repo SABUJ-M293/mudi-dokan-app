@@ -1,29 +1,37 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { Eye, EyeOff, KeyRound, Lock, PlusCircle, ShieldAlert, TrendingUp, Unlock } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
+  BranchSnapshot,
   CapitalLog,
   CashboxEntry,
   Customer,
+  CustomerPayment,
   Language,
   OwnerFinance,
   Product,
+  Purchase,
   Sale,
   StoreConfig,
   Supplier,
 } from '../types';
 import { formatMoney, generateDocId, getTodayISO } from '../i18n';
 import { getStoreEmailLists } from '../data/seedStore';
-import { bnToEnDigits, parseFlexNumber, sanitizeFlexDecimalInput } from '../utils/numberInput';
+import { parseFlexNumber, sanitizeFlexDecimalInput, bnToEnDigits } from '../utils/numberInput';
+import { combineBranchFinancials, computeBranchFinancials } from '../utils/accounting';
 
 interface Props {
   store: StoreConfig;
   allStores?: StoreConfig[];
+  branches?: BranchSnapshot[];
+  isAllBranchesMode?: boolean;
   ownerFinance: OwnerFinance | null;
   capitalLogs: CapitalLog[];
   products: Product[];
   sales: Sale[];
+  payments?: CustomerPayment[];
+  purchases?: Purchase[];
   customers: Customer[];
   suppliers: Supplier[];
   cashbox: CashboxEntry[];
@@ -34,10 +42,14 @@ interface Props {
 export const OwnerCapitalView: React.FC<Props> = ({
   store,
   allStores = [],
+  branches,
+  isAllBranchesMode = false,
   ownerFinance,
   capitalLogs,
   products,
   sales,
+  payments = [],
+  purchases = [],
   customers,
   suppliers,
   cashbox,
@@ -53,10 +65,15 @@ export const OwnerCapitalView: React.FC<Props> = ({
   const [showNewPin, setShowNewPin] = useState(false);
   const [savingPin, setSavingPin] = useState(false);
 
+  const [targetCapitalStoreId, setTargetCapitalStoreId] = useState(store.id);
   const [capType, setCapType] = useState<'add' | 'withdraw'>('add');
   const [capAmount, setCapAmount] = useState('');
   const [capNote, setCapNote] = useState('');
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setTargetCapitalStoreId(store.id);
+  }, [store.id]);
 
   const handleUnlock = (e: React.FormEvent) => {
     e.preventDefault();
@@ -179,27 +196,45 @@ export const OwnerCapitalView: React.FC<Props> = ({
     );
   }
 
-  // Financial Calculations
-  const initialCap = ownerFinance?.initialCapital || 0;
-  const addedCap = ownerFinance?.addedCapital || 0;
-  const withdrawnCap = ownerFinance?.withdrawnCapital || 0;
-  const netInvestedCapital = initialCap + addedCap - withdrawnCap;
+  // Financial Calculations (Single Source of Truth via accounting.ts)
+  const scopedSnapshots =
+    isAllBranchesMode && branches && branches.length > 0
+      ? branches
+      : [
+          {
+            store,
+            staff: [],
+            products,
+            customers,
+            payments,
+            sales,
+            suppliers,
+            purchases,
+            cashbox,
+            notes: [],
+            ownerFinance,
+            capitalLogs,
+          },
+        ];
 
-  const inventoryCostValue = products.reduce((a, p) => a + p.stock * p.purchasePrice, 0);
-  const inventoryRetailValue = products.reduce((a, p) => a + p.stock * p.sellingPrice, 0);
+  const fin =
+    scopedSnapshots.length === 1
+      ? computeBranchFinancials(scopedSnapshots[0])
+      : combineBranchFinancials(scopedSnapshots.map((b) => computeBranchFinancials(b)));
 
-  const totalRevenue = sales.reduce((a, s) => a + s.total, 0);
-  const totalCOGS = sales.reduce(
-    (a, s) => a + s.items.reduce((ia, item) => ia + item.purchasePrice * item.qty, 0),
-    0
-  );
-  const grossProfit = totalRevenue - totalCOGS;
-  const shopExpenses = cashbox.filter((e) => e.type === 'out').reduce((a, e) => a + e.amount, 0);
-  const netProfit = grossProfit - shopExpenses;
+  const mergedCapitalLogs = (
+    isAllBranchesMode && branches && branches.length > 0
+      ? branches.flatMap((b) =>
+          b.capitalLogs.map((l) => ({
+            ...l,
+            branchLabel: b.store.branchNumber === 2 ? 'শাখা:২' : 'শাখা:১',
+          }))
+        )
+      : capitalLogs.map((l) => ({ ...l, branchLabel: '' }))
+  ).sort((a, b) => b.date.localeCompare(a.date));
 
-  const customerReceivable = customers.reduce((a, c) => a + c.due, 0);
-  const supplierPayable = suppliers.reduce((a, s) => a + s.dueAmount, 0);
-  const netBusinessEquity = inventoryCostValue + customerReceivable - supplierPayable;
+  const targetBranchSnap =
+    scopedSnapshots.find((b) => b.store.id === targetCapitalStoreId) || scopedSnapshots[0];
 
   const handleCapitalLogSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -209,10 +244,15 @@ export const OwnerCapitalView: React.FC<Props> = ({
     const logId = generateDocId('cap');
     const ts = serverTimestamp();
 
-    const { ownerEmails } = getStoreEmailLists(store);
+    const targetStore = targetBranchSnap.store;
+    const targetOwnerFinance = targetBranchSnap.ownerFinance;
+    const targetAddedCap = targetOwnerFinance?.addedCapital || 0;
+    const targetWithdrawnCap = targetOwnerFinance?.withdrawnCapital || 0;
+
+    const { ownerEmails } = getStoreEmailLists(targetStore);
     const batch = writeBatch(db);
-    batch.set(doc(db, 'stores', store.id, 'capitalLogs', logId), {
-      ownerUid: store.ownerUid,
+    batch.set(doc(db, 'stores', targetStore.id, 'capitalLogs', logId), {
+      ownerUid: targetStore.ownerUid,
       ownerEmails,
       date: getTodayISO(0),
       type: capType,
@@ -222,17 +262,17 @@ export const OwnerCapitalView: React.FC<Props> = ({
       updatedAt: ts,
     });
 
-    const finRef = doc(db, 'stores', store.id, 'ownerFinance', 'summary');
-    if (ownerFinance) {
+    const finRef = doc(db, 'stores', targetStore.id, 'ownerFinance', 'summary');
+    if (targetOwnerFinance) {
       batch.update(finRef, {
         ownerEmails,
-        addedCapital: capType === 'add' ? addedCap + amt : addedCap,
-        withdrawnCapital: capType === 'withdraw' ? withdrawnCap + amt : withdrawnCap,
+        addedCapital: capType === 'add' ? targetAddedCap + amt : targetAddedCap,
+        withdrawnCapital: capType === 'withdraw' ? targetWithdrawnCap + amt : targetWithdrawnCap,
         updatedAt: ts,
       });
     } else {
       batch.set(finRef, {
-        ownerUid: store.ownerUid,
+        ownerUid: targetStore.ownerUid,
         ownerEmails,
         initialCapital: capType === 'add' ? amt : 0,
         addedCapital: 0,
@@ -248,7 +288,7 @@ export const OwnerCapitalView: React.FC<Props> = ({
       setCapNote('');
       onToast(lang === 'bn' ? 'মালিকের পুঁজি আপডেট হয়েছে' : 'Owner capital updated');
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `stores/${store.id}/ownerFinance/summary`);
+      handleFirestoreError(err, OperationType.WRITE, `stores/${targetStore.id}/ownerFinance/summary`);
     } finally {
       setSaving(false);
     }
@@ -355,42 +395,74 @@ export const OwnerCapitalView: React.FC<Props> = ({
         )}
       </div>
 
-      {/* Profit & Capital Summary Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      {/* Profit, Stock, Purchase, Sales & Capital Summary Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
-          <div className="text-xs text-slate-500">{lang === 'bn' ? 'মোট বিনিয়োগকৃত পুঁজি' : 'Net Invested Capital'}</div>
-          <div className="mt-1.5 text-2xl font-bold text-slate-900 tabular-nums">{formatMoney(netInvestedCapital)}</div>
+          <div className="text-xs text-slate-500">{lang === 'bn' ? 'মালিকের বিনিয়োগকৃত পুঁজি' : 'Net Invested Capital'}</div>
+          <div className="mt-1.5 text-2xl font-bold text-slate-900 tabular-nums">{formatMoney(fin.netInvestedCapital)}</div>
           <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
-            {lang === 'bn' ? 'শুরু' : 'Init'}: {formatMoney(initialCap)} + {formatMoney(addedCap)} - {formatMoney(withdrawnCap)}
+            {lang === 'bn' ? 'শুরু' : 'Init'}: {formatMoney(fin.initialCapital)} + {formatMoney(fin.addedCapital)} - {formatMoney(fin.withdrawnCapital)}
           </div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
-          <div className="text-xs text-slate-500">{lang === 'bn' ? 'বর্তমান স্টকের ক্রয় মূল্য' : 'Stock Asset (Cost)'}</div>
-          <div className="mt-1.5 text-2xl font-bold text-indigo-700 tabular-nums">{formatMoney(inventoryCostValue)}</div>
+          <div className="text-xs text-slate-500">{lang === 'bn' ? 'মালিকের নিট সম্পদ (মোট পুঁজি)' : 'Net Business Equity'}</div>
+          <div className="mt-1.5 text-2xl font-bold text-emerald-800 tabular-nums">{formatMoney(fin.netBusinessEquity)}</div>
           <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
-            {lang === 'bn' ? 'বিক্রয় মূল্য' : 'Retail'}: {formatMoney(inventoryRetailValue)}
+            {lang === 'bn' ? 'ক্যাশ + স্টক + পাওনা - দেনা' : 'Cash + Stock + Due - Debt'}
           </div>
         </div>
 
-        <div className={`border rounded-2xl p-4 ${netProfit >= 0 ? 'bg-emerald-50/70 border-emerald-200' : 'bg-red-50/70 border-red-200'}`}>
+        <div className="bg-white border border-slate-200 rounded-2xl p-4">
+          <div className="text-xs text-slate-500">{lang === 'bn' ? 'সর্বমোট ক্রয়' : 'Total Purchases'}</div>
+          <div className="mt-1.5 text-2xl font-bold text-indigo-700 tabular-nums">{formatMoney(fin.totalPurchases)}</div>
+          <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+            {lang === 'bn' ? 'পরিশোধ' : 'Paid'}: {formatMoney(fin.totalPurchasePaid)} · {lang === 'bn' ? 'দেনা' : 'Due'}: {formatMoney(fin.supplierPayable)}
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-2xl p-4">
+          <div className="text-xs text-slate-500">{lang === 'bn' ? 'সর্বমোট বিক্রয়' : 'Total Sales'}</div>
+          <div className="mt-1.5 text-2xl font-bold text-blue-700 tabular-nums">{formatMoney(fin.totalSales)}</div>
+          <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+            {lang === 'bn' ? 'নগদ' : 'Cash'}: {formatMoney(fin.totalSalesCash)} · {lang === 'bn' ? 'বাকি' : 'Due'}: {formatMoney(fin.totalSalesDue)}
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-2xl p-4">
+          <div className="text-xs text-slate-500">{lang === 'bn' ? 'মোট স্টক মূল্য (ক্রয়মূল্যে)' : 'Stock Value (Cost)'}</div>
+          <div className="mt-1.5 text-2xl font-bold text-teal-700 tabular-nums">{formatMoney(fin.inventoryCostValue)}</div>
+          <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+            {lang === 'bn' ? 'বিক্রয়মূল্য' : 'Retail'}: {formatMoney(fin.inventoryRetailValue)} ({fin.totalProductCount} {lang === 'bn' ? 'টি পণ্য' : 'items'})
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-2xl p-4">
+          <div className="text-xs text-slate-500">{lang === 'bn' ? 'বর্তমান ক্যাশ বক্স ব্যালেন্স' : 'Cash Box Balance'}</div>
+          <div className="mt-1.5 text-2xl font-bold text-emerald-700 tabular-nums">{formatMoney(fin.cashBalance)}</div>
+          <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+            {lang === 'bn' ? 'বিক্রি+আদায়+জমা - খরচ/উত্তোলন' : 'Sales+Due+In - Out'}
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-2xl p-4">
+          <div className="text-xs text-slate-500">{lang === 'bn' ? 'কাস্টমার পাওনা ও দেনা' : 'Receivable & Payable'}</div>
+          <div className="mt-1.5 text-2xl font-bold text-red-600 tabular-nums">{formatMoney(fin.customerReceivable)}</div>
+          <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+            {fin.dueCustomerCount} {lang === 'bn' ? 'জন কাস্টমার' : 'cust'} · {lang === 'bn' ? 'সাপ্লায়ার দেনা' : 'Pay'}: {formatMoney(fin.supplierPayable)}
+          </div>
+        </div>
+
+        <div className={`border rounded-2xl p-4 ${fin.netProfit >= 0 ? 'bg-emerald-50/70 border-emerald-200' : 'bg-red-50/70 border-red-200'}`}>
           <div className="text-xs font-semibold text-slate-700 flex items-center gap-1">
             <TrendingUp className="w-3.5 h-3.5" />
             <span>{lang === 'bn' ? 'নিট লাভ / ক্ষতি' : 'Net Profit / Loss'}</span>
           </div>
-          <div className={`mt-1.5 text-2xl font-bold tabular-nums ${netProfit >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>
-            {formatMoney(netProfit)}
+          <div className={`mt-1.5 text-2xl font-bold tabular-nums ${fin.netProfit >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>
+            {formatMoney(fin.netProfit)}
           </div>
           <div className="mt-1 text-[11px] text-slate-600 tabular-nums">
-            {lang === 'bn' ? 'গ্রস লাভ' : 'Gross'}: {formatMoney(grossProfit)} - {lang === 'bn' ? 'খরচ' : 'Exp'}: {formatMoney(shopExpenses)}
-          </div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-2xl p-4">
-          <div className="text-xs text-slate-500">{lang === 'bn' ? 'মালিকের নিট সম্পদ (Equity)' : 'Net Business Equity'}</div>
-          <div className="mt-1.5 text-2xl font-bold text-slate-900 tabular-nums">{formatMoney(netBusinessEquity)}</div>
-          <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
-            {lang === 'bn' ? 'স্টক + পাওনা - দেনা' : 'Stock + Due - Debt'}
+            {lang === 'bn' ? 'গ্রস লাভ' : 'Gross'}: {formatMoney(fin.grossProfit)} - {lang === 'bn' ? 'দোকান খরচ' : 'Exp'}: {formatMoney(fin.totalShopExpenses)}
           </div>
         </div>
       </div>
@@ -402,6 +474,24 @@ export const OwnerCapitalView: React.FC<Props> = ({
             <PlusCircle className="w-4 h-4 text-emerald-600" />
             <span>{lang === 'bn' ? 'পুঁজি যোগ বা উত্তোলন' : 'Add or Withdraw Capital'}</span>
           </h3>
+          {scopedSnapshots.length > 1 && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                {lang === 'bn' ? 'শাখা নির্বাচন করুন' : 'Select Branch'}
+              </label>
+              <select
+                value={targetBranchSnap.store.id}
+                onChange={(e) => setTargetCapitalStoreId(e.target.value)}
+                className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 text-xs font-bold bg-white"
+              >
+                {scopedSnapshots.map((b) => (
+                  <option key={b.store.id} value={b.store.id}>
+                    {b.store.branchNumber === 2 ? 'শাখা:২' : 'শাখা:১'} — {b.store.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
@@ -457,13 +547,16 @@ export const OwnerCapitalView: React.FC<Props> = ({
             <h3 className="text-sm font-bold text-slate-900">{lang === 'bn' ? 'পুঁজি লেনদেনের ইতিহাস' : 'Capital History'}</h3>
           </div>
           <div className="divide-y divide-slate-100">
-            {capitalLogs.length === 0 ? (
+            {mergedCapitalLogs.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-500">{lang === 'bn' ? 'কোনো পুঁজি লগ নেই' : 'No capital logs'}</div>
             ) : (
-              capitalLogs.map((log) => (
-                <div key={log.id} className="px-5 py-3 flex justify-between text-xs">
+              mergedCapitalLogs.map((log) => (
+                <div key={`${log.branchLabel}_${log.id}`} className="px-5 py-3 flex justify-between text-xs">
                   <div>
-                    <div className="font-semibold text-slate-900">{log.note || (log.type === 'add' ? 'পুঁজি যোগ' : 'পুঁজি উত্তোলন')}</div>
+                    <div className="font-semibold text-slate-900">
+                      {log.branchLabel ? `[${log.branchLabel}] ` : ''}
+                      {log.note || (log.type === 'add' ? 'পুঁজি যোগ' : 'পুঁজি উত্তোলন')}
+                    </div>
                     <div className="text-slate-500 tabular-nums">{log.date}</div>
                   </div>
                   <div className={`text-sm font-bold tabular-nums ${log.type === 'add' ? 'text-emerald-700' : 'text-rose-600'}`}>

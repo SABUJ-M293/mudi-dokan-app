@@ -748,12 +748,14 @@ export const PosView: React.FC<Props> = ({
         totalPurchased: nextPurchased,
         totalPaid: nextPaid,
         due: nextDue,
+        ...(userRole === 'owner' ? { authorizedEmails: authEmails } : {}),
         updatedAt: ts,
       });
       batch.update(doc(db, 'stores', store.id, 'publicCustomers', selectedCust.id), {
         totalPurchased: nextPurchased,
         totalPaid: nextPaid,
         due: nextDue,
+        ...(userRole === 'owner' ? { authorizedEmails: authEmails } : {}),
         updatedAt: ts,
       });
     }

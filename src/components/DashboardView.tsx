@@ -30,6 +30,7 @@ import {
 } from '../types';
 import { formatMoney, getTodayISO } from '../i18n';
 import { extractCoOwnerEmailsFromNotes } from '../utils/customerArchive';
+import { computeBranchFinancials } from '../utils/accounting';
 
 interface Props {
   store: StoreConfig;
@@ -72,18 +73,25 @@ export const DashboardView: React.FC<Props> = ({
   const branchSalesmen = staff.filter((s) => s.role === 'salesman' && s.active !== false);
 
   const today = getTodayISO(0);
+  const fin = computeBranchFinancials(
+    {
+      products,
+      customers,
+      sales,
+      payments,
+      suppliers: [],
+      purchases: [],
+      cashbox,
+      ownerFinance: null,
+    },
+    today
+  );
   const todaySales = sales.filter((s) => s.date === today);
-  const todayCashSales = todaySales.reduce((a, s) => a + s.paid, 0);
-  const todayCreditSales = todaySales.reduce((a, s) => a + s.due, 0);
-  const totalCustomerDue = customers.reduce((a, c) => a + c.due, 0);
+  const todayCashSales = fin.todaySalesCash;
+  const todayCreditSales = fin.todaySalesDue;
+  const totalCustomerDue = fin.customerReceivable;
   const lowStockItems = products.filter((p) => p.stock <= p.minStock);
-
-  // Live Cashbox Balance
-  const totalSalesCashIn = sales.reduce((a, s) => a + s.paid, 0);
-  const totalCollectionCashIn = payments.reduce((a, p) => a + p.amount, 0);
-  const manualCashIn = cashbox.filter((e) => e.type === 'in').reduce((a, e) => a + e.amount, 0);
-  const manualCashOut = cashbox.filter((e) => e.type === 'out').reduce((a, e) => a + e.amount, 0);
-  const cashboxBalance = totalSalesCashIn + totalCollectionCashIn + manualCashIn - manualCashOut;
+  const cashboxBalance = fin.cashBalance;
 
   const recentSales = [...sales].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5);
   const dueList = customers.filter((c) => c.due > 0).sort((a, b) => b.due - a.due).slice(0, 5);
@@ -222,10 +230,10 @@ export const DashboardView: React.FC<Props> = ({
             {lang === 'bn' ? 'আজকের বিক্রি' : "Today's Sales"}
           </div>
           <div className="mt-2 text-2xl sm:text-3xl font-extrabold tabular-nums break-words leading-tight">
-            {formatMoney(todayCashSales)}
+            {formatMoney(fin.todaySalesTotal)}
           </div>
           <div className="mt-1.5 text-xs sm:text-sm font-bold text-blue-100 tabular-nums leading-snug">
-            {todaySales.length} {lang === 'bn' ? 'টি ভাউচার' : 'invoices'}
+            {todaySales.length} {lang === 'bn' ? 'টি ভাউচার · নগদ' : 'invoices · Cash'}: {formatMoney(todayCashSales)}
           </div>
         </button>
 

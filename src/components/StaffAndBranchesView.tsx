@@ -54,6 +54,7 @@ export const StaffAndBranchesView: React.FC<Props> = ({
   const [sEmail, setSEmail] = useState('');
   const [sRole, setSRole] = useState<'manager' | 'salesman'>('salesman');
   const [saving, setSaving] = useState(false);
+  const [syncingAccess, setSyncingAccess] = useState(false);
   const [processingReqId, setProcessingReqId] = useState<string | null>(null);
   const [deleteStaffTarget, setDeleteStaffTarget] = useState<StaffMember | null>(null);
 
@@ -431,7 +432,7 @@ export const StaffAndBranchesView: React.FC<Props> = ({
   return (
     <div className="space-y-6">
       {/* Scope Context Header Banner */}
-      <div className="bg-gradient-to-r from-[#14323A] via-[#184453] to-[#1e5365] text-white rounded-2xl px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-xs">
+      <div className="bg-gradient-to-r from-[#14323A] via-[#184453] to-[#1e5365] text-white rounded-2xl px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
         <div>
           <h2 className="text-base sm:text-lg font-extrabold leading-snug">
             {isSingleBranchMode && activeBranch
@@ -452,6 +453,45 @@ export const StaffAndBranchesView: React.FC<Props> = ({
               : 'Combined owners, managers, salesmen & approvals across Branch 1 and Branch 2'}
           </p>
         </div>
+        {!readOnly && allBranches.length > 0 && (
+          <button
+            type="button"
+            disabled={syncingAccess}
+            onClick={async () => {
+              if (syncingAccess) return;
+              setSyncingAccess(true);
+              try {
+                for (const br of allBranches) {
+                  await syncBranchAccessLists(
+                    br.store.id,
+                    br.store.ownerUid,
+                    br.store.ownerEmail || ownerEmail,
+                    br.staff,
+                    getBranchCoOwners(br)
+                  );
+                }
+                onToast(
+                  lang === 'bn'
+                    ? 'সব শাখার কাস্টমার, বাকি ও বিক্রয়ের লাইভ এক্সেস সিঙ্ক সম্পন্ন হয়েছে!'
+                    : 'Live access synced across all branch records!'
+                );
+              } catch (err) {
+                handleFirestoreError(err, OperationType.UPDATE, 'stores/manualSyncAccess');
+              } finally {
+                setSyncingAccess(false);
+              }
+            }}
+            className="shrink-0 min-h-[38px] px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold transition-colors disabled:opacity-60"
+          >
+            {syncingAccess
+              ? lang === 'bn'
+                ? 'সিঙ্ক হচ্ছে...'
+                : 'Syncing...'
+              : lang === 'bn'
+              ? 'সব ডেটা এক্সেস সিঙ্ক করুন'
+              : 'Sync Live Access'}
+          </button>
+        )}
       </div>
 
       {/* Live Multi-Owner / Co-Owner Sync Panel */}

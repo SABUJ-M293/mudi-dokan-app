@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { BranchSnapshot, Language, TabId } from '../types';
 import { formatMoney, getTodayISO } from '../i18n';
+import { combineBranchFinancials, computeBranchFinancials } from '../utils/accounting';
 
 interface Props {
   branches: BranchSnapshot[];
@@ -32,58 +33,21 @@ export const MultiBranchOverview: React.FC<Props> = ({
   );
 
   const branchMetrics = allBranches.map((b) => {
-    const todaySales = b.sales.filter((s) => s.date === today).reduce((sum, s) => sum + s.total, 0);
-    const totalSales = b.sales.reduce((sum, s) => sum + s.total, 0);
-    const totalPurchases = b.purchases.reduce((sum, p) => sum + p.totalAmount, 0);
-    const supplierDue = b.suppliers.reduce((sum, s) => sum + s.dueAmount, 0);
-    const customerDue = b.customers.reduce((sum, c) => sum + c.due, 0);
-
-    const salesCash = b.sales.reduce((sum, s) => sum + s.paid, 0);
-    const colCash = b.payments.reduce((sum, p) => sum + p.amount, 0);
-    const manIn = b.cashbox.filter((e) => e.type === 'in').reduce((sum, e) => sum + e.amount, 0);
-    const manOut = b.cashbox.filter((e) => e.type === 'out').reduce((sum, e) => sum + e.amount, 0);
-    const cashBalance = salesCash + colCash + manIn - manOut;
-
-    const stockCost = b.products.reduce((sum, p) => sum + p.stock * p.purchasePrice, 0);
+    const fin = computeBranchFinancials(b, today);
     const managers = b.staff.filter((s) => s.role === 'manager' && s.active);
     const salesmen = b.staff.filter((s) => s.role === 'salesman' && s.active);
 
     return {
       branch: b,
-      todaySales,
-      totalSales,
-      totalPurchases,
-      supplierDue,
-      customerDue,
-      cashBalance,
-      stockCost,
+      fin,
       managers,
       salesmen,
     };
   });
 
-  const combined = branchMetrics.reduce(
-    (acc, m) => ({
-      todaySales: acc.todaySales + m.todaySales,
-      totalSales: acc.totalSales + m.totalSales,
-      totalPurchases: acc.totalPurchases + m.totalPurchases,
-      customerDue: acc.customerDue + m.customerDue,
-      supplierDue: acc.supplierDue + m.supplierDue,
-      cashBalance: acc.cashBalance + m.cashBalance,
-      managersCount: acc.managersCount + m.managers.length,
-      salesmenCount: acc.salesmenCount + m.salesmen.length,
-    }),
-    {
-      todaySales: 0,
-      totalSales: 0,
-      totalPurchases: 0,
-      customerDue: 0,
-      supplierDue: 0,
-      cashBalance: 0,
-      managersCount: 0,
-      salesmenCount: 0,
-    }
-  );
+  const combined = combineBranchFinancials(branchMetrics.map((m) => m.fin));
+  const combinedManagersCount = branchMetrics.reduce((acc, m) => acc + m.managers.length, 0);
+  const combinedSalesmenCount = branchMetrics.reduce((acc, m) => acc + m.salesmen.length, 0);
 
   return (
     <div className="space-y-6">
@@ -94,8 +58,8 @@ export const MultiBranchOverview: React.FC<Props> = ({
             <Building2 className="w-5 h-5 shrink-0" />
             <span className="leading-snug">
               {lang === 'bn'
-                ? `মালিকের একত্রিত ড্যাশবোর্ড (${allBranches.length}টি বিক্রয় কেন্দ্র · ${combined.managersCount} ম্যানেজার · ${combined.salesmenCount} সেলসম্যান)`
-                : `Owner Multi-Branch Overview (${allBranches.length} Stores · ${combined.managersCount} Managers · ${combined.salesmenCount} Salesmen)`}
+                ? `মালিকের একত্রিত ড্যাশবোর্ড (${allBranches.length}টি বিক্রয় কেন্দ্র · ${combinedManagersCount} ম্যানেজার · ${combinedSalesmenCount} সেলসম্যান)`
+                : `Owner Multi-Branch Overview (${allBranches.length} Stores · ${combinedManagersCount} Managers · ${combinedSalesmenCount} Salesmen)`}
             </span>
           </div>
           <h2 className="text-2xl sm:text-3xl font-extrabold leading-tight">
@@ -107,26 +71,59 @@ export const MultiBranchOverview: React.FC<Props> = ({
       </div>
 
       {/* Combined Grand Summary */}
-      <section className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="min-w-0 overflow-hidden bg-emerald-600 text-white rounded-2xl p-3.5 sm:p-5">
           <div className="text-sm sm:text-base font-extrabold opacity-95 leading-snug">{lang === 'bn' ? 'আজ মোট বিক্রি' : 'Combined Today Sales'}</div>
-          <div className="mt-1.5 text-2xl sm:text-3xl font-extrabold tabular-nums break-words leading-tight">{formatMoney(combined.todaySales)}</div>
+          <div className="mt-1.5 text-2xl sm:text-3xl font-extrabold tabular-nums break-words leading-tight">{formatMoney(combined.todaySalesTotal)}</div>
+          <div className="text-[11px] opacity-90 mt-0.5 tabular-nums">
+            {lang === 'bn' ? 'নগদ' : 'Cash'}: {formatMoney(combined.todaySalesCash)} · {combined.todaySalesCount} {lang === 'bn' ? 'ভাউচার' : 'inv'}
+          </div>
         </div>
         <div className="min-w-0 overflow-hidden bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-5">
           <div className="text-sm sm:text-base font-extrabold text-slate-700 leading-snug">{lang === 'bn' ? 'সর্বমোট বিক্রি' : 'Combined Total Sales'}</div>
           <div className="mt-1.5 text-2xl sm:text-3xl font-extrabold text-slate-900 tabular-nums break-words leading-tight">{formatMoney(combined.totalSales)}</div>
+          <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+            {lang === 'bn' ? 'নগদ' : 'Cash'}: {formatMoney(combined.totalSalesCash)}
+          </div>
         </div>
         <div className="min-w-0 overflow-hidden bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-5">
           <div className="text-sm sm:text-base font-extrabold text-slate-700 leading-snug">{lang === 'bn' ? 'সর্বমোট ক্রয়' : 'Combined Purchases'}</div>
           <div className="mt-1.5 text-2xl sm:text-3xl font-extrabold text-indigo-700 tabular-nums break-words leading-tight">{formatMoney(combined.totalPurchases)}</div>
+          <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+            {lang === 'bn' ? 'দেনা' : 'Due'}: {formatMoney(combined.supplierPayable)}
+          </div>
+        </div>
+        <div className="min-w-0 overflow-hidden bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-5">
+          <div className="text-sm sm:text-base font-extrabold text-slate-700 leading-snug">{lang === 'bn' ? 'মোট স্টক মূল্য' : 'Combined Stock (Cost)'}</div>
+          <div className="mt-1.5 text-2xl sm:text-3xl font-extrabold text-teal-700 tabular-nums break-words leading-tight">{formatMoney(combined.inventoryCostValue)}</div>
+          <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+            {lang === 'bn' ? 'বিক্রয়মূল্য' : 'Retail'}: {formatMoney(combined.inventoryRetailValue)}
+          </div>
+        </div>
+        <div className="min-w-0 overflow-hidden bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-5">
+          <div className="text-sm sm:text-base font-extrabold text-slate-700 leading-snug">{lang === 'bn' ? 'মালিকের মোট পুঁজি (সম্পদ)' : 'Owner Equity'}</div>
+          <div className="mt-1.5 text-2xl sm:text-3xl font-extrabold text-emerald-800 tabular-nums break-words leading-tight">{formatMoney(combined.netBusinessEquity)}</div>
+          <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+            {lang === 'bn' ? 'বিনিয়োগ' : 'Invested'}: {formatMoney(combined.netInvestedCapital)}
+          </div>
         </div>
         <div className="min-w-0 overflow-hidden bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-5">
           <div className="text-sm sm:text-base font-extrabold text-slate-700 leading-snug">{lang === 'bn' ? 'মোট বাকি পাওনা' : 'Combined Receivable'}</div>
-          <div className="mt-1.5 text-2xl sm:text-3xl font-extrabold text-red-600 tabular-nums break-words leading-tight">{formatMoney(combined.customerDue)}</div>
+          <div className="mt-1.5 text-2xl sm:text-3xl font-extrabold text-red-600 tabular-nums break-words leading-tight">{formatMoney(combined.customerReceivable)}</div>
+          <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+            {combined.dueCustomerCount} {lang === 'bn' ? 'জন বাকি কাস্টমার' : 'due customers'}
+          </div>
         </div>
-        <div className="min-w-0 overflow-hidden col-span-2 lg:col-span-1 bg-amber-50 border border-amber-200 rounded-2xl p-3.5 sm:p-5">
+        <div className="min-w-0 overflow-hidden bg-amber-50 border border-amber-200 rounded-2xl p-3.5 sm:p-5">
           <div className="text-sm sm:text-base font-extrabold text-amber-900 leading-snug">{lang === 'bn' ? 'মোট ক্যাশ বক্স' : 'Combined Cash Box'}</div>
           <div className="mt-1.5 text-2xl sm:text-3xl font-extrabold text-amber-800 tabular-nums break-words leading-tight">{formatMoney(combined.cashBalance)}</div>
+        </div>
+        <div className={`min-w-0 overflow-hidden border rounded-2xl p-3.5 sm:p-5 ${combined.netProfit >= 0 ? 'bg-emerald-50/70 border-emerald-200' : 'bg-red-50/70 border-red-200'}`}>
+          <div className="text-sm sm:text-base font-extrabold text-slate-800 leading-snug">{lang === 'bn' ? 'মোট নিট লাভ / ক্ষতি' : 'Combined Net Profit'}</div>
+          <div className={`mt-1.5 text-2xl sm:text-3xl font-extrabold tabular-nums break-words leading-tight ${combined.netProfit >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>{formatMoney(combined.netProfit)}</div>
+          <div className="text-[11px] text-slate-600 mt-0.5 tabular-nums">
+            {lang === 'bn' ? 'খরচ' : 'Exp'}: {formatMoney(combined.totalShopExpenses)}
+          </div>
         </div>
       </section>
 
@@ -164,32 +161,35 @@ export const MultiBranchOverview: React.FC<Props> = ({
                   <div className="grid grid-cols-2 gap-3 text-sm">
                     <div className="min-w-0 p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
                       <div className="text-emerald-800 font-bold">{lang === 'bn' ? 'মোট বিক্রয়' : 'Total Sales'}</div>
-                      <div className="text-xl sm:text-2xl font-extrabold text-emerald-700 tabular-nums mt-0.5 break-words">{formatMoney(m.totalSales)}</div>
+                      <div className="text-xl sm:text-2xl font-extrabold text-emerald-700 tabular-nums mt-0.5 break-words">{formatMoney(m.fin.totalSales)}</div>
                       <div className="text-xs sm:text-sm font-semibold text-emerald-700/90 tabular-nums">
-                        {lang === 'bn' ? 'আজ' : 'Today'}: {formatMoney(m.todaySales)}
+                        {lang === 'bn' ? 'আজ' : 'Today'}: {formatMoney(m.fin.todaySalesTotal)}
                       </div>
                     </div>
                     <div className="min-w-0 p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-200">
                       <div className="text-indigo-800 font-bold">{lang === 'bn' ? 'মোট ক্রয়' : 'Total Purchases'}</div>
-                      <div className="text-xl sm:text-2xl font-extrabold text-indigo-700 tabular-nums mt-0.5 break-words">{formatMoney(m.totalPurchases)}</div>
+                      <div className="text-xl sm:text-2xl font-extrabold text-indigo-700 tabular-nums mt-0.5 break-words">{formatMoney(m.fin.totalPurchases)}</div>
                       <div className="text-xs sm:text-sm text-red-600 font-bold tabular-nums">
-                        {lang === 'bn' ? 'দেনা' : 'Payable'}: {formatMoney(m.supplierDue)}
+                        {lang === 'bn' ? 'দেনা' : 'Payable'}: {formatMoney(m.fin.supplierPayable)}
                       </div>
                     </div>
                     <div className="min-w-0 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
                       <div className="text-slate-700 font-bold">{lang === 'bn' ? 'ক্যাশ বক্স' : 'Cash Box'}</div>
-                      <div className="text-lg sm:text-xl font-extrabold text-slate-900 tabular-nums mt-0.5 break-words">{formatMoney(m.cashBalance)}</div>
+                      <div className="text-lg sm:text-xl font-extrabold text-slate-900 tabular-nums mt-0.5 break-words">{formatMoney(m.fin.cashBalance)}</div>
                     </div>
                     <div className="min-w-0 p-3.5 rounded-xl bg-red-50/60 border border-red-200">
                       <div className="text-red-700 font-bold">{lang === 'bn' ? 'কাস্টমার বাকি' : 'Customer Due'}</div>
-                      <div className="text-lg sm:text-xl font-extrabold text-red-600 tabular-nums mt-0.5 break-words">{formatMoney(m.customerDue)}</div>
+                      <div className="text-lg sm:text-xl font-extrabold text-red-600 tabular-nums mt-0.5 break-words">{formatMoney(m.fin.customerReceivable)}</div>
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-slate-600 pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm text-slate-600 pt-1">
                     <span className="flex items-center gap-1.5">
                       <Package className="w-4 h-4 text-slate-400 shrink-0" />
-                      {lang === 'bn' ? 'স্টক মূল্য' : 'Stock'}: <strong className="tabular-nums text-slate-900">{formatMoney(m.stockCost)}</strong>
+                      {lang === 'bn' ? 'স্টক মূল্য' : 'Stock'}: <strong className="tabular-nums text-slate-900">{formatMoney(m.fin.inventoryCostValue)}</strong>
+                    </span>
+                    <span className="tabular-nums">
+                      {lang === 'bn' ? 'পুঁজি/সম্পদ' : 'Equity'}: <strong className="text-emerald-800">{formatMoney(m.fin.netBusinessEquity)}</strong>
                     </span>
                     <span className="flex items-center gap-1.5">
                       <Users className="w-4 h-4 text-slate-400 shrink-0" />

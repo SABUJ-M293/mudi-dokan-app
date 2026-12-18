@@ -34,11 +34,8 @@ export function getStoreEmailLists(
   const salesmanEmails = Array.from(
     new Set((store.salesmanEmails || []).map((e) => e.trim().toLowerCase()).filter(Boolean))
   ).slice(0, 25);
-  const existingAuth = (store.authorizedEmails || [])
-    .map((e) => e.trim().toLowerCase())
-    .filter(Boolean);
   const authorizedEmails = Array.from(
-    new Set([ownerLower, ...coOwnerEmails, ...managerEmails, ...salesmanEmails, ...existingAuth].filter(Boolean))
+    new Set([ownerLower, ...coOwnerEmails, ...managerEmails, ...salesmanEmails].filter(Boolean))
   ).slice(0, 35);
   const supManagerEmails = Array.from(
     new Set([ownerLower, ...coOwnerEmails, ...managerEmails].filter(Boolean))
@@ -1112,15 +1109,20 @@ export async function ensureMultiBranchSeeded(
 }
 
 
-async function commitOpsInChunks(
-  ops: Array<(batch: ReturnType<typeof writeBatch>) => void>
+async function commitOpsSafely(
+  ops: Array<{ ref: ReturnType<typeof doc>; data: Record<string, unknown> }>
 ): Promise<void> {
   const CHUNK_SIZE = 350;
   for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
-    const batch = writeBatch(db);
     const slice = ops.slice(i, i + CHUNK_SIZE);
-    slice.forEach((op) => op(batch));
-    await batch.commit();
+    try {
+      const batch = writeBatch(db);
+      slice.forEach((op) => batch.update(op.ref, op.data));
+      await batch.commit();
+    } catch {
+      // If any single legacy/malformed doc fails Firestore validation rules, update remaining docs individually
+      await Promise.allSettled(slice.map((op) => updateDoc(op.ref, op.data)));
+    }
   }
 }
 
@@ -1197,10 +1199,9 @@ export async function syncBranchAccessLists(
     // non-fatal system marker write
   }
 
-  // 3. Collect and commit operational subcollection updates in <=350-op chunks
+  // 3. Sync operational subcollections per collection so one legacy doc cannot block other collections
   const authCols = ['staff', 'products', 'customers', 'customerPayments', 'publicCustomers', 'sales', 'publicVouchers', 'cashbox', 'notes'];
   const mgrCols = ['suppliers', 'purchases'];
-  const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
   const effectiveAuth = usedLegacyFallback ? authorizedEmails.slice(0, 30) : authorizedEmails;
 
   await Promise.all([
@@ -1209,9 +1210,11 @@ export async function syncBranchAccessLists(
         const snap = await getDocs(
           query(collection(db, 'stores', storeId, colName), where('ownerUid', '==', ownerUid))
         );
-        snap.docs.forEach((d) => {
-          ops.push((b) => b.update(d.ref, { authorizedEmails: effectiveAuth, updatedAt: ts }));
-        });
+        const colOps = snap.docs.map((d) => ({
+          ref: d.ref,
+          data: { authorizedEmails: effectiveAuth, updatedAt: ts },
+        }));
+        if (colOps.length > 0) await commitOpsSafely(colOps);
       } catch {
         // skip unreadable collection
       }
@@ -1221,39 +1224,32 @@ export async function syncBranchAccessLists(
         const snap = await getDocs(
           query(collection(db, 'stores', storeId, colName), where('ownerUid', '==', ownerUid))
         );
-        snap.docs.forEach((d) => {
-          ops.push((b) => b.update(d.ref, { managerEmails: supManagerEmails, updatedAt: ts }));
-        });
+        const colOps = snap.docs.map((d) => ({
+          ref: d.ref,
+          data: { managerEmails: supManagerEmails, updatedAt: ts },
+        }));
+        if (colOps.length > 0) await commitOpsSafely(colOps);
       } catch {
         // skip unreadable collection
       }
     }),
   ]);
 
-  if (ops.length > 0) {
-    try {
-      await commitOpsInChunks(ops);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `stores/${storeId}/syncAccessSub`);
-    }
-  }
-
   // 4. Sync ownerEmails on ownerFinance & capitalLogs (non-fatal if external rules restrict field)
   try {
-    const ownerOps: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+    const ownerOps: Array<{ ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [
+      {
+        ref: doc(db, 'stores', storeId, 'ownerFinance', 'summary'),
+        data: { ownerEmails, updatedAt: ts },
+      },
+    ];
     const capSnap = await getDocs(
       query(collection(db, 'stores', storeId, 'capitalLogs'), where('ownerUid', '==', ownerUid))
     );
-    ownerOps.push((b) =>
-      b.update(doc(db, 'stores', storeId, 'ownerFinance', 'summary'), {
-        ownerEmails,
-        updatedAt: ts,
-      })
-    );
     capSnap.docs.forEach((d) => {
-      ownerOps.push((b) => b.update(d.ref, { ownerEmails, updatedAt: ts }));
+      ownerOps.push({ ref: d.ref, data: { ownerEmails, updatedAt: ts } });
     });
-    await commitOpsInChunks(ownerOps);
+    await commitOpsSafely(ownerOps);
   } catch {
     usedLegacyFallback = true;
   }

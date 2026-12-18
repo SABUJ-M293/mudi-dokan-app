@@ -57,6 +57,7 @@ import {
 import { bnToEnDigits } from './utils/numberInput';
 import { resolveCustomerIdentity } from './utils/customerMeta';
 import { applySharedMetaFromNotes, extractCoOwnerEmailsFromNotes } from './utils/customerArchive';
+import { syncBranchAccessLists } from './data/seedStore';
 import {
   ApprovalRequest,
   BranchSnapshot,
@@ -248,6 +249,7 @@ export default function App() {
   const allowingExitRef = useRef(false);
   const handleStepBackRef = useRef<() => void>(() => {});
   const pendingLoginScopeRef = useRef<LoginBranchScope | null>(null);
+  const autoSyncedBranchSigRef = useRef<Record<string, string>>({});
 
   const handleSetLang = (next: Language) => {
     setLang(next);
@@ -643,7 +645,7 @@ export default function App() {
   const storeIdsKey = stores
     .map(
       (s) =>
-        `${s.id}:${s.ownerUid}:${(s.coOwnerEmails || []).join(',')}:${(s.managerEmails || []).length}`
+        `${s.id}:${s.ownerUid}:${(s.coOwnerEmails || []).join(',')}:${(s.managerEmails || []).join(',')}:${(s.salesmanEmails || []).join(',')}`
     )
     .join('|');
   const coOwnerNotesSig = stores
@@ -782,13 +784,20 @@ export default function App() {
     if (stores.length === 0) return;
     if (!isOwnerAny) {
       pendingLoginScopeRef.current = null;
-      const assignedBranch =
-        userProfile?.branchNumber === 1 || userProfile?.branchNumber === 2
-          ? stores.find((s) => s.branchNumber === userProfile.branchNumber)
-          : undefined;
-      const targetId = assignedBranch?.id || stores[0].id;
-      if (selectedStoreId !== targetId) {
-        setSelectedStoreId(targetId);
+      const staffAssigned = stores.filter(
+        (s) =>
+          (s.managerEmails || []).some((e) => e.trim().toLowerCase() === userEmailLower) ||
+          (s.salesmanEmails || []).some((e) => e.trim().toLowerCase() === userEmailLower)
+      );
+      const assignedStores =
+        staffAssigned.length > 0
+          ? staffAssigned
+          : userProfile?.branchNumber === 1 || userProfile?.branchNumber === 2
+          ? stores.filter((s) => s.branchNumber === userProfile.branchNumber)
+          : stores;
+      const targetList = assignedStores.length > 0 ? assignedStores : stores;
+      if (!targetList.some((s) => s.id === selectedStoreId)) {
+        setSelectedStoreId(targetList[0].id);
       }
       return;
     }
@@ -812,7 +821,81 @@ export default function App() {
     if (selectedStoreId !== 'ALL' && !stores.some((s) => s.id === selectedStoreId)) {
       setSelectedStoreId('ALL');
     }
-  }, [stores, isOwnerAny, selectedStoreId, userProfile?.branchNumber]);
+  }, [stores, isOwnerAny, selectedStoreId, userProfile?.branchNumber, userEmailLower]);
+
+  // Auto-repair live per-branch authorizedEmails on customers, sales, payments, products & cashbox
+  // whenever Owner/Co-Owner loads a branch whose docs miss an assigned manager/salesman/co-owner email.
+  useEffect(() => {
+    if (!authReady || !user || !isOwnerAny || stores.length === 0) return;
+
+    stores.forEach((st) => {
+      const canSyncBranch = st.ownerUid === user.uid || isUserCoOwnerOnStore(st);
+      if (!canSyncBranch) return;
+      const snap = branchDataMap[st.id];
+      if (!snap) return;
+
+      // Avoid wiping access lists if staff snapshot has not finished loading yet
+      if (
+        snap.staff.length === 0 &&
+        ((st.managerEmails?.length || 0) > 0 || (st.salesmanEmails?.length || 0) > 0)
+      ) {
+        return;
+      }
+
+      const noteCoOwners = extractCoOwnerEmailsFromNotes(snap.notes || []);
+      const coOwners = Array.from(
+        new Set([
+          ...(st.coOwnerEmails || []).map((e) => e.trim().toLowerCase()),
+          ...noteCoOwners,
+        ])
+      ).filter(Boolean);
+
+      const activeStaffEmails = snap.staff
+        .filter((m) => m.active)
+        .map((m) => (m.email || '').trim().toLowerCase())
+        .filter(Boolean);
+
+      const expectedEmails = Array.from(
+        new Set([
+          (st.ownerEmail || '').trim().toLowerCase(),
+          ...coOwners,
+          ...activeStaffEmails,
+        ])
+      ).filter(Boolean);
+
+      if (expectedEmails.length === 0) return;
+
+      const storeAuthSet = new Set(
+        (st.authorizedEmails || []).map((e) => (e || '').trim().toLowerCase()).filter(Boolean)
+      );
+      const storeNeedsSync =
+        expectedEmails.some((e) => !storeAuthSet.has(e)) ||
+        Array.from(storeAuthSet).some((e) => !expectedEmails.includes(e));
+
+      const hasMissingOnCollection = <T extends { authorizedEmails?: string[] }>(docs: T[]) =>
+        docs.some((d) => {
+          const docAuth = new Set(
+            (d.authorizedEmails || []).map((e) => (e || '').trim().toLowerCase()).filter(Boolean)
+          );
+          return expectedEmails.some((e) => !docAuth.has(e));
+        });
+
+      const subNeedsSync =
+        hasMissingOnCollection(snap.customers) ||
+        hasMissingOnCollection(snap.sales) ||
+        hasMissingOnCollection(snap.payments) ||
+        hasMissingOnCollection(snap.products) ||
+        hasMissingOnCollection(snap.cashbox);
+
+      if (!storeNeedsSync && !subNeedsSync) return;
+
+      const sig = `${st.id}:${[...expectedEmails].sort().join(',')}:${subNeedsSync ? 'sub' : 'store'}`;
+      if (autoSyncedBranchSigRef.current[st.id] === sig) return;
+      autoSyncedBranchSigRef.current[st.id] = sig;
+
+      void syncBranchAccessLists(st.id, st.ownerUid, st.ownerEmail, snap.staff, coOwners);
+    });
+  }, [authReady, user, isOwnerAny, stores, branchDataMap]);
 
   const handlePasswordLogin = async (
     emailInput: string,
@@ -1457,18 +1540,15 @@ export default function App() {
 
   const visibleStores: StoreConfig[] = (() => {
     if (isOwnerAny) return stores;
-    if (userProfile?.branchNumber === 1 || userProfile?.branchNumber === 2) {
-      const matched = stores.filter((s) => s.branchNumber === userProfile.branchNumber);
-      if (matched.length > 0) return matched;
-    }
     const staffAssigned = stores.filter(
       (s) =>
         (s.managerEmails || []).some((e) => e.trim().toLowerCase() === userEmailLower) ||
         (s.salesmanEmails || []).some((e) => e.trim().toLowerCase() === userEmailLower)
     );
-    if (staffAssigned.length > 0) {
-      const branch2Only = staffAssigned.filter((s) => s.branchNumber === 2);
-      return branch2Only.length > 0 ? branch2Only : [staffAssigned[0]];
+    if (staffAssigned.length > 0) return staffAssigned;
+    if (userProfile?.branchNumber === 1 || userProfile?.branchNumber === 2) {
+      const matched = stores.filter((s) => s.branchNumber === userProfile.branchNumber);
+      if (matched.length > 0) return matched;
     }
     return stores;
   })();
@@ -2126,10 +2206,14 @@ export default function App() {
                   <OwnerCapitalView
                     store={store}
                     allStores={stores}
+                    branches={selectedStoreId === 'ALL' && isOwnerAny ? branches : [activeBranchSnapshot]}
+                    isAllBranchesMode={selectedStoreId === 'ALL' && isOwnerAny}
                     ownerFinance={activeBranchSnapshot.ownerFinance}
                     capitalLogs={activeBranchSnapshot.capitalLogs}
                     products={activeBranchSnapshot.products}
                     sales={activeBranchSnapshot.sales}
+                    payments={activeBranchSnapshot.payments}
+                    purchases={activeBranchSnapshot.purchases}
                     customers={activeBranchSnapshot.customers}
                     suppliers={activeBranchSnapshot.suppliers}
                     cashbox={activeBranchSnapshot.cashbox}
@@ -2143,6 +2227,8 @@ export default function App() {
                     sales={activeBranchSnapshot.sales}
                     purchases={activeBranchSnapshot.purchases}
                     cashbox={activeBranchSnapshot.cashbox}
+                    payments={activeBranchSnapshot.payments}
+                    products={activeBranchSnapshot.products}
                     lang={lang}
                     onOpenVoucher={(s) => setActiveVoucher(s)}
                     onToast={addToast}

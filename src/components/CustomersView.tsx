@@ -1078,6 +1078,7 @@ export const CustomersView: React.FC<Props> = ({
       totalPurchased: nextPurchased,
       totalPaid: nextPaid,
       due: nextDue,
+      ...(userRole === 'owner' ? { authorizedEmails: authEmails } : {}),
       updatedAt: ts,
     });
     batch.update(doc(db, 'stores', store.id, 'publicCustomers', activeCustomer.id), {
@@ -1085,6 +1086,7 @@ export const CustomersView: React.FC<Props> = ({
       totalPurchased: nextPurchased,
       totalPaid: nextPaid,
       due: nextDue,
+      ...(userRole === 'owner' ? { authorizedEmails: authEmails } : {}),
       updatedAt: ts,
     });
 
@@ -1726,12 +1728,14 @@ export const CustomersView: React.FC<Props> = ({
           totalPurchased: nextPurchased,
           totalPaid: nextPaid,
           due: nextDue,
+          ...(userRole === 'owner' ? { authorizedEmails: authEmails } : {}),
           updatedAt: ts,
         });
         batch.update(doc(db, 'stores', store.id, 'publicCustomers', activeCustomer.id), {
           totalPurchased: nextPurchased,
           totalPaid: nextPaid,
           due: nextDue,
+          ...(userRole === 'owner' ? { authorizedEmails: authEmails } : {}),
           updatedAt: ts,
         });
 
@@ -1776,12 +1780,14 @@ export const CustomersView: React.FC<Props> = ({
           totalPurchased: nextPurchased,
           totalPaid: nextPaid,
           due: nextDue,
+          ...(userRole === 'owner' ? { authorizedEmails: authEmails } : {}),
           updatedAt: ts,
         });
         batch.update(doc(db, 'stores', store.id, 'publicCustomers', activeCustomer.id), {
           totalPurchased: nextPurchased,
           totalPaid: nextPaid,
           due: nextDue,
+          ...(userRole === 'owner' ? { authorizedEmails: authEmails } : {}),
           updatedAt: ts,
         });
 
@@ -1799,6 +1805,7 @@ export const CustomersView: React.FC<Props> = ({
   const handleDeleteTransaction = async () => {
     if (!activeCustomer || !editingTx || savingTxEdit) return;
     setSavingTxEdit(true);
+    const { authorizedEmails: authEmails } = getStoreEmailLists(store);
     const ts = serverTimestamp();
     const batch = writeBatch(db);
 
@@ -1823,12 +1830,14 @@ export const CustomersView: React.FC<Props> = ({
           totalPurchased: nextPurchased,
           totalPaid: nextPaid,
           due: nextDue,
+          ...(userRole === 'owner' ? { authorizedEmails: authEmails } : {}),
           updatedAt: ts,
         });
         batch.update(doc(db, 'stores', store.id, 'publicCustomers', activeCustomer.id), {
           totalPurchased: nextPurchased,
           totalPaid: nextPaid,
           due: nextDue,
+          ...(userRole === 'owner' ? { authorizedEmails: authEmails } : {}),
           updatedAt: ts,
         });
       } else {
@@ -1850,12 +1859,14 @@ export const CustomersView: React.FC<Props> = ({
           totalPurchased: nextPurchased,
           totalPaid: nextPaid,
           due: nextDue,
+          ...(userRole === 'owner' ? { authorizedEmails: authEmails } : {}),
           updatedAt: ts,
         });
         batch.update(doc(db, 'stores', store.id, 'publicCustomers', activeCustomer.id), {
           totalPurchased: nextPurchased,
           totalPaid: nextPaid,
           due: nextDue,
+          ...(userRole === 'owner' ? { authorizedEmails: authEmails } : {}),
           updatedAt: ts,
         });
       }

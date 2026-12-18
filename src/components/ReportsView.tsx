@@ -1,14 +1,17 @@
 import React, { useState } from 'react';
 import { Download, FileSpreadsheet, Receipt } from 'lucide-react';
-import { CashboxEntry, Language, Purchase, Sale, StoreConfig } from '../types';
+import { CashboxEntry, CustomerPayment, Language, Product, Purchase, Sale, StoreConfig } from '../types';
 import { formatMoney, getTodayISO } from '../i18n';
 import { exportDailyBookExcel } from '../utils/exportUtils';
+import { classifyCashboxOutKind } from '../utils/accounting';
 
 interface Props {
   store: StoreConfig;
   sales: Sale[];
   purchases: Purchase[];
   cashbox: CashboxEntry[];
+  payments?: CustomerPayment[];
+  products?: Product[];
   lang: Language;
   onOpenVoucher: (sale: Sale) => void;
   onToast: (msg: string) => void;
@@ -19,6 +22,8 @@ export const ReportsView: React.FC<Props> = ({
   sales,
   purchases,
   cashbox,
+  payments = [],
+  products = [],
   lang,
   onOpenVoucher,
   onToast,
@@ -36,11 +41,17 @@ export const ReportsView: React.FC<Props> = ({
 
   const filteredSales = sales.filter((s) => inPeriod(s.date));
   const filteredPurchases = purchases.filter((p) => inPeriod(p.date));
+  const filteredPayments = payments.filter((p) => inPeriod(p.date));
+  const filteredCashboxOut = cashbox.filter((e) => e.type === 'out' && inPeriod(e.date));
 
   const totalSales = filteredSales.reduce((a, s) => a + s.total, 0);
-  const totalPaid = filteredSales.reduce((a, s) => a + s.paid, 0);
+  const totalPaid = filteredSales.reduce((a, s) => a + s.paid, 0) + filteredPayments.reduce((a, p) => a + p.amount, 0);
   const totalDue = filteredSales.reduce((a, s) => a + s.due, 0);
   const totalPur = filteredPurchases.reduce((a, p) => a + p.totalAmount, 0);
+  const totalShopExpenses = filteredCashboxOut
+    .filter((e) => classifyCashboxOutKind(e.category || '') !== 'capital_out')
+    .reduce((a, e) => a + e.amount, 0);
+  const totalStockCost = products.reduce((a, p) => a + Math.max(0, p.stock) * Math.max(0, p.purchasePrice), 0);
 
   const trendDays = Array.from({ length: 7 }, (_, i) => {
     const d = getTodayISO(-(6 - i));
@@ -115,22 +126,30 @@ export const ReportsView: React.FC<Props> = ({
       </div>
 
       {/* KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
           <div className="text-xs text-slate-500">{lang === 'bn' ? 'মোট বিক্রি' : 'Total Sales'}</div>
           <div className="mt-1.5 text-2xl font-bold tabular-nums">{formatMoney(totalSales)}</div>
         </div>
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
-          <div className="text-xs text-slate-500">{lang === 'bn' ? 'নগদ জমা' : 'Collected'}</div>
+          <div className="text-xs text-slate-500">{lang === 'bn' ? 'মোট নগদ আদায় (বিক্রি+বাকি)' : 'Collected'}</div>
           <div className="mt-1.5 text-2xl font-bold text-emerald-700 tabular-nums">{formatMoney(totalPaid)}</div>
         </div>
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
-          <div className="text-xs text-slate-500">{lang === 'bn' ? 'বাকি বিক্রি' : 'Credit Due'}</div>
+          <div className="text-xs text-slate-500">{lang === 'bn' ? 'নতুন বাকি বিক্রি' : 'Credit Due'}</div>
           <div className="mt-1.5 text-2xl font-bold text-red-600 tabular-nums">{formatMoney(totalDue)}</div>
         </div>
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
           <div className="text-xs text-slate-500">{lang === 'bn' ? 'মোট ক্রয়' : 'Purchases'}</div>
-          <div className="mt-1.5 text-2xl font-bold tabular-nums">{formatMoney(totalPur)}</div>
+          <div className="mt-1.5 text-2xl font-bold text-indigo-700 tabular-nums">{formatMoney(totalPur)}</div>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-2xl p-4">
+          <div className="text-xs text-slate-500">{lang === 'bn' ? 'দোকান খরচ (মূলধন ছাড়া)' : 'Shop Expenses'}</div>
+          <div className="mt-1.5 text-2xl font-bold text-orange-700 tabular-nums">{formatMoney(totalShopExpenses)}</div>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-2xl p-4">
+          <div className="text-xs text-slate-500">{lang === 'bn' ? 'বর্তমান মোট স্টক মূল্য' : 'Current Stock Value'}</div>
+          <div className="mt-1.5 text-2xl font-bold text-teal-700 tabular-nums">{formatMoney(totalStockCost)}</div>
         </div>
       </div>
 
