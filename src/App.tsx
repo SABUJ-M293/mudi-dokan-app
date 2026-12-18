@@ -1526,18 +1526,18 @@ export default function App() {
       onClick: () => handleNavClick('pos'),
     },
     {
-      key: 'temp_credit',
-      label: lang === 'bn' ? 'সাময়িক বাকি' : 'Temp Due',
-      icon: <Clock className="w-5 h-5" />,
-      isActive: activeTab === 'customers' && customerFilter === 'temp_credit',
-      onClick: () => openCustomersWithFilter('temp_credit'),
-    },
-    {
       key: 'monthly_credit',
       label: lang === 'bn' ? 'মাসিক বাকি' : 'Monthly Due',
       icon: <Calendar className="w-5 h-5" />,
       isActive: activeTab === 'customers' && customerFilter !== 'temp_credit',
       onClick: () => openCustomersWithFilter('monthly_credit'),
+    },
+    {
+      key: 'temp_credit',
+      label: lang === 'bn' ? 'সাময়িক বাকি' : 'Temp Due',
+      icon: <Clock className="w-5 h-5" />,
+      isActive: activeTab === 'customers' && customerFilter === 'temp_credit',
+      onClick: () => openCustomersWithFilter('temp_credit'),
     },
   ];
 
