@@ -37,7 +37,6 @@ import {
   ShoppingCart,
   StickyNote,
   Store,
-  Truck,
   Users,
   UserCog,
   Wallet,
@@ -105,9 +104,6 @@ const CashboxView = lazy(() =>
 );
 const InventoryView = lazy(() =>
   import('./components/InventoryView').then((m) => ({ default: m.InventoryView }))
-);
-const PurchasesView = lazy(() =>
-  import('./components/PurchasesView').then((m) => ({ default: m.PurchasesView }))
 );
 const NotesView = lazy(() =>
   import('./components/NotesView').then((m) => ({ default: m.NotesView }))
@@ -232,6 +228,8 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>('dashboard');
   const [customerFilter, setCustomerFilter] = useState<'all' | 'temp_credit' | 'monthly_credit' | 'overdue'>('monthly_credit');
   const [customerFilterNonce, setCustomerFilterNonce] = useState(0);
+  const [inventorySection, setInventorySection] = useState<'stock' | 'purchases'>('stock');
+  const [inventorySectionNonce, setInventorySectionNonce] = useState(0);
 
   const [activeVoucher, setActiveVoucher] = useState<PrintableVoucher | null>(null);
   const [showSettings, setShowSettings] = useState(false);
@@ -532,6 +530,28 @@ export default function App() {
     () => (user ? stores.filter((s) => s.ownerUid === user.uid) : []),
     [stores, user]
   );
+
+  // One-time idempotent purge of previously seeded dummy data on existing owned branches (keeps product names with 0 stock)
+  const cleanStartRanRef = useRef(false);
+  useEffect(() => {
+    if (!authReady || !user || primaryOwnedStores.length === 0 || cleanStartRanRef.current) return;
+    const anyPending = primaryOwnedStores.some(
+      (st) => localStorage.getItem(`mudi_clean_start_v2_${st.id}`) !== '1'
+    );
+    if (!anyPending) {
+      cleanStartRanRef.current = true;
+      return;
+    }
+    cleanStartRanRef.current = true;
+    void import('./data/seedStore')
+      .then(({ ensureCleanStartForOwnedBranches }) =>
+        ensureCleanStartForOwnedBranches(primaryOwnedStores, user.uid)
+      )
+      .catch((err) => {
+        console.warn('Clean start background check skipped:', err);
+      });
+  }, [authReady, user, primaryOwnedStores]);
+
   const isOwnerAny = ownedStores.length > 0;
   const needsFirstPinSetup = Boolean(
     user &&
@@ -1577,8 +1597,12 @@ export default function App() {
     { id: 'pos', label: t.navPos, icon: <ShoppingCart className="w-4 h-4" />, roles: ['owner', 'manager', 'salesman'] },
     { id: 'customers', label: t.navCustomers, icon: <Users className="w-4 h-4" />, roles: ['owner', 'manager', 'salesman'] },
     { id: 'cashbox', label: t.navCashbox, icon: <Wallet className="w-4 h-4" />, roles: ['owner', 'manager', 'salesman'] },
-    { id: 'inventory', label: t.navInventory, icon: <Package className="w-4 h-4" />, roles: ['owner', 'manager', 'salesman'] },
-    { id: 'purchases', label: t.navPurchases, icon: <Truck className="w-4 h-4" />, roles: ['owner', 'manager', 'salesman'] },
+    {
+      id: 'inventory',
+      label: lang === 'bn' ? 'স্টক প্রোডাক্ট ও ক্রয়' : 'Stock & Purchases',
+      icon: <Package className="w-4 h-4" />,
+      roles: ['owner', 'manager', 'salesman'],
+    },
     { id: 'notes', label: t.navNotes, icon: <StickyNote className="w-4 h-4" />, roles: ['owner', 'manager', 'salesman'] },
     { id: 'staff', label: t.navStaff, icon: <UserCog className="w-4 h-4" />, roles: ['owner', 'manager', 'salesman'] },
     { id: 'qr', label: t.navQr, icon: <QrCode className="w-4 h-4" />, roles: ['owner', 'manager'] },
@@ -1639,20 +1663,28 @@ export default function App() {
   ];
 
   const handleNavClick = (tabId: TabId) => {
-    const nextFilter = tabId === 'customers' ? 'monthly_credit' : customerFilter;
+    const resolvedTab: TabId = tabId === 'purchases' ? 'inventory' : tabId;
+    if (tabId === 'purchases') {
+      setInventorySection('purchases');
+      setInventorySectionNonce((n) => n + 1);
+    } else if (tabId === 'inventory') {
+      setInventorySection('stock');
+      setInventorySectionNonce((n) => n + 1);
+    }
+    const nextFilter = resolvedTab === 'customers' ? 'monthly_credit' : customerFilter;
     const targetStoreId =
-      selectedStoreId === 'ALL' && tabId !== 'dashboard' && tabId !== 'staff' && tabId !== 'owner'
+      selectedStoreId === 'ALL' && resolvedTab !== 'dashboard' && resolvedTab !== 'staff' && resolvedTab !== 'owner'
         ? branches[0].store.id
         : selectedStoreId;
-    branchViewMemoryRef.current[targetStoreId] = { tab: tabId, customerFilter: nextFilter };
-    setActiveTab(tabId);
+    branchViewMemoryRef.current[targetStoreId] = { tab: resolvedTab, customerFilter: nextFilter };
+    setActiveTab(resolvedTab);
     setMobileSidebarOpen(false);
-    if (tabId === 'customers') {
+    if (resolvedTab === 'customers') {
       setCustomerFilter('monthly_credit');
       setCustomerFilterNonce((n) => n + 1);
     }
-    // If Owner is in Consolidated "ALL" mode and switches to an operational tab (POS, Purchases, etc.), focus Branch 1 cleanly
-    if (selectedStoreId === 'ALL' && tabId !== 'dashboard' && tabId !== 'staff' && tabId !== 'owner') {
+    // If Owner is in Consolidated "ALL" mode and switches to an operational tab (POS, Stock, etc.), focus Branch 1 cleanly
+    if (selectedStoreId === 'ALL' && resolvedTab !== 'dashboard' && resolvedTab !== 'staff' && resolvedTab !== 'owner') {
       setSelectedStoreId(branches[0].store.id);
     }
   };
@@ -1660,16 +1692,24 @@ export default function App() {
   const switchStoreScope = (nextStoreId: string, explicitTab?: TabId) => {
     if (selectedStoreId) {
       branchViewMemoryRef.current[selectedStoreId] = {
-        tab: activeTab,
+        tab: activeTab === 'purchases' ? 'inventory' : activeTab,
         customerFilter,
       };
     }
     setSelectedStoreId(nextStoreId);
     if (explicitTab) {
-      const nextFilter = explicitTab === 'customers' ? 'monthly_credit' : customerFilter;
-      branchViewMemoryRef.current[nextStoreId] = { tab: explicitTab, customerFilter: nextFilter };
-      setActiveTab(explicitTab);
-      if (explicitTab === 'customers') {
+      const resolvedTab: TabId = explicitTab === 'purchases' ? 'inventory' : explicitTab;
+      if (explicitTab === 'purchases') {
+        setInventorySection('purchases');
+        setInventorySectionNonce((n) => n + 1);
+      } else if (explicitTab === 'inventory') {
+        setInventorySection('stock');
+        setInventorySectionNonce((n) => n + 1);
+      }
+      const nextFilter = resolvedTab === 'customers' ? 'monthly_credit' : customerFilter;
+      branchViewMemoryRef.current[nextStoreId] = { tab: resolvedTab, customerFilter: nextFilter };
+      setActiveTab(resolvedTab);
+      if (resolvedTab === 'customers') {
         setCustomerFilter('monthly_credit');
         setCustomerFilterNonce((n) => n + 1);
       }
@@ -1677,9 +1717,10 @@ export default function App() {
     }
     const remembered = branchViewMemoryRef.current[nextStoreId];
     if (remembered) {
-      setActiveTab(remembered.tab);
+      const rememberedTab: TabId = remembered.tab === 'purchases' ? 'inventory' : remembered.tab;
+      setActiveTab(rememberedTab);
       setCustomerFilter(remembered.customerFilter);
-      if (remembered.tab === 'customers') {
+      if (rememberedTab === 'customers') {
         setCustomerFilterNonce((n) => n + 1);
       }
     } else if (nextStoreId === 'ALL') {
@@ -2186,7 +2227,6 @@ export default function App() {
                     payments={activeBranchSnapshot.payments}
                     notes={activeBranchSnapshot.notes}
                     viewMode="cashbox"
-                    onOpenExpenses={() => handleNavClick('expenses')}
                     lang={lang}
                     onToast={addToast}
                   />
@@ -2203,24 +2243,16 @@ export default function App() {
                     onToast={addToast}
                   />
                 )}
-                {activeTab === 'inventory' && (
+                {(activeTab === 'inventory' || activeTab === 'purchases') && (
                   <InventoryView
                     store={store}
                     products={activeBranchSnapshot.products}
-                    notes={activeBranchSnapshot.notes}
-                    userRole={currentRole}
-                    lang={lang}
-                    onToast={addToast}
-                  />
-                )}
-                {activeTab === 'purchases' && (
-                  <PurchasesView
-                    store={store}
-                    products={activeBranchSnapshot.products}
-                    suppliers={activeBranchSnapshot.suppliers}
                     purchases={activeBranchSnapshot.purchases}
+                    suppliers={activeBranchSnapshot.suppliers}
                     notes={activeBranchSnapshot.notes}
                     userRole={currentRole}
+                    initialSection={inventorySection}
+                    sectionNonce={inventorySectionNonce}
                     lang={lang}
                     onToast={addToast}
                   />

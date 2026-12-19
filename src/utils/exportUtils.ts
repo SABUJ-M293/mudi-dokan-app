@@ -3,8 +3,14 @@ import { formatMoney, formatPhoneForWA, getTodayISO } from '../i18n';
 import { formatMemoPhones, STORE_BRAND } from '../constants/storeBranding';
 
 function csvCell(val: unknown): string {
-  const s = String(val ?? '').replace(/"/g, '""');
-  return `"${s}"`;
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    return `"${val}"`;
+  }
+  let s = String(val ?? '');
+  if (/^[\t\r]*[=+\-@]/.test(s) || /^[\t\r]/.test(s)) {
+    s = `'${s}`;
+  }
+  return `"${s.replace(/"/g, '""')}"`;
 }
 
 function downloadCsvFile(filename: string, rows: unknown[][]): void {
@@ -28,7 +34,7 @@ export function exportDailyBookExcel(
   const rows: unknown[][] = [];
   rows.push([storeName, lang === 'bn' ? 'দৈনিক ক্রয়-বিক্রয় ও ক্যাশ হিসাব' : 'Daily Sales, Purchase & Cash Report', getTodayISO(0)]);
   rows.push([]);
-  rows.push([lang === 'bn' ? '=== বিক্রয় তালিকা (Sales) ===' : '=== Sales Vouchers ===']);
+  rows.push([lang === 'bn' ? '[ বিক্রয় তালিকা (Sales) ]' : '[ Sales Vouchers ]']);
   rows.push([
     lang === 'bn' ? 'তারিখ' : 'Date',
     lang === 'bn' ? 'ভাউচার নং' : 'Invoice No',
@@ -65,7 +71,7 @@ export function exportDailyBookExcel(
   });
 
   rows.push([]);
-  rows.push([lang === 'bn' ? '=== ক্রয় তালিকা (Purchases) ===' : '=== Purchases ===']);
+  rows.push([lang === 'bn' ? '[ ক্রয় তালিকা (Purchases) ]' : '[ Purchases ]']);
   rows.push([
     lang === 'bn' ? 'তারিখ' : 'Date',
     lang === 'bn' ? 'সাপ্লায়ার' : 'Supplier',
@@ -81,7 +87,7 @@ export function exportDailyBookExcel(
   });
 
   rows.push([]);
-  rows.push([lang === 'bn' ? '=== ক্যাশ বক্স লেনদেন (Cash Box) ===' : '=== Cash Box ===']);
+  rows.push([lang === 'bn' ? '[ ক্যাশ বক্স লেনদেন (Cash Box) ]' : '[ Cash Box ]']);
   rows.push([
     lang === 'bn' ? 'তারিখ' : 'Date',
     lang === 'bn' ? 'ধরন' : 'Type',
@@ -125,7 +131,7 @@ export function exportCustomerExcel(
     customer.due,
   ]);
   rows.push([]);
-  rows.push([lang === 'bn' ? '=== তারিখ-ভিত্তিক বাজার ও ভাউচার ===' : '=== Date-wise Purchases & Vouchers ===']);
+  rows.push([lang === 'bn' ? '[ তারিখ-ভিত্তিক বাজার ও ভাউচার ]' : '[ Date-wise Purchases & Vouchers ]']);
   rows.push([
     lang === 'bn' ? 'তারিখ' : 'Date',
     lang === 'bn' ? 'ভাউচার নং' : 'Invoice',
@@ -161,7 +167,7 @@ export function exportCustomerExcel(
   });
 
   rows.push([]);
-  rows.push([lang === 'bn' ? '=== বাকি জমা / পেলাম ইতিহাস ===' : '=== Payment History (Pelam) ===']);
+  rows.push([lang === 'bn' ? '[ বাকি জমা / পেলাম ইতিহাস ]' : '[ Payment History (Pelam) ]']);
   rows.push([
     lang === 'bn' ? 'তারিখ' : 'Date',
     lang === 'bn' ? 'ধরন' : 'Type',

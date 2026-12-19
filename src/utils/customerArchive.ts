@@ -13,6 +13,7 @@ export const SYS_CMETA_PREFIX = '__SYS_CMETA__:';
 export const SYS_DEMO_TEMP_PREFIX = '__SYS_DEMO_TEMP__:';
 export const SYS_CUSTOM_CAT_PREFIX = '__SYS_CAT__:';
 export const SYS_PUR_FEED_PREFIX = '__SYS_PUR_FEED__:';
+export const SYS_CLEAN_START_PREFIX = '__SYS_CLEAN_START__:';
 
 export interface CustomerArchiveCycle {
   id: string;
@@ -53,7 +54,8 @@ export function isSystemArchiveNote(note: Pick<BusinessNote, 'title'>): boolean 
         note.title.startsWith(SYS_CMETA_PREFIX) ||
         note.title.startsWith(SYS_DEMO_TEMP_PREFIX) ||
         note.title.startsWith(SYS_CUSTOM_CAT_PREFIX) ||
-        note.title.startsWith(SYS_PUR_FEED_PREFIX))
+        note.title.startsWith(SYS_PUR_FEED_PREFIX) ||
+        note.title.startsWith(SYS_CLEAN_START_PREFIX))
   );
 }
 
@@ -169,7 +171,7 @@ export async function syncSharedCustomerMetaNote(
           .map((e) => (e || '').trim().toLowerCase())
           .filter(Boolean)
       )
-    ).slice(0, 35);
+    ).slice(0, 30);
 
     const ts = serverTimestamp();
     await setDoc(

@@ -140,7 +140,7 @@ export function computeBranchFinancials(
   );
   const totalStockUnits = round2(b.products.reduce((a, p) => a + Math.max(0, Number(p.stock) || 0), 0));
   const totalProductCount = b.products.length;
-  const lowStockCount = b.products.filter((p) => p.stock <= p.minStock).length;
+  const lowStockCount = b.products.filter((p) => p.stock > 0 && p.stock <= p.minStock).length;
 
   const customerReceivable = round2(b.customers.reduce((a, c) => a + Math.max(0, Number(c.due) || 0), 0));
   const dueCustomerCount = b.customers.filter((c) => c.due > 0).length;

@@ -1,7 +1,6 @@
 import React from 'react';
 import {
   ArrowRight,
-  Building2,
   Package,
   ShoppingCart,
   Store,
@@ -46,30 +45,9 @@ export const MultiBranchOverview: React.FC<Props> = ({
   });
 
   const combined = combineBranchFinancials(branchMetrics.map((m) => m.fin));
-  const combinedManagersCount = branchMetrics.reduce((acc, m) => acc + m.managers.length, 0);
-  const combinedSalesmenCount = branchMetrics.reduce((acc, m) => acc + m.salesmen.length, 0);
 
   return (
     <div className="space-y-6">
-      {/* Owner Consolidated Header Banner */}
-      <div className="bg-gradient-to-r from-slate-900 via-emerald-950 to-teal-900 text-white rounded-2xl p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="space-y-1.5 min-w-0">
-          <div className="text-sm sm:text-base font-bold text-emerald-300 flex items-center gap-2">
-            <Building2 className="w-5 h-5 shrink-0" />
-            <span className="leading-snug">
-              {lang === 'bn'
-                ? `মালিকের একত্রিত ড্যাশবোর্ড (${allBranches.length}টি বিক্রয় কেন্দ্র · ${combinedManagersCount} ম্যানেজার · ${combinedSalesmenCount} সেলসম্যান)`
-                : `Owner Multi-Branch Overview (${allBranches.length} Stores · ${combinedManagersCount} Managers · ${combinedSalesmenCount} Salesmen)`}
-            </span>
-          </div>
-          <h2 className="text-2xl sm:text-3xl font-extrabold leading-tight">
-            {lang === 'bn'
-              ? 'সকল দোকানের ক্রয়-বিক্রয় হিসাব এক জায়গায়'
-              : 'Separate Purchase & Sales Ledgers in One App'}
-          </h2>
-        </div>
-      </div>
-
       {/* Combined Grand Summary */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="min-w-0 overflow-hidden bg-emerald-600 text-white rounded-2xl p-3.5 sm:p-5">
@@ -90,7 +68,7 @@ export const MultiBranchOverview: React.FC<Props> = ({
           <div className="text-sm sm:text-base font-extrabold text-slate-700 leading-snug">{lang === 'bn' ? 'সর্বমোট ক্রয়' : 'Combined Purchases'}</div>
           <div className="mt-1.5 text-2xl sm:text-3xl font-extrabold text-indigo-700 tabular-nums break-words leading-tight">{formatMoney(combined.totalPurchases)}</div>
           <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-            {lang === 'bn' ? 'দেনা' : 'Due'}: {formatMoney(combined.supplierPayable)}
+            {lang === 'bn' ? 'নগদ ক্রয়' : 'Cash'}: {formatMoney(combined.totalPurchases)}
           </div>
         </div>
         <div className="min-w-0 overflow-hidden bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-5">
@@ -169,8 +147,8 @@ export const MultiBranchOverview: React.FC<Props> = ({
                     <div className="min-w-0 p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-200">
                       <div className="text-indigo-800 font-bold">{lang === 'bn' ? 'মোট ক্রয়' : 'Total Purchases'}</div>
                       <div className="text-xl sm:text-2xl font-extrabold text-indigo-700 tabular-nums mt-0.5 break-words">{formatMoney(m.fin.totalPurchases)}</div>
-                      <div className="text-xs sm:text-sm text-red-600 font-bold tabular-nums">
-                        {lang === 'bn' ? 'দেনা' : 'Payable'}: {formatMoney(m.fin.supplierPayable)}
+                      <div className="text-xs sm:text-sm text-indigo-700/90 font-semibold tabular-nums">
+                        {lang === 'bn' ? 'নগদ ক্রয়' : 'Cash Paid'}
                       </div>
                     </div>
                     <div className="min-w-0 p-3.5 rounded-xl bg-slate-50 border border-slate-200">

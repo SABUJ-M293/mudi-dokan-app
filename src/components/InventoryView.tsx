@@ -12,6 +12,7 @@ import {
   Plus,
   ScanBarcode,
   Search,
+  ShoppingBag,
   Store,
   Trash2,
   X,
@@ -23,7 +24,7 @@ import {
   syncCustomCategoryNote,
   syncSharedProductMetaNote,
 } from '../utils/customerArchive';
-import { BusinessNote, Language, Product, StoreConfig, UserRole } from '../types';
+import { BusinessNote, Language, Product, Purchase, StoreConfig, Supplier, UserRole } from '../types';
 import { CATEGORIES, UNITS, formatMoney, generateDocId, getCategoryLabel } from '../i18n';
 import {
   BD_GROCERY_CATALOG,
@@ -54,22 +55,47 @@ import { bnToEnDigits, parseFlexNumber, sanitizeFlexDecimalInput } from '../util
 const BarcodeScannerModal = lazy(() =>
   import('./BarcodeScannerModal').then((m) => ({ default: m.BarcodeScannerModal }))
 );
+const PurchasesView = lazy(() =>
+  import('./PurchasesView').then((m) => ({ default: m.PurchasesView }))
+);
 
 interface Props {
   store: StoreConfig;
   products: Product[];
+  purchases?: Purchase[];
+  suppliers?: Supplier[];
   notes?: BusinessNote[];
   userRole: UserRole;
+  initialSection?: 'stock' | 'purchases';
+  sectionNonce?: number;
   lang: Language;
-  onToast: (msg: string) => void;
+  onToast: (msg: string, type?: 'success' | 'warning' | 'error') => void;
 }
 
 type OriginTab = null | 'brand' | 'local';
 type BrandBrowseMode = 'company' | 'category';
 type ListMode = 'browse' | 'all_stock' | 'low_stock';
 
-export const InventoryView: React.FC<Props> = ({ store, products, notes = [], userRole, lang, onToast }) => {
+export const InventoryView: React.FC<Props> = ({
+  store,
+  products,
+  purchases = [],
+  suppliers = [],
+  notes = [],
+  userRole,
+  initialSection = 'stock',
+  sectionNonce = 0,
+  lang,
+  onToast,
+}) => {
   const canManageStock = userRole === 'owner';
+  const [activeSection, setActiveSection] = useState<'stock' | 'purchases'>(initialSection);
+  const [openNewPurchaseNonce, setOpenNewPurchaseNonce] = useState(0);
+
+  useEffect(() => {
+    setActiveSection(initialSection);
+  }, [initialSection, sectionNonce]);
+
   const [showNewCatBox, setShowNewCatBox] = useState(false);
   const [newCatInput, setNewCatInput] = useState('');
   const [savingNewCat, setSavingNewCat] = useState(false);
@@ -191,7 +217,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, notes = [], us
     setPurchasePrice(String(item.purchasePrice));
     setSellingPrice(String(item.sellingPrice));
     setDefaultDiscount('');
-    setStock('10');
+    setStock('');
     setMinStock(String(item.minStock));
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
@@ -322,7 +348,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, notes = [], us
   );
 
   const lowStockCount = useMemo(
-    () => products.filter((p) => p.stock <= p.minStock).length,
+    () => products.filter((p) => p.stock > 0 && p.stock <= p.minStock).length,
     [products]
   );
 
@@ -372,7 +398,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, notes = [], us
       const entry = groupMap.get(grp.id)!;
       entry.inStockCount += 1;
       entry.totalVarieties += 1;
-      if (product.stock <= product.minStock) {
+      if (product.stock > 0 && product.stock <= product.minStock) {
         entry.lowCount += 1;
       }
     });
@@ -421,7 +447,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, notes = [], us
 
     const preset = CATEGORIES.map((c) => {
       const inStockItems = brandStoreProducts.filter((ep) => ep.product.category === c.id);
-      const lowItems = inStockItems.filter((ep) => ep.product.stock <= ep.product.minStock).length;
+      const lowItems = inStockItems.filter((ep) => ep.product.stock > 0 && ep.product.stock <= ep.product.minStock).length;
       const marketItems = brandCatalog.filter((item) => item.category === c.id);
       const notInStock = marketItems.filter(
         (item) => !existingIdsSet.has(item.id) && !existingNamesSet.has(item.name.trim().toLowerCase())
@@ -440,7 +466,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, notes = [], us
 
     const customs = customBrandCats.map((cat) => {
       const inStockItems = brandStoreProducts.filter((ep) => ep.product.category === cat);
-      const lowItems = inStockItems.filter((ep) => ep.product.stock <= ep.product.minStock).length;
+      const lowItems = inStockItems.filter((ep) => ep.product.stock > 0 && ep.product.stock <= ep.product.minStock).length;
       return {
         id: cat,
         title: cat,
@@ -465,7 +491,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, notes = [], us
           ? grp.categories.includes(ep.product.category) || !knownLocalCatSet.has(ep.product.category)
           : grp.categories.includes(ep.product.category)
       );
-      const lowItems = inStockItems.filter((ep) => ep.product.stock <= ep.product.minStock).length;
+      const lowItems = inStockItems.filter((ep) => ep.product.stock > 0 && ep.product.stock <= ep.product.minStock).length;
       const marketItems = localCatalog.filter((item) =>
         isCatchAll
           ? grp.categories.includes(item.category) || !knownLocalCatSet.has(item.category)
@@ -699,7 +725,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, notes = [], us
   // Filtered Store Stock list for active drill-down / search / all_stock / low_stock
   const filteredStoreProducts = useMemo(() => {
     return enrichedProducts.filter(({ product: p, meta }) => {
-      if (listMode === 'low_stock' && p.stock > p.minStock) return false;
+      if (listMode === 'low_stock' && (p.stock <= 0 || p.stock > p.minStock)) return false;
 
       if (listMode === 'browse') {
         if (originTab === 'brand' && meta.productType !== 'brand') return false;
@@ -856,8 +882,89 @@ export const InventoryView: React.FC<Props> = ({ store, products, notes = [], us
 
   return (
     <div className="space-y-4">
-      {/* Top Toolbar */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      {/* Unified Stock Products & Purchases Switcher */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-2 sm:p-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 flex-1 min-w-[220px]">
+          <button
+            type="button"
+            onClick={() => setActiveSection('stock')}
+            className={`flex-1 sm:flex-none min-h-[42px] px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 transition-colors ${
+              activeSection === 'stock'
+                ? 'bg-[#184453] text-white shadow-xs'
+                : 'bg-slate-50 text-slate-700 hover:bg-slate-100 border border-slate-200'
+            }`}
+          >
+            <Package className="w-4 h-4 shrink-0" />
+            <span>{lang === 'bn' ? 'স্টক প্রোডাক্ট' : 'Stock Products'}</span>
+            <span
+              className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums ${
+                activeSection === 'stock' ? 'bg-white/20 text-white' : 'bg-slate-200/80 text-slate-700'
+              }`}
+            >
+              {products.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveSection('purchases')}
+            className={`flex-1 sm:flex-none min-h-[42px] px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 transition-colors ${
+              activeSection === 'purchases'
+                ? 'bg-emerald-600 text-white shadow-xs'
+                : 'bg-slate-50 text-slate-700 hover:bg-slate-100 border border-slate-200'
+            }`}
+          >
+            <ShoppingBag className="w-4 h-4 shrink-0" />
+            <span>{lang === 'bn' ? 'ক্রয় ও হিসাব' : 'Purchases'}</span>
+            <span
+              className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums ${
+                activeSection === 'purchases' ? 'bg-white/20 text-white' : 'bg-slate-200/80 text-slate-700'
+              }`}
+            >
+              {purchases.length}
+            </span>
+          </button>
+        </div>
+
+        {canManageStock && (
+          <button
+            type="button"
+            onClick={() => {
+              setActiveSection('purchases');
+              setOpenNewPurchaseNonce((n) => n + 1);
+            }}
+            className="min-h-[42px] px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-900 text-xs sm:text-sm font-extrabold flex items-center gap-1.5 whitespace-nowrap shadow-xs"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{lang === 'bn' ? 'নতুন ক্রয়' : 'New Purchase'}</span>
+          </button>
+        )}
+      </div>
+
+      {activeSection === 'purchases' ? (
+        <Suspense
+          fallback={
+            <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center text-sm text-slate-500">
+              {lang === 'bn' ? 'ক্রয় হিসাব লোড হচ্ছে...' : 'Loading purchases...'}
+            </div>
+          }
+        >
+          <PurchasesView
+            store={store}
+            products={products}
+            suppliers={suppliers}
+            purchases={purchases}
+            notes={notes}
+            userRole={userRole}
+            openNewModalNonce={openNewPurchaseNonce}
+            lang={lang}
+            onToast={onToast}
+          />
+        </Suspense>
+      ) : (
+        <>
+          {/* Top Toolbar */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex flex-col sm:flex-row gap-2.5 flex-1">
           <div className="relative flex-1 max-w-md">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -1404,7 +1511,8 @@ export const InventoryView: React.FC<Props> = ({ store, products, notes = [], us
             ) : (
               <div className="divide-y divide-slate-100">
                 {filteredStoreProducts.map(({ product: p, meta }) => {
-                  const low = p.stock <= p.minStock;
+                  const low = p.stock > 0 && p.stock <= p.minStock;
+                  const outOfStock = p.stock <= 0;
                   return (
                     <div
                       key={p.id}
@@ -1460,7 +1568,11 @@ export const InventoryView: React.FC<Props> = ({ store, products, notes = [], us
                       <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pl-16 sm:pl-0">
                         <div className="text-left sm:text-right">
                           <div className="text-[11px] text-slate-500">{lang === 'bn' ? 'বর্তমান স্টক' : 'Stock'}</div>
-                          <div className={`text-sm font-bold tabular-nums ${low ? 'text-amber-700' : 'text-emerald-700'}`}>
+                          <div
+                            className={`text-sm font-bold tabular-nums ${
+                              outOfStock ? 'text-slate-400' : low ? 'text-amber-700' : 'text-emerald-700'
+                            }`}
+                          >
                             {p.stock} {p.unit}
                           </div>
                         </div>
@@ -2006,7 +2118,7 @@ export const InventoryView: React.FC<Props> = ({ store, products, notes = [], us
               : `Enter Owner Security PIN to delete "${deleteTarget.name}".`
             : ''
         }
-        expectedPin={store.ownerPin || '1234'}
+        expectedPin={store.ownerPin || ''}
         lang={lang}
         onConfirm={handleConfirmDelete}
         onCancel={() => setDeleteTarget(null)}
@@ -2017,6 +2129,8 @@ export const InventoryView: React.FC<Props> = ({ store, products, notes = [], us
           <option key={u} value={u} />
         ))}
       </datalist>
+        </>
+      )}
     </div>
   );
 };

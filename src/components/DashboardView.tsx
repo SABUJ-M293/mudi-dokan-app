@@ -90,7 +90,7 @@ export const DashboardView: React.FC<Props> = ({
   const todayCashSales = fin.todaySalesCash;
   const todayCreditSales = fin.todaySalesDue;
   const totalCustomerDue = fin.customerReceivable;
-  const lowStockItems = products.filter((p) => p.stock <= p.minStock);
+  const lowStockItems = products.filter((p) => p.stock > 0 && p.stock <= p.minStock);
   const cashboxBalance = fin.cashBalance;
 
   const recentSales = [...sales].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5);
@@ -120,17 +120,10 @@ export const DashboardView: React.FC<Props> = ({
     },
     {
       id: 'inventory',
-      labelBn: 'স্টক প্রোডাক্ট',
-      labelEn: 'Stock Products',
+      labelBn: 'স্টক প্রোডাক্ট ও ক্রয়',
+      labelEn: 'Stock & Purchases',
       icon: <Package className="w-5 h-5 text-teal-700" />,
       color: 'bg-teal-50/80 text-teal-950 border-2 border-teal-300 hover:border-teal-500 shadow-xs',
-    },
-    {
-      id: 'purchases',
-      labelBn: 'ক্রয় ও সাপ্লায়ার',
-      labelEn: 'Purchases & Suppliers',
-      icon: <BookOpen className="w-5 h-5 text-cyan-700" />,
-      color: 'bg-cyan-50/80 text-cyan-950 border-2 border-cyan-300 hover:border-cyan-500 shadow-xs',
     },
     {
       id: 'expenses',

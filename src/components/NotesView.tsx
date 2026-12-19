@@ -158,7 +158,7 @@ export const NotesView: React.FC<Props> = ({ store, notes, lang, onToast }) => {
 
       <PinConfirmModal
         open={Boolean(deleteTarget)}
-        expectedPin={store.ownerPin || '1234'}
+        expectedPin={store.ownerPin || ''}
         lang={lang}
         title={lang === 'bn' ? 'নোট ডিলিট যাচাই' : 'Delete Note Verification'}
         description={

@@ -2182,7 +2182,7 @@ export const CustomersView: React.FC<Props> = ({
       {/* Delete Customer PIN Verification Modal */}
       <PinConfirmModal
         open={Boolean(deleteCustomerTarget)}
-        expectedPin={store.ownerPin || '1234'}
+        expectedPin={store.ownerPin || ''}
         lang={lang}
         title={lang === 'bn' ? 'কাস্টমার বাদ দেওয়ার যাচাই' : 'Verify Delete Customer'}
         description={

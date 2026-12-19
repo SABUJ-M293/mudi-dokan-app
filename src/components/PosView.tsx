@@ -2,7 +2,7 @@ import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { ArrowLeft, Camera, MapPin, Minus, Plus, ScanBarcode, Search, ShoppingBag, Trash2, UserCheck, UserPlus, X } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-import { getStoreEmailLists } from '../data/seedStore';
+import { getStoreEmailLists, isDummySeedStaffEmail, isDummySeedStaffId } from '../data/seedStore';
 import { syncSharedCustomerMetaNote } from '../utils/customerArchive';
 import { Customer, Language, Product, Purchase, Sale, SaleItem, StaffMember, StoreConfig, UserRole } from '../types';
 import { UNITS, formatMoney, generateDocId, getCategoryLabel, getTodayISO, maskPhone } from '../i18n';
@@ -31,6 +31,9 @@ type CartDraftItem = SaleItem & {
 interface PosBranchDraft {
   cart: CartDraftItem[];
   selectedCustomerId: string;
+  walkinName?: string;
+  walkinPhone?: string;
+  walkinDetails?: string;
   saleDate: string;
   paymentMethod: 'cash' | 'mobile' | 'due';
   mobileProvider: string;
@@ -79,6 +82,12 @@ export const PosView: React.FC<Props> = ({
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>(
     () => initialDraft?.selectedCustomerId || 'cash_walkin'
   );
+  const [walkinName, setWalkinName] = useState<string>(() => initialDraft?.walkinName || '');
+  const [walkinPhone, setWalkinPhone] = useState<string>(() => initialDraft?.walkinPhone || '');
+  const [walkinDetails, setWalkinDetails] = useState<string>(() => initialDraft?.walkinDetails || '');
+  const [showWalkinEditor, setShowWalkinEditor] = useState<boolean>(
+    () => Boolean(initialDraft?.walkinName || initialDraft?.walkinPhone || initialDraft?.walkinDetails)
+  );
   const [saleDate, setSaleDate] = useState<string>(() => initialDraft?.saleDate || getTodayISO(0));
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'mobile' | 'due'>(
     () => initialDraft?.paymentMethod || 'cash'
@@ -91,12 +100,27 @@ export const PosView: React.FC<Props> = ({
   const [paidInput, setPaidInput] = useState<string>(() => initialDraft?.paidInput || '');
   const [submitting, setSubmitting] = useState(false);
 
-  const activeSalesStaff = staff.filter((s) => s.active);
+  const grantedEmailSet = new Set(
+    [
+      ...(store.authorizedEmails || []),
+      ...(store.managerEmails || []),
+      ...(store.salesmanEmails || []),
+      ...(store.coOwnerEmails || []),
+    ]
+      .map((e) => (e || '').trim().toLowerCase())
+      .filter((e) => e && !isDummySeedStaffEmail(e))
+  );
+  const activeSalesStaff = staff.filter((s) => {
+    if (!s.active) return false;
+    const em = (s.email || '').trim().toLowerCase();
+    if (!em || isDummySeedStaffId(s.id) || isDummySeedStaffEmail(em)) return false;
+    return grantedEmailSet.has(em);
+  });
   const loggedInStaff = activeSalesStaff.find(
-    (s) => s.email.toLowerCase() === currentUserEmail.toLowerCase()
+    (s) => s.email.trim().toLowerCase() === currentUserEmail.trim().toLowerCase()
   );
   const [selectedSalesmanId, setSelectedSalesmanId] = useState<string>(
-    () => loggedInStaff?.id || activeSalesStaff.find((s) => s.role === 'salesman')?.id || ''
+    () => (userRole !== 'owner' && loggedInStaff ? loggedInStaff.id : '')
   );
 
   // Add Customer Modal state (Cash, Temporary Credit, Monthly/Permanent Credit)
@@ -143,6 +167,9 @@ export const PosView: React.FC<Props> = ({
     POS_DRAFT_BY_STORE[store.id] = {
       cart,
       selectedCustomerId,
+      walkinName,
+      walkinPhone,
+      walkinDetails,
       saleDate,
       paymentMethod,
       mobileProvider,
@@ -156,6 +183,9 @@ export const PosView: React.FC<Props> = ({
     store.id,
     cart,
     selectedCustomerId,
+    walkinName,
+    walkinPhone,
+    walkinDetails,
     saleDate,
     paymentMethod,
     mobileProvider,
@@ -704,10 +734,9 @@ export const PosView: React.FC<Props> = ({
 
     const customerName = selectedCust
       ? selectedCust.name
-      : lang === 'bn'
-      ? 'নগদ কাস্টমার'
-      : 'Cash Customer';
-    const customerPhone = selectedCust ? selectedCust.phone : '';
+      : walkinName.trim() || (lang === 'bn' ? 'নগদ কাস্টমার' : 'Cash Customer');
+    const customerPhone = selectedCust ? selectedCust.phone : walkinPhone.trim();
+    const walkinAddrClean = selectedCust ? selectedCust.address || '' : walkinDetails.trim();
     const mobileInfo =
       paymentMethod === 'mobile'
         ? `${mobileProvider}${mobileTrx.trim() ? ` (${mobileTrx.trim()})` : ''}`
@@ -715,10 +744,16 @@ export const PosView: React.FC<Props> = ({
 
     const { authorizedEmails: authEmails } = getStoreEmailLists(store);
     const chosenStaff =
-      userRole === 'salesman' && loggedInStaff
+      userRole !== 'owner' && loggedInStaff
         ? loggedInStaff
         : activeSalesStaff.find((s) => s.id === selectedSalesmanId);
-    const salesmanName = chosenStaff ? chosenStaff.name : userRole === 'owner' ? (lang === 'bn' ? 'মালিক (কাউন্টার)' : 'Owner') : '';
+    const salesmanName = chosenStaff
+      ? chosenStaff.name
+      : userRole === 'owner'
+      ? lang === 'bn'
+        ? 'মালিক (সরাসরি কাউন্টার)'
+        : 'Owner (Direct Counter)'
+      : currentUserEmail;
     const salesmanEmail = chosenStaff ? chosenStaff.email : currentUserEmail.toLowerCase();
 
     const cleanCartItems: SaleItem[] = cart.map(({ qtyText: _qt, priceText: _pt, discountText: _dt, ...rest }) => ({
@@ -819,11 +854,15 @@ export const PosView: React.FC<Props> = ({
       const createdSale: Sale = {
         id: saleId,
         ...salePayload,
-        customerAddress: selectedCust?.address || '',
+        customerAddress: walkinAddrClean,
         customerSerialNo: custIdentity?.serialNo || '',
       };
       delete POS_DRAFT_BY_STORE[store.id];
       setCart([]);
+      setWalkinName('');
+      setWalkinPhone('');
+      setWalkinDetails('');
+      setShowWalkinEditor(false);
       setExtraDiscountInput('');
       setPaidInput('');
       setMobileTrx('');
@@ -1585,7 +1624,7 @@ export const PosView: React.FC<Props> = ({
             {lang === 'bn' ? '১. কাস্টমার ইনফরমেশন ও তারিখ' : '1. Customer Information & Date'}
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div>
+            <div className="space-y-1.5">
               <div className="flex items-center justify-between mb-1">
                 <label className="text-xs font-semibold text-slate-700">
                   {lang === 'bn' ? 'কাস্টমার' : 'Customer'}
@@ -1599,33 +1638,92 @@ export const PosView: React.FC<Props> = ({
                   <span>{lang === 'bn' ? 'নতুন কাস্টমার যোগ' : 'Add Customer'}</span>
                 </button>
               </div>
-              <select
-                value={selectedCustomerId}
-                onChange={(e) => {
-                  const id = e.target.value;
-                  setSelectedCustomerId(id);
-                  const found = customers.find((c) => c.id === id);
-                  if (found && found.customerType === 'credit') {
-                    setPaymentMethod('due');
-                    setPaidInput('0');
-                  } else {
-                    setPaymentMethod('cash');
-                    setPaidInput('');
-                  }
-                }}
-                className="w-full min-h-[40px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-medium"
-              >
-                <option value="cash_walkin">{lang === 'bn' ? 'নগদ কাস্টমার (অস্থায়ী)' : 'Cash Customer'}</option>
-                {customers.map((c) => {
-                  const ident = resolveCustomerIdentity(store.id, c, customers);
-                  return (
-                    <option key={c.id} value={c.id}>
-                      {ident.serialNo}. {c.name} — {c.phone} ({c.customerType === 'credit' ? (c.isTemporary ? (lang === 'bn' ? 'সাময়িক বাকি' : 'Temp Due') : (lang === 'bn' ? 'মাসিক/স্থায়ী বাকি' : 'Monthly Due')) : (lang === 'bn' ? 'নগদ' : 'Cash')})
-                      {c.due > 0 ? ` · ${formatMoney(c.due)}` : ''}
-                    </option>
-                  );
-                })}
-              </select>
+              {selectedCustomerId === 'cash_walkin' ? (
+                <button
+                  type="button"
+                  onClick={() => setShowWalkinEditor((prev) => !prev)}
+                  className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-emerald-300 bg-white hover:bg-emerald-50/60 text-left flex items-center justify-between gap-2 transition-colors"
+                >
+                  <span className="text-xs font-semibold text-slate-900 truncate">
+                    {walkinName.trim()
+                      ? `${walkinName.trim()}${walkinPhone.trim() ? ` (${walkinPhone.trim()})` : ''}`
+                      : lang === 'bn'
+                      ? 'নগদ কাস্টমার (অস্থায়ী) — নাম ও বিস্তারিত লিখুন'
+                      : 'Cash Customer (Walk-in) — Tap to enter name'}
+                  </span>
+                  <span className="text-[11px] font-bold text-emerald-700 shrink-0">
+                    {showWalkinEditor ? '▲' : '✎'}
+                  </span>
+                </button>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={selectedCustomerId}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      setSelectedCustomerId(id);
+                      const found = customers.find((c) => c.id === id);
+                      if (found && found.customerType === 'credit') {
+                        setPaymentMethod('due');
+                        setPaidInput('0');
+                        setShowWalkinEditor(false);
+                      } else {
+                        setPaymentMethod('cash');
+                        setPaidInput('');
+                        setShowWalkinEditor(true);
+                      }
+                    }}
+                    className="w-full min-h-[40px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-medium"
+                  >
+                    <option value="cash_walkin">{lang === 'bn' ? 'নগদ কাস্টমার (অস্থায়ী)' : 'Cash Customer'}</option>
+                    {customers.map((c) => {
+                      const ident = resolveCustomerIdentity(store.id, c, customers);
+                      return (
+                        <option key={c.id} value={c.id}>
+                          {ident.serialNo}. {c.name} — {c.phone} ({c.customerType === 'credit' ? (c.isTemporary ? (lang === 'bn' ? 'সাময়িক বাকি' : 'Temp Due') : (lang === 'bn' ? 'মাসিক/স্থায়ী বাকি' : 'Monthly Due')) : (lang === 'bn' ? 'নগদ' : 'Cash')})
+                          {c.due > 0 ? ` · ${formatMoney(c.due)}` : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              )}
+
+              {selectedCustomerId === 'cash_walkin' && customers.length > 0 && (
+                <select
+                  value=""
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    if (!id) return;
+                    setSelectedCustomerId(id);
+                    setShowWalkinEditor(false);
+                    const found = customers.find((c) => c.id === id);
+                    if (found && found.customerType === 'credit') {
+                      setPaymentMethod('due');
+                      setPaidInput('0');
+                    } else {
+                      setPaymentMethod('cash');
+                      setPaidInput('');
+                    }
+                  }}
+                  className="w-full min-h-[34px] px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-700"
+                >
+                  <option value="">
+                    {lang === 'bn'
+                      ? `অথবা সেভ করা বাকি কাস্টমার বাছাই করুন (${customers.length} জন)`
+                      : `Or select saved customer (${customers.length})`}
+                  </option>
+                  {customers.map((c) => {
+                    const ident = resolveCustomerIdentity(store.id, c, customers);
+                    return (
+                      <option key={c.id} value={c.id}>
+                        {ident.serialNo}. {c.name} — {c.phone} ({c.customerType === 'credit' ? (c.isTemporary ? (lang === 'bn' ? 'সাময়িক বাকি' : 'Temp Due') : (lang === 'bn' ? 'মাসিক বাকি' : 'Monthly Due')) : (lang === 'bn' ? 'নগদ' : 'Cash')})
+                        {c.due > 0 ? ` · ${formatMoney(c.due)}` : ''}
+                      </option>
+                    );
+                  })}
+                </select>
+              )}
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -1639,6 +1737,51 @@ export const PosView: React.FC<Props> = ({
               />
             </div>
           </div>
+
+          {/* Inline Walk-in Cash Customer Name & Details Box */}
+          {selectedCustomerId === 'cash_walkin' && showWalkinEditor && (
+            <div className="p-3 rounded-xl bg-white border border-emerald-200 space-y-2 shadow-2xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-emerald-900">
+                  {lang === 'bn' ? 'নগদ কাস্টমারের নাম ও বিস্তারিত (ভাউচারে দেখাবে)' : 'Walk-in Cash Customer Name & Details'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowWalkinEditor(false)}
+                  className="text-slate-400 hover:text-slate-700 p-0.5"
+                  aria-label="Close"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={walkinName}
+                  onChange={(e) => setWalkinName(e.target.value)}
+                  placeholder={lang === 'bn' ? 'কাস্টমারের নাম লিখুন...' : 'Customer name...'}
+                  className="w-full min-h-[38px] px-2.5 rounded-lg border border-slate-200 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                />
+                <input
+                  type="tel"
+                  maxLength={30}
+                  value={walkinPhone}
+                  onChange={(e) => setWalkinPhone(e.target.value)}
+                  placeholder={lang === 'bn' ? 'মোবাইল নং (ঐচ্ছিক)' : 'Mobile no. (optional)'}
+                  className="w-full min-h-[38px] px-2.5 rounded-lg border border-slate-200 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                />
+              </div>
+              <input
+                type="text"
+                maxLength={140}
+                value={walkinDetails}
+                onChange={(e) => setWalkinDetails(e.target.value)}
+                placeholder={lang === 'bn' ? 'ঠিকানা বা বিস্তারিত নোট (ঐচ্ছিক)...' : 'Address or details (optional)...'}
+                className="w-full min-h-[36px] px-2.5 rounded-lg border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+              />
+            </div>
+          )}
 
           {(() => {
             const activeCust = customers.find((c) => c.id === selectedCustomerId);
@@ -1675,27 +1818,46 @@ export const PosView: React.FC<Props> = ({
             );
           })()}
 
-          {/* ২য় ধাপ: বিক্রয়কারী (সেলসম্যান / ম্যানেজার / মালিক) ও নাম */}
+          {/* ২য় ধাপ: বিক্রয়কারী (শুধুমাত্র অনুমোদিত এক্সেসপ্রাপ্ত সেলসম্যান/ম্যানেজার/মালিক) */}
           <div className="pt-2 border-t border-slate-200/80">
             <label className="block text-[11px] font-extrabold text-indigo-900 mb-1.5 flex items-center gap-1.5">
               <UserCheck className="w-3.5 h-3.5 text-indigo-600" />
-              <span>{lang === 'bn' ? '২. বিক্রয়কারী (সেলসম্যান / ম্যানেজার / মালিক) ও নাম' : '2. Seller (Salesman / Manager / Owner)'}</span>
+              <span>{lang === 'bn' ? '২. বিক্রয়কারী (এক্সেসপ্রাপ্ত)' : '2. Authorized Seller'}</span>
             </label>
-            <select
-              value={userRole === 'salesman' && loggedInStaff ? loggedInStaff.id : selectedSalesmanId}
-              disabled={userRole === 'salesman' && Boolean(loggedInStaff)}
-              onChange={(e) => setSelectedSalesmanId(e.target.value)}
-              className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 disabled:bg-slate-100"
-            >
-              {userRole !== 'salesman' && (
+            {userRole !== 'owner' ? (
+              <div className="w-full min-h-[38px] px-3 py-2 rounded-xl border border-indigo-200 bg-indigo-50/60 text-xs font-bold text-indigo-950 flex items-center justify-between gap-2">
+                <span className="truncate">
+                  {loggedInStaff ? loggedInStaff.name : currentUserEmail}
+                </span>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 shrink-0">
+                  {userRole === 'manager'
+                    ? lang === 'bn'
+                      ? 'ম্যানেজার'
+                      : 'Manager'
+                    : lang === 'bn'
+                    ? 'সেলসম্যান'
+                    : 'Salesman'}
+                </span>
+              </div>
+            ) : activeSalesStaff.length === 0 ? (
+              <div className="w-full min-h-[38px] px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 flex items-center justify-between gap-2">
+                <span>{lang === 'bn' ? 'মালিক (সরাসরি কাউন্টার)' : 'Owner (Direct Counter)'}</span>
+                <span className="text-[10px] text-slate-500 font-mono truncate">{currentUserEmail}</span>
+              </div>
+            ) : (
+              <select
+                value={selectedSalesmanId}
+                onChange={(e) => setSelectedSalesmanId(e.target.value)}
+                className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800"
+              >
                 <option value="">{lang === 'bn' ? 'মালিক (সরাসরি কাউন্টার)' : 'Owner (Direct Counter)'}</option>
-              )}
-              {activeSalesStaff.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} ({s.role === 'manager' ? (lang === 'bn' ? 'ম্যানেজার' : 'Manager') : lang === 'bn' ? 'সেলসম্যান' : 'Salesman'})
-                </option>
-              ))}
-            </select>
+                {activeSalesStaff.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.role === 'manager' ? (lang === 'bn' ? 'ম্যানেজার' : 'Manager') : lang === 'bn' ? 'সেলসম্যান' : 'Salesman'})
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
         </div>
 

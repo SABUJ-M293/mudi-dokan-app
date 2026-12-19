@@ -1003,7 +1003,7 @@ export const StaffAndBranchesView: React.FC<Props> = ({
 
       <PinConfirmModal
         open={Boolean(deleteStaffTarget)}
-        expectedPin={activeBranch?.store.ownerPin || '1234'}
+        expectedPin={activeBranch?.store.ownerPin || ''}
         lang={lang}
         title={lang === 'bn' ? 'স্টাফ ডিলিট যাচাই' : 'Delete Staff Verification'}
         description={
@@ -1019,7 +1019,7 @@ export const StaffAndBranchesView: React.FC<Props> = ({
 
       <PinConfirmModal
         open={Boolean(removeCoOwnerTarget)}
-        expectedPin={activeBranch?.store.ownerPin || '1234'}
+        expectedPin={activeBranch?.store.ownerPin || ''}
         lang={lang}
         title={lang === 'bn' ? 'সহ-মালিক সরানো যাচাই' : 'Remove Co-Owner Verification'}
         description={

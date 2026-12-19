@@ -30,7 +30,7 @@ import {
 } from '../utils/customerArchive';
 import { BusinessNote, Language, Product, Purchase, StoreConfig, Supplier, UserRole } from '../types';
 import { CATEGORIES, UNITS, formatMoney, generateDocId, getCategoryLabel, getTodayISO } from '../i18n';
-import { BD_GROCERY_CATALOG, CATEGORY_IMAGES } from '../data/bdGroceryCatalog';
+import { BD_GROCERY_CATALOG, CATEGORY_IMAGES, inferProductOriginType } from '../data/bdGroceryCatalog';
 import {
   detectCompanyFromBarcodePrefix,
   findMatchByBarcode,
@@ -56,6 +56,7 @@ interface Props {
   purchases: Purchase[];
   notes?: BusinessNote[];
   userRole?: UserRole;
+  openNewModalNonce?: number;
   lang: Language;
   onToast: (msg: string, type?: 'success' | 'warning' | 'error') => void;
 }
@@ -71,6 +72,8 @@ interface PurchaseLineItem {
   unit: string;
   qty: number;
   qtyText: string;
+  minStock: number;
+  minStockText: string;
   purchasePrice: number;
   buyPriceText: string;
   sellingPrice: number;
@@ -155,6 +158,7 @@ export const PurchasesView: React.FC<Props> = ({
   purchases,
   notes = [],
   userRole = 'owner',
+  openNewModalNonce = 0,
   lang,
   onToast,
 }) => {
@@ -170,30 +174,31 @@ export const PurchasesView: React.FC<Props> = ({
   const today = getTodayISO(0);
   const currentMonth = today.slice(0, 7);
 
-  const [subTab, setSubTab] = useState<'suppliers' | 'daily_monthly' | 'auto_summary' | 'history'>('suppliers');
+  const [subTab, setSubTab] = useState<'daily_monthly' | 'auto_summary' | 'history'>('daily_monthly');
   const [selectedMonth, setSelectedMonth] = useState(currentMonth);
   const [summaryScope, setSummaryScope] = useState<'today' | 'month' | 'all'>('month');
   const [summaryFocus, setSummaryFocus] = useState<'both' | 'items' | 'suppliers'>('both');
   const [expandedDayDate, setExpandedDayDate] = useState<string | null>(today);
-  const [pinRemoveSupTarget, setPinRemoveSupTarget] = useState<Supplier | null>(null);
   const [pinDeletePurTarget, setPinDeletePurTarget] = useState<Purchase | null>(null);
   const summaryPrintRef = useRef<HTMLDivElement>(null);
   const [showPrinterModal, setShowPrinterModal] = useState(false);
 
   const [showModal, setShowModal] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
-  const [payingSupplier, setPayingSupplier] = useState<Supplier | null>(null);
-  const [payAmt, setPayAmt] = useState('');
 
-  // Purchase source & supplier fields
+  useEffect(() => {
+    if (openNewModalNonce > 0 && canManagePurchases) {
+      setShowModal(true);
+    }
+  }, [openNewModalNonce, canManagePurchases]);
+
+  // Purchase source & supplier fields (100% cash purchases — no supplier due)
   const [purchaseSource, setPurchaseSource] = useState<'supplier' | 'local_market'>('supplier');
-  const [selectedExistingSupId, setSelectedExistingSupId] = useState('');
   const [sName, setSName] = useState('');
   const [sCompany, setSCompany] = useState('');
   const [sPhone, setSPhone] = useState('');
   const [sItemsNote, setSItemsNote] = useState('');
   const [sTotal, setSTotal] = useState('');
-  const [sPaid, setSPaid] = useState('');
 
   // Product picker & barcode lookup state inside "নতুন ক্রয়"
   const [productQuery, setProductQuery] = useState('');
@@ -208,6 +213,8 @@ export const PurchasesView: React.FC<Props> = ({
   const [unknownCategory, setUnknownCategory] = useState('others');
   const [unknownCustomCategory, setUnknownCustomCategory] = useState('');
   const [unknownUnit, setUnknownUnit] = useState(lang === 'bn' ? 'পিস' : 'pcs');
+  const [unknownQty, setUnknownQty] = useState('1');
+  const [unknownMinStock, setUnknownMinStock] = useState('5');
   const [unknownBuyPrice, setUnknownBuyPrice] = useState('');
   const [unknownSellPrice, setUnknownSellPrice] = useState('');
   const [unknownDiscount, setUnknownDiscount] = useState('');
@@ -216,32 +223,23 @@ export const PurchasesView: React.FC<Props> = ({
   const cartPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const [cartPhotoTargetIdx, setCartPhotoTargetIdx] = useState<number | null>(null);
 
-  const cleanedZeroSupRef = useRef<Set<string>>(new Set());
+  const cleanedSupRef = useRef<Set<string>>(new Set());
 
-  // ONLY show suppliers whom we actually owe money (dueAmount > 0)
-  const dueSuppliers = useMemo(
-    () => suppliers.filter((s) => s.dueAmount > 0),
-    [suppliers]
-  );
-
-  // Clean up any legacy 0-due supplier documents from Firestore automatically
+  // Clean up any legacy supplier due documents automatically since all purchases are cash-only
   useEffect(() => {
-    const zeroPaidSuppliers = suppliers.filter(
-      (s) => s.dueAmount <= 0 && !cleanedZeroSupRef.current.has(s.id)
-    );
-    if (zeroPaidSuppliers.length === 0) return;
+    const legacySuppliers = suppliers.filter((s) => !cleanedSupRef.current.has(s.id));
+    if (legacySuppliers.length === 0 || !canManagePurchases) return;
 
     const batch = writeBatch(db);
-    zeroPaidSuppliers.forEach((s) => {
-      cleanedZeroSupRef.current.add(s.id);
+    legacySuppliers.forEach((s) => {
+      cleanedSupRef.current.add(s.id);
       batch.delete(doc(db, 'stores', store.id, 'suppliers', s.id));
     });
     batch.commit().catch((err) => {
-      console.warn('Auto-remove paid-off supplier skipped:', err);
+      console.warn('Auto-clean legacy supplier docs skipped:', err);
     });
-  }, [suppliers, store.id]);
+  }, [suppliers, store.id, canManagePurchases]);
 
-  const totalSupplierDue = dueSuppliers.reduce((a, s) => a + s.dueAmount, 0);
   const totalPurchased = effectivePurchases.reduce((a, p) => a + p.totalAmount, 0);
   const todayPurchases = useMemo(
     () => effectivePurchases.filter((p) => p.date === today),
@@ -396,32 +394,22 @@ export const PurchasesView: React.FC<Props> = ({
       .sort((a, b) => b.totalAmount - a.totalAmount);
 
     const supplierRows = Array.from(supMap.values())
-      .map((s) => {
-        const liveDueSup = dueSuppliers.find(
-          (ds) =>
-            ds.name.trim().toLowerCase() === s.supplierName.trim().toLowerCase() &&
-            ds.company.trim().toLowerCase() === s.company.trim().toLowerCase()
-        );
-        return {
-          ...s,
-          itemsList: Array.from(s.itemNames).slice(0, 6).join(', '),
-          liveDue: liveDueSup ? liveDueSup.dueAmount : 0,
-        };
-      })
+      .map((s) => ({
+        ...s,
+        itemsList: Array.from(s.itemNames).slice(0, 6).join(', '),
+      }))
       .sort((a, b) => b.totalAmount - a.totalAmount);
 
     const totalScopeAmount = scopedPurchases.reduce((acc, p) => acc + p.totalAmount, 0);
-    const totalScopePaid = scopedPurchases.reduce((acc, p) => acc + p.paidAmount, 0);
-    const totalScopeDue = scopedPurchases.reduce((acc, p) => acc + p.dueAmount, 0);
+    const totalScopePaid = scopedPurchases.reduce((acc, p) => acc + p.totalAmount, 0);
 
     return {
       itemRows,
       supplierRows,
       totalScopeAmount,
       totalScopePaid,
-      totalScopeDue,
     };
-  }, [scopedPurchases, dueSuppliers, lang]);
+  }, [scopedPurchases, lang]);
 
   // Unified searchable list: branch products + Bangladeshi master catalog
   const unifiedCatalog = useMemo(() => {
@@ -436,6 +424,7 @@ export const PurchasesView: React.FC<Props> = ({
         barcode: string;
         category: string;
         unit: string;
+        minStock: number;
         purchasePrice: number;
         sellingPrice: number;
         defaultDiscount: number;
@@ -455,6 +444,7 @@ export const PurchasesView: React.FC<Props> = ({
         barcode: meta.barcode,
         category: p.category,
         unit: p.unit,
+        minStock: p.minStock ?? 5,
         purchasePrice: p.purchasePrice,
         sellingPrice: p.sellingPrice,
         defaultDiscount: meta.defaultDiscount || 0,
@@ -475,6 +465,7 @@ export const PurchasesView: React.FC<Props> = ({
           barcode: item.barcode,
           category: item.category,
           unit: item.unit,
+          minStock: item.minStock ?? 5,
           purchasePrice: item.purchasePrice,
           sellingPrice: item.sellingPrice,
           defaultDiscount: 0,
@@ -509,29 +500,43 @@ export const PurchasesView: React.FC<Props> = ({
   };
 
   const addItemToPurchaseCart = (
-    entry: Omit<PurchaseLineItem, 'qty' | 'qtyText' | 'buyPriceText' | 'sellPriceText' | 'discountText'>
+    entry: Omit<
+      PurchaseLineItem,
+      'qty' | 'qtyText' | 'minStockText' | 'buyPriceText' | 'sellPriceText' | 'discountText'
+    > & { initialQty?: number }
   ) => {
+    const addQty = entry.initialQty && entry.initialQty > 0 ? Number(entry.initialQty.toFixed(2)) : 1;
+    const resolvedMin = Math.max(0, Math.round(entry.minStock ?? 5));
+    const { initialQty: _ignoredQty, ...baseEntry } = entry;
     setPurchaseCart((prev) => {
       const idx = prev.findIndex(
         (i) =>
-          (entry.barcode && i.barcode === entry.barcode) ||
-          i.name.trim().toLowerCase() === entry.name.trim().toLowerCase()
+          (baseEntry.barcode && i.barcode === baseEntry.barcode) ||
+          i.name.trim().toLowerCase() === baseEntry.name.trim().toLowerCase()
       );
       let next: PurchaseLineItem[];
       if (idx >= 0) {
         next = [...prev];
-        const nextQty = Number((next[idx].qty + 1).toFixed(2));
-        next[idx] = { ...next[idx], qty: nextQty, qtyText: String(nextQty) };
+        const nextQty = Number((next[idx].qty + addQty).toFixed(2));
+        next[idx] = {
+          ...next[idx],
+          qty: nextQty,
+          qtyText: String(nextQty),
+          minStock: resolvedMin,
+          minStockText: String(resolvedMin),
+        };
       } else {
         next = [
           ...prev,
           {
-            ...entry,
-            qty: 1,
-            qtyText: '1',
-            buyPriceText: entry.purchasePrice > 0 ? String(entry.purchasePrice) : '',
-            sellPriceText: entry.sellingPrice > 0 ? String(entry.sellingPrice) : '',
-            discountText: entry.defaultDiscount > 0 ? String(entry.defaultDiscount) : '',
+            ...baseEntry,
+            qty: addQty,
+            qtyText: String(addQty),
+            minStock: resolvedMin,
+            minStockText: String(resolvedMin),
+            buyPriceText: baseEntry.purchasePrice > 0 ? String(baseEntry.purchasePrice) : '',
+            sellPriceText: baseEntry.sellingPrice > 0 ? String(baseEntry.sellingPrice) : '',
+            discountText: baseEntry.defaultDiscount > 0 ? String(baseEntry.defaultDiscount) : '',
           },
         ];
       }
@@ -539,8 +544,8 @@ export const PurchasesView: React.FC<Props> = ({
       return next;
     });
 
-    if (entry.company) {
-      setSCompany((prev) => (prev.trim() ? prev : entry.company));
+    if (baseEntry.company) {
+      setSCompany((prev) => (prev.trim() ? prev : baseEntry.company));
     }
     setProductQuery('');
     setShowProductDropdown(false);
@@ -583,6 +588,7 @@ export const PurchasesView: React.FC<Props> = ({
 
     const matched = findMatchByBarcode(store.id, code, products);
     if (matched) {
+      const existingProd = matched.productId ? products.find((p) => p.id === matched.productId) : undefined;
       addItemToPurchaseCart({
         key: matched.productId || matched.catalogItem?.id || code,
         productId: matched.productId,
@@ -592,6 +598,7 @@ export const PurchasesView: React.FC<Props> = ({
         barcode: matched.barcode,
         category: matched.category,
         unit: matched.unit,
+        minStock: existingProd?.minStock ?? matched.catalogItem?.minStock ?? 5,
         purchasePrice: matched.purchasePrice,
         sellingPrice: matched.sellingPrice,
         defaultDiscount: matched.defaultDiscount || 0,
@@ -614,6 +621,8 @@ export const PurchasesView: React.FC<Props> = ({
     setShowManualEntry(false);
     setUnknownName(isReadableProductLabel(code) ? code : '');
     setUnknownCompany(detectedCompany);
+    setUnknownQty('1');
+    setUnknownMinStock('5');
     setUnknownBuyPrice('');
     setUnknownSellPrice('');
     setUnknownDiscount('');
@@ -623,21 +632,24 @@ export const PurchasesView: React.FC<Props> = ({
     }
     onToast(
       lang === 'bn'
-        ? `বারকোড (${code}) পাওয়া গেছে — একবার নাম, ছবি, ক্যাটাগরি ও দাম দিয়ে যোগ করুন`
+        ? `বারকোড (${code}) পাওয়া গেছে — একবার নাম, পরিমাণ, কম স্টক সীমা ও দাম দিয়ে যোগ করুন`
         : `Barcode (${code}) captured — enter details once`,
       'warning'
     );
   };
 
-  const handleAddUnknownOrManualProduct = () => {
-    if (!unknownName.trim()) return;
+  const buildPendingManualLineItem = (): PurchaseLineItem | null => {
+    if (!unknownName.trim()) return null;
+    const qtyVal = parseFlexNumber(unknownQty);
+    const resolvedQty = qtyVal > 0 ? Number(qtyVal.toFixed(2)) : 1;
+    const minVal = unknownMinStock.trim() ? Math.max(0, Math.round(parseFlexNumber(unknownMinStock))) : 5;
     const buy = Math.max(0, parseFlexNumber(unknownBuyPrice));
     const sellRaw = parseFlexNumber(unknownSellPrice);
     const sell = sellRaw > 0 ? sellRaw : Math.round(buy * 1.12);
     const disc = Math.max(0, parseFlexNumber(unknownDiscount));
     const comp =
       unknownCompany.trim() ||
-      (purchaseSource === 'local_market' ? 'লোকাল মার্কেট' : sCompany.trim()) ||
+      (purchaseSource === 'local_market' ? 'খোলা / লোকাল বাজার' : sCompany.trim()) ||
       'বাংলাদেশ স্ট্যান্ডার্ড ব্র্যান্ড';
     const bc = pendingUnknownBarcode || '';
     const resolvedCategory =
@@ -647,21 +659,61 @@ export const PurchasesView: React.FC<Props> = ({
     const resolvedUnit = unknownUnit.trim().slice(0, 30) || (lang === 'bn' ? 'পিস' : 'pcs');
     const cleanImg = unknownImageUrl.trim();
 
-    addItemToPurchaseCart({
+    return {
       key: `new_${bc || generateDocId('pitem')}`,
       name: unknownName.trim(),
       company: comp,
       barcode: bc,
       category: resolvedCategory,
       unit: resolvedUnit,
+      qty: resolvedQty,
+      qtyText: String(resolvedQty),
+      minStock: minVal,
+      minStockText: String(minVal),
       purchasePrice: buy,
+      buyPriceText: buy > 0 ? String(buy) : '',
       sellingPrice: sell,
+      sellPriceText: sell > 0 ? String(sell) : '',
       defaultDiscount: disc,
+      discountText: disc > 0 ? String(disc) : '',
       imageUrl: cleanImg,
       isCustomImage: Boolean(cleanImg),
+    };
+  };
+
+  const handleAddUnknownOrManualProduct = () => {
+    if (!unknownName.trim()) {
+      onToast(lang === 'bn' ? 'পণ্যের নাম লিখুন' : 'Please enter product name', 'warning');
+      return;
+    }
+    const qtyParsed = parseFlexNumber(unknownQty);
+    if (unknownQty.trim() && qtyParsed <= 0) {
+      onToast(
+        lang === 'bn' ? 'ক্রয়ের পরিমাণ ০-এর বেশি হতে হবে (যেমন: ৫, ১০, ২০)' : 'Purchased quantity must be greater than 0',
+        'warning'
+      );
+      return;
+    }
+    const built = buildPendingManualLineItem();
+    if (!built) return;
+
+    addItemToPurchaseCart({
+      key: built.key,
+      name: built.name,
+      company: built.company,
+      barcode: built.barcode,
+      category: built.category,
+      unit: built.unit,
+      initialQty: built.qty,
+      minStock: built.minStock,
+      purchasePrice: built.purchasePrice,
+      sellingPrice: built.sellingPrice,
+      defaultDiscount: built.defaultDiscount,
+      imageUrl: built.imageUrl,
+      isCustomImage: built.isCustomImage,
     });
     if (purchaseSource === 'supplier') {
-      setSCompany((prev) => prev.trim() || comp);
+      setSCompany((prev) => prev.trim() || built.company);
     }
     setPendingUnknownBarcode(null);
     setShowManualEntry(false);
@@ -669,6 +721,8 @@ export const PurchasesView: React.FC<Props> = ({
     setUnknownCompany('');
     setUnknownCategory('others');
     setUnknownCustomCategory('');
+    setUnknownQty('1');
+    setUnknownMinStock('5');
     setUnknownBuyPrice('');
     setUnknownSellPrice('');
     setUnknownDiscount('');
@@ -694,14 +748,37 @@ export const PurchasesView: React.FC<Props> = ({
 
   const handleSavePurchase = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (purchaseCart.some((i) => i.qty <= 0)) {
+    // Auto-include any filled manual product inside the yellow box even if user skipped "তালিকায় যোগ"
+    let effectiveCart = [...purchaseCart];
+    if ((showManualEntry || pendingUnknownBarcode) && unknownName.trim()) {
+      const pendingItem = buildPendingManualLineItem();
+      if (pendingItem) {
+        const dupIdx = effectiveCart.findIndex(
+          (i) => i.name.trim().toLowerCase() === pendingItem.name.trim().toLowerCase()
+        );
+        if (dupIdx >= 0) {
+          const mergedQty = Number((effectiveCart[dupIdx].qty + pendingItem.qty).toFixed(2));
+          effectiveCart[dupIdx] = {
+            ...effectiveCart[dupIdx],
+            qty: mergedQty,
+            qtyText: String(mergedQty),
+            minStock: pendingItem.minStock,
+            minStockText: String(pendingItem.minStock),
+          };
+        } else {
+          effectiveCart.push(pendingItem);
+        }
+      }
+    }
+
+    if (effectiveCart.some((i) => i.qty <= 0)) {
       onToast(
         lang === 'bn' ? 'প্রতিটি পণ্যের পরিমাণ ০-এর বেশি হতে হবে।' : 'Every item quantity must be greater than 0.',
         'warning'
       );
       return;
     }
-    const cartSum = purchaseCart.reduce((acc, i) => acc + i.qty * i.purchasePrice, 0);
+    const cartSum = effectiveCart.reduce((acc, i) => acc + i.qty * i.purchasePrice, 0);
     const parsedTotal = parseFlexNumber(sTotal);
     const tot = parsedTotal > 0 ? parsedTotal : Number(cartSum.toFixed(2)) || 0;
     if (tot <= 0) {
@@ -712,8 +789,9 @@ export const PurchasesView: React.FC<Props> = ({
       return;
     }
 
-    const paid = Math.min(tot, Math.max(0, parseFlexNumber(sPaid)));
-    const due = Math.max(0, Number((tot - paid).toFixed(2)));
+    // Shop owner purchases 100% in cash — zero supplier due
+    const paid = tot;
+    const due = 0;
     const ts = serverTimestamp();
     const batch = writeBatch(db);
 
@@ -728,12 +806,12 @@ export const PurchasesView: React.FC<Props> = ({
       sCompany.trim() ||
       (purchaseSource === 'local_market'
         ? 'লোকাল মার্কেট / খুচরা বাজার'
-        : purchaseCart.find((i) => i.company)?.company || 'স্থানীয় ডিলার / সরবরাহকারী');
+        : effectiveCart.find((i) => i.company)?.company || 'স্থানীয় ডিলার / সরবরাহকারী');
     const resolvedPhone = sPhone.trim() ? bnToEnDigits(sPhone.trim()) : 'N/A';
 
     const itemsSummary =
-      purchaseCart.length > 0
-        ? purchaseCart
+      effectiveCart.length > 0
+        ? effectiveCart
             .map((i) => `${i.name} (${i.qty} ${i.unit} × ৳${i.purchasePrice})`)
             .join(', ')
             .slice(0, 595)
@@ -745,48 +823,11 @@ export const PurchasesView: React.FC<Props> = ({
     }
 
     const { supManagerEmails: mgrEmails, authorizedEmails: authEmails } = getStoreEmailLists(store);
-
-    const existingSup = suppliers.find(
-      (s) =>
-        s.id === selectedExistingSupId ||
-        s.name.toLowerCase() === resolvedSupplierName.toLowerCase() ||
-        (resolvedPhone !== 'N/A' && s.phone === resolvedPhone)
-    );
-    const supId = existingSup ? existingSup.id : generateDocId('sup');
-
-    // ONLY add/keep supplier in Supplier Due Ledger if we actually owe them (dueAmount > 0)!
-    if (existingSup) {
-      const nextSupDue = Number((existingSup.dueAmount + due).toFixed(2));
-      if (nextSupDue <= 0) {
-        batch.delete(doc(db, 'stores', store.id, 'suppliers', supId));
-      } else {
-        batch.update(doc(db, 'stores', store.id, 'suppliers', supId), {
-          totalAmount: Number((existingSup.totalAmount + tot).toFixed(2)),
-          paidAmount: Number((existingSup.paidAmount + paid).toFixed(2)),
-          dueAmount: nextSupDue,
-          updatedAt: ts,
-        });
-      }
-    } else if (due > 0) {
-      batch.set(doc(db, 'stores', store.id, 'suppliers', supId), {
-        ownerUid: store.ownerUid,
-        name: resolvedSupplierName,
-        company: resolvedCompany,
-        phone: resolvedPhone,
-        totalAmount: tot,
-        paidAmount: paid,
-        dueAmount: due,
-        managerEmails: mgrEmails,
-        createdAt: ts,
-        updatedAt: ts,
-      });
-    }
-
     const purId = generateDocId('pur');
     batch.set(doc(db, 'stores', store.id, 'purchases', purId), {
       ownerUid: store.ownerUid,
       date: getTodayISO(0),
-      supplierId: supId,
+      supplierId: '',
       supplierName: resolvedSupplierName,
       company: resolvedCompany,
       phone: resolvedPhone,
@@ -799,16 +840,20 @@ export const PurchasesView: React.FC<Props> = ({
       updatedAt: ts,
     });
 
-    // Automatically update stock, sellingPrice, category, unit & defaultDiscount in Firestore + productMeta
-    purchaseCart.forEach((item) => {
+    // Automatically add / update every purchased product in Stock Products (stores/{storeId}/products) + productMeta
+    effectiveCart.forEach((item) => {
       const existingProd =
         (item.productId ? products.find((p) => p.id === item.productId) : undefined) ||
         products.find((p) => p.name.trim().toLowerCase() === item.name.trim().toLowerCase());
+      const resolvedMinStock = Math.max(0, Math.round(item.minStock ?? 5));
+      const resolvedOrigin: 'brand' | 'local' =
+        purchaseSource === 'local_market' ? 'local' : inferProductOriginType(item.name, item.company);
 
       if (existingProd) {
         const nextStock = Number((existingProd.stock + item.qty).toFixed(2));
         batch.update(doc(db, 'stores', store.id, 'products', existingProd.id), {
           stock: nextStock,
+          minStock: resolvedMinStock,
           category: (item.category || existingProd.category).trim().slice(0, 40),
           unit: (item.unit || existingProd.unit).trim().slice(0, 30),
           purchasePrice: item.purchasePrice > 0 ? item.purchasePrice : existingProd.purchasePrice,
@@ -823,6 +868,7 @@ export const PurchasesView: React.FC<Props> = ({
         const resolvedSell = item.sellingPrice > 0 ? item.sellingPrice : existingProd.sellingPrice;
         const resolvedBuy = item.purchasePrice > 0 ? item.purchasePrice : existingProd.purchasePrice;
         const metaPayload = {
+          productId: existingProd.id,
           name: item.name,
           company: item.company,
           barcode: item.barcode,
@@ -832,7 +878,7 @@ export const PurchasesView: React.FC<Props> = ({
           sellingPrice: resolvedSell,
           imageUrl: imgPatch,
           defaultDiscount: item.defaultDiscount,
-          productType: (purchaseSource === 'local_market' ? 'local' : 'brand') as 'brand' | 'local',
+          productType: resolvedOrigin,
         };
         saveProductMetaOverride(store.id, existingProd.id, metaPayload);
         saveProductMetaOverride(store.id, item.name.trim().toLowerCase(), metaPayload);
@@ -855,7 +901,7 @@ export const PurchasesView: React.FC<Props> = ({
           purchasePrice: item.purchasePrice,
           sellingPrice: resolvedSell,
           stock: item.qty,
-          minStock: 5,
+          minStock: resolvedMinStock,
           authorizedEmails: authEmails,
           createdAt: ts,
           updatedAt: ts,
@@ -865,6 +911,7 @@ export const PurchasesView: React.FC<Props> = ({
         }
         const newImgPatch = item.isCustomImage ? item.imageUrl : '';
         const metaPayload = {
+          productId: newProdId,
           name: item.name,
           company: item.company,
           barcode: item.barcode,
@@ -874,7 +921,7 @@ export const PurchasesView: React.FC<Props> = ({
           sellingPrice: resolvedSell,
           imageUrl: newImgPatch,
           defaultDiscount: item.defaultDiscount,
-          productType: (purchaseSource === 'local_market' ? 'local' : 'brand') as 'brand' | 'local',
+          productType: resolvedOrigin,
         };
         saveProductMetaOverride(store.id, newProdId, metaPayload);
         saveProductMetaOverride(store.id, item.name.trim().toLowerCase(), metaPayload);
@@ -896,104 +943,39 @@ export const PurchasesView: React.FC<Props> = ({
         items: itemsSummary,
         totalAmount: tot,
         paidAmount: paid,
-        dueAmount: due,
+        dueAmount: 0,
       });
       setShowModal(false);
       setPurchaseSource('supplier');
-      setSelectedExistingSupId('');
       setSName('');
       setSCompany('');
       setSPhone('');
       setSItemsNote('');
       setSTotal('');
-      setSPaid('');
       setPurchaseCart([]);
       setPendingUnknownBarcode(null);
       setShowManualEntry(false);
+      setUnknownName('');
+      setUnknownCompany('');
+      setUnknownQty('1');
+      setUnknownMinStock('5');
+      setUnknownBuyPrice('');
+      setUnknownSellPrice('');
+      setUnknownDiscount('');
       setUnknownImageUrl('');
       onToast(
-        due === 0
-          ? lang === 'bn'
-            ? 'নগদ ক্রয় ও স্টক যোগ হয়েছে (বাকি না থাকায় সাপ্লায়ার খাতায় রাখা হয়নি)'
-            : 'Cash purchase & stock saved!'
-          : lang === 'bn'
-          ? 'বাকি ক্রয়, স্টক ও সাপ্লায়ার খাতা আপডেট হয়েছে!'
-          : 'Credit purchase, stock & supplier ledger updated!'
+        lang === 'bn'
+          ? 'নগদ ক্রয় সংরক্ষিত ও স্টক প্রোডাক্ট লিস্টে যোগ হয়েছে!'
+          : 'Cash purchase saved & synced to Stock Products!'
       );
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `stores/${store.id}/purchases/${purId}`);
     }
   };
 
-  const handlePaySupplierDue = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!payingSupplier) return;
-    const amt = Math.min(payingSupplier.dueAmount, parseFlexNumber(payAmt));
-    if (amt <= 0) return;
-
-    const ts = serverTimestamp();
-    const batch = writeBatch(db);
-    const nextDue = Math.max(0, Number((payingSupplier.dueAmount - amt).toFixed(2)));
-
-    if (nextDue <= 0) {
-      // Fully paid -> automatically remove supplier from due ledger!
-      batch.delete(doc(db, 'stores', store.id, 'suppliers', payingSupplier.id));
-    } else {
-      batch.update(doc(db, 'stores', store.id, 'suppliers', payingSupplier.id), {
-        paidAmount: Number((payingSupplier.paidAmount + amt).toFixed(2)),
-        dueAmount: nextDue,
-        updatedAt: ts,
-      });
-    }
-    try {
-      await batch.commit();
-      setPayingSupplier(null);
-      setPayAmt('');
-      onToast(
-        nextDue <= 0
-          ? lang === 'bn'
-            ? 'সম্পূর্ণ টাকা পরিশোধ হয়েছে — সাপ্লায়ার তালিকা থেকে সরানো হয়েছে'
-            : 'Supplier fully paid and removed from due list'
-          : lang === 'bn'
-          ? 'সাপ্লায়ার বাকি পরিশোধ হয়েছে'
-          : 'Supplier due paid'
-      );
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `stores/${store.id}/suppliers/${payingSupplier.id}`);
-    }
-  };
-
-  const handleRemoveSupplier = async (sup: Supplier) => {
-    const batch = writeBatch(db);
-    batch.delete(doc(db, 'stores', store.id, 'suppliers', sup.id));
-    try {
-      await batch.commit();
-      setPinRemoveSupTarget(null);
-      onToast(lang === 'bn' ? `${sup.name}-কে সাপ্লায়ার তালিকা থেকে সরানো হয়েছে` : 'Supplier removed');
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `stores/${store.id}/suppliers/${sup.id}`);
-    }
-  };
-
   const handleDeletePurchaseEntry = async (pur: Purchase) => {
-    const ts = serverTimestamp();
     const batch = writeBatch(db);
     batch.delete(doc(db, 'stores', store.id, 'purchases', pur.id));
-
-    const sup = suppliers.find((s) => s.id === pur.supplierId);
-    if (sup && pur.dueAmount > 0) {
-      const nextDue = Math.max(0, Number((sup.dueAmount - pur.dueAmount).toFixed(2)));
-      if (nextDue <= 0) {
-        batch.delete(doc(db, 'stores', store.id, 'suppliers', sup.id));
-      } else {
-        batch.update(doc(db, 'stores', store.id, 'suppliers', sup.id), {
-          totalAmount: Math.max(0, Number((sup.totalAmount - pur.totalAmount).toFixed(2))),
-          paidAmount: Math.max(0, Number((sup.paidAmount - pur.paidAmount).toFixed(2))),
-          dueAmount: nextDue,
-          updatedAt: ts,
-        });
-      }
-    }
 
     try {
       await batch.commit();
@@ -1006,32 +988,29 @@ export const PurchasesView: React.FC<Props> = ({
 
   return (
     <div className="space-y-5">
-      {/* Top Summary Dashboard */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      {/* Top Summary Dashboard (Cash-Only Purchases — No Supplier Due Card) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div className="bg-gradient-to-br from-blue-600 to-indigo-700 text-white border-2 border-blue-400 rounded-2xl p-4 shadow-sm">
           <div className="text-xs font-bold text-blue-100">
             {lang === 'bn' ? 'মাসিক ক্রয় (অটো যোগ)' : 'Monthly Purchase (Auto)'}
           </div>
           <div className="mt-1.5 text-2xl font-extrabold tabular-nums">{formatMoney(currentMonthTotal)}</div>
           <div className="mt-1 text-[11px] font-semibold text-blue-100 tabular-nums">
-            {lang === 'bn' ? `আজ: ${formatMoney(todayTotalAmount)} · মোট: ${formatMoney(totalPurchased)}` : `Today: ${formatMoney(todayTotalAmount)}`}
-          </div>
-        </div>
-
-        <div className="bg-gradient-to-br from-red-600 to-rose-700 text-white border-2 border-red-400 rounded-2xl p-4 shadow-sm">
-          <div className="text-xs font-bold text-red-100">{lang === 'bn' ? 'সাপ্লায়ার বাকি (দেনা)' : 'Supplier Due'}</div>
-          <div className="mt-1.5 text-2xl font-extrabold tabular-nums">{formatMoney(totalSupplierDue)}</div>
-          <div className="mt-1 text-[11px] font-semibold text-red-100">
-            {lang === 'bn' ? 'শুধুমাত্র বাকি থাকা সাপ্লায়ারদের মোট দেনা' : 'Only suppliers with payable due'}
+            {lang === 'bn'
+              ? `আজ: ${formatMoney(todayTotalAmount)} · সর্বমোট: ${formatMoney(totalPurchased)}`
+              : `Today: ${formatMoney(todayTotalAmount)} · Total: ${formatMoney(totalPurchased)}`}
           </div>
         </div>
 
         <div className="bg-gradient-to-br from-emerald-600 to-teal-700 text-white border-2 border-emerald-400 rounded-2xl p-4 flex items-center justify-between gap-3 shadow-sm">
           <div>
             <div className="text-xs font-bold text-emerald-100">
-              {lang === 'bn' ? 'বাকি পাওনাদার সাপ্লায়ার' : 'Due Suppliers'}
+              {lang === 'bn' ? 'মোট নগদ ক্রয় এন্ট্রি' : 'Total Cash Purchases'}
             </div>
-            <div className="mt-1 text-2xl font-extrabold tabular-nums">{dueSuppliers.length}</div>
+            <div className="mt-1 text-2xl font-extrabold tabular-nums">{effectivePurchases.length}</div>
+            <div className="mt-0.5 text-[11px] font-semibold text-emerald-100 tabular-nums">
+              {lang === 'bn' ? `আজ: ${todayPurchases.length} টি ক্রয়` : `Today: ${todayPurchases.length} entries`}
+            </div>
           </div>
           {canManagePurchases ? (
             <button
@@ -1041,6 +1020,8 @@ export const PurchasesView: React.FC<Props> = ({
                 setShowManualEntry(false);
                 setUnknownName('');
                 setUnknownCompany('');
+                setUnknownQty('1');
+                setUnknownMinStock('5');
                 setUnknownImageUrl('');
                 setShowModal(true);
               }}
@@ -1065,11 +1046,10 @@ export const PurchasesView: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Sub-Tabs */}
+      {/* Sub-Tabs (No Supplier Due Tab) */}
       <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-slate-200/80 border border-slate-300 w-fit">
         {(
           [
-            { id: 'suppliers', bn: `সাপ্লায়ার বাকি (${dueSuppliers.length})`, en: `Due Suppliers (${dueSuppliers.length})` },
             { id: 'daily_monthly', bn: 'দৈনিক ও মাসিক (অটো)', en: 'Daily & Monthly (Auto)' },
             { id: 'auto_summary', bn: 'অটো সামারি (আইটেম ও সাপ্লায়ার)', en: 'Auto Summary' },
             { id: 'history', bn: `ক্রয়ের ইতিহাস (${effectivePurchases.length})`, en: `History (${effectivePurchases.length})` },
@@ -1088,69 +1068,7 @@ export const PurchasesView: React.FC<Props> = ({
         ))}
       </div>
 
-      {/* TAB 1: Due Suppliers Only */}
-      {subTab === 'suppliers' && (
-        <div className="bg-white border-2 border-slate-200 rounded-2xl overflow-hidden divide-y divide-slate-100">
-          <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 flex-wrap">
-            <div className="text-xs font-bold text-slate-700">
-              {lang === 'bn'
-                ? 'শুধুমাত্র যাদের কাছে দোকানের বাকি (দেনা) আছে তাদের তালিকা — টাকা শোধ করলে অটো সরে যাবে'
-                : 'Showing only suppliers with payable due — paid-off suppliers are automatically removed'}
-            </div>
-          </div>
-
-          {dueSuppliers.length === 0 ? (
-            <div className="p-8 text-center text-sm text-slate-500">
-              {lang === 'bn'
-                ? 'কোনো সাপ্লায়ারের কাছে বাকি নেই। সকল দেনা পরিশোধিত!'
-                : 'No supplier dues remaining!'}
-            </div>
-          ) : (
-            dueSuppliers.map((s) => (
-              <div key={s.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50">
-                <div className="min-w-0 flex-1">
-                  <div className="text-sm font-bold text-slate-900 break-words">
-                    {s.name} <span className="font-semibold text-indigo-700">· {s.company}</span>
-                  </div>
-                  <div className="text-xs text-slate-500 tabular-nums mt-0.5">
-                    {s.phone} · {lang === 'bn' ? 'মোট' : 'Total'}: {formatMoney(s.totalAmount)} · {lang === 'bn' ? 'জমা' : 'Paid'}: {formatMoney(s.paidAmount)}
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 flex-wrap shrink-0">
-                  <span className="text-sm font-extrabold tabular-nums text-red-600 mr-1">
-                    {lang === 'bn' ? 'দেনা:' : 'Due:'} {formatMoney(s.dueAmount)}
-                  </span>
-                  {canManagePurchases && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPayingSupplier(s);
-                          setPayAmt(String(s.dueAmount));
-                        }}
-                        className="min-h-[36px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
-                      >
-                        {lang === 'bn' ? 'পরিশোধ' : 'Pay Due'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPinRemoveSupTarget(s)}
-                        title={lang === 'bn' ? 'পিন দিয়ে সাপ্লায়ার সরান' : 'Remove supplier (PIN)'}
-                        className="min-h-[36px] px-2.5 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold flex items-center gap-1"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>{lang === 'bn' ? 'সরান' : 'Remove'}</span>
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-      )}
-
-      {/* TAB 2: Auto Daily Close + Auto Monthly Accumulation */}
+      {/* TAB 1: Auto Daily Close + Auto Monthly Accumulation */}
       {subTab === 'daily_monthly' && (
         <div className="space-y-4">
           {/* Today's Open Daily Purchase Box */}
@@ -1168,23 +1086,17 @@ export const PurchasesView: React.FC<Props> = ({
             </div>
 
             <div className="p-4 space-y-3">
-              <div className="grid grid-cols-3 gap-2 text-xs">
+              <div className="grid grid-cols-2 gap-2.5 text-xs">
                 <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
-                  <div className="text-[11px] text-slate-500">{lang === 'bn' ? 'আজকের মোট ক্রয়' : 'Today Total'}</div>
+                  <div className="text-[11px] text-slate-500">{lang === 'bn' ? 'আজকের মোট নগদ ক্রয়' : 'Today Total Cash'}</div>
                   <div className="font-extrabold text-slate-900 text-sm tabular-nums mt-0.5">
                     {formatMoney(todayTotalAmount)}
                   </div>
                 </div>
                 <div className="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
-                  <div className="text-[11px] text-emerald-800">{lang === 'bn' ? 'আজ পরিশোধ' : 'Today Paid'}</div>
+                  <div className="text-[11px] text-emerald-800">{lang === 'bn' ? 'আজকের ক্রয় সংখ্যা' : 'Today Entries'}</div>
                   <div className="font-extrabold text-emerald-700 text-sm tabular-nums mt-0.5">
-                    {formatMoney(todayPurchases.reduce((s, p) => s + p.paidAmount, 0))}
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-xl bg-red-50/70 border border-red-200">
-                  <div className="text-[11px] text-red-800">{lang === 'bn' ? 'আজকের বাকি' : 'Today Due'}</div>
-                  <div className="font-extrabold text-red-700 text-sm tabular-nums mt-0.5">
-                    {formatMoney(todayPurchases.reduce((s, p) => s + p.dueAmount, 0))}
+                    {todayPurchases.length} {lang === 'bn' ? 'টি চালান' : 'entries'}
                   </div>
                 </div>
               </div>
@@ -1205,8 +1117,8 @@ export const PurchasesView: React.FC<Props> = ({
                       </div>
                       <div className="text-right shrink-0 tabular-nums">
                         <div className="font-extrabold text-slate-900">{formatMoney(p.totalAmount)}</div>
-                        <div className={`text-[10px] font-bold ${p.dueAmount > 0 ? 'text-red-600' : 'text-emerald-700'}`}>
-                          {p.dueAmount > 0 ? `${lang === 'bn' ? 'বাকি' : 'Due'}: ${formatMoney(p.dueAmount)}` : lang === 'bn' ? 'নগদ শোধ' : 'Paid'}
+                        <div className="text-[10px] font-bold text-emerald-700">
+                          {lang === 'bn' ? 'নগদ শোধ' : 'Cash Paid'}
                         </div>
                       </div>
                     </div>
@@ -1238,18 +1150,16 @@ export const PurchasesView: React.FC<Props> = ({
             </div>
 
             <div className="p-4 space-y-4">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
                 <div className="p-3 rounded-xl bg-indigo-600 text-white">
-                  <div className="text-[11px] text-indigo-100">{lang === 'bn' ? 'মাসের মোট ক্রয়' : 'Monthly Total'}</div>
+                  <div className="text-[11px] text-indigo-100">{lang === 'bn' ? 'মাসের মোট নগদ ক্রয়' : 'Monthly Total'}</div>
                   <div className="text-base font-extrabold tabular-nums mt-0.5">{formatMoney(monthStats.total)}</div>
                 </div>
                 <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200">
-                  <div className="text-[11px] text-emerald-800">{lang === 'bn' ? 'মাসের পরিশোধ' : 'Monthly Paid'}</div>
-                  <div className="text-base font-extrabold text-emerald-700 tabular-nums mt-0.5">{formatMoney(monthStats.paid)}</div>
-                </div>
-                <div className="p-3 rounded-xl bg-red-50 border border-red-200">
-                  <div className="text-[11px] text-red-800">{lang === 'bn' ? 'মাসের বাকি' : 'Monthly Due'}</div>
-                  <div className="text-base font-extrabold text-red-700 tabular-nums mt-0.5">{formatMoney(monthStats.due)}</div>
+                  <div className="text-[11px] text-emerald-800">{lang === 'bn' ? 'মোট ক্রয় চালান' : 'Purchase Entries'}</div>
+                  <div className="text-base font-extrabold text-emerald-700 tabular-nums mt-0.5">
+                    {monthPurchases.length} {lang === 'bn' ? 'টি' : 'entries'}
+                  </div>
                 </div>
                 <div className="p-3 rounded-xl bg-slate-100 border border-slate-200">
                   <div className="text-[11px] text-slate-600">{lang === 'bn' ? 'অটো-ক্লোজড দিন' : 'Auto-Closed Days'}</div>
@@ -1294,8 +1204,8 @@ export const PurchasesView: React.FC<Props> = ({
                           </div>
                           <div className="text-right shrink-0 tabular-nums">
                             <div className="text-xs font-extrabold text-slate-900">{formatMoney(day.total)}</div>
-                            <div className="text-[10px] text-slate-500">
-                              {lang === 'bn' ? 'বাকি:' : 'Due:'} {formatMoney(day.due)}
+                            <div className="text-[10px] font-semibold text-emerald-700">
+                              {lang === 'bn' ? 'নগদ শোধ' : 'Cash Paid'}
                             </div>
                           </div>
                         </button>
@@ -1313,7 +1223,7 @@ export const PurchasesView: React.FC<Props> = ({
                                 <div className="text-right shrink-0 tabular-nums">
                                   <div className="font-bold text-slate-900">{formatMoney(p.totalAmount)}</div>
                                   <div className="text-[10px] text-emerald-700">
-                                    {lang === 'bn' ? 'শোধ' : 'Paid'}: {formatMoney(p.paidAmount)}
+                                    {lang === 'bn' ? 'নগদ শোধ' : 'Cash Paid'}
                                   </div>
                                 </div>
                               </div>
@@ -1416,9 +1326,8 @@ export const PurchasesView: React.FC<Props> = ({
               </div>
 
               <div className="font-bold text-slate-700 tabular-nums">
-                {lang === 'bn' ? 'মোট ক্রয়:' : 'Total:'} <span className="text-indigo-700">{formatMoney(autoSummaryData.totalScopeAmount)}</span> ·{' '}
-                {lang === 'bn' ? 'শোধ:' : 'Paid:'} <span className="text-emerald-700">{formatMoney(autoSummaryData.totalScopePaid)}</span> ·{' '}
-                {lang === 'bn' ? 'বাকি:' : 'Due:'} <span className="text-red-600">{formatMoney(autoSummaryData.totalScopeDue)}</span>
+                {lang === 'bn' ? 'মোট নগদ ক্রয়:' : 'Total Cash:'}{' '}
+                <span className="text-indigo-700">{formatMoney(autoSummaryData.totalScopeAmount)}</span>
               </div>
             </div>
           </div>
@@ -1514,14 +1423,7 @@ export const PurchasesView: React.FC<Props> = ({
                             {lang === 'bn' ? 'মোট ক্রয়:' : 'Total:'} {formatMoney(row.totalAmount)}
                           </div>
                           <div className="text-[11px] font-semibold text-emerald-700">
-                            {lang === 'bn' ? 'শোধ:' : 'Paid:'} {formatMoney(row.paidAmount)}
-                            {row.liveDue > 0 ? (
-                              <span className="text-red-600 ml-2">
-                                · {lang === 'bn' ? 'বর্তমান দেনা:' : 'Live Due:'} {formatMoney(row.liveDue)}
-                              </span>
-                            ) : (
-                              <span className="text-slate-400 ml-2">· {lang === 'bn' ? 'বাকি নেই' : 'Cleared'}</span>
-                            )}
+                            {lang === 'bn' ? 'নগদ পরিশোধ' : 'Cash Paid'}
                           </div>
                         </div>
                       </div>
@@ -1534,7 +1436,7 @@ export const PurchasesView: React.FC<Props> = ({
         </div>
       )}
 
-      {/* TAB 4: Purchase History */}
+      {/* TAB 3: Purchase History */}
       {subTab === 'history' && (
         <div className="bg-white border-2 border-slate-200 rounded-2xl overflow-hidden divide-y divide-slate-100">
           {effectivePurchases.length === 0 ? (
@@ -1560,9 +1462,8 @@ export const PurchasesView: React.FC<Props> = ({
                     <div className="flex items-center gap-3 shrink-0">
                       <div className="text-right">
                         <div className="text-sm font-bold tabular-nums">{formatMoney(p.totalAmount)}</div>
-                        <div className={`text-xs tabular-nums ${p.dueAmount > 0 ? 'text-red-600 font-semibold' : 'text-emerald-700'}`}>
-                          {lang === 'bn' ? 'জমা' : 'Paid'}: {formatMoney(p.paidAmount)}
-                          {p.dueAmount > 0 ? ` · ${lang === 'bn' ? 'বাকি' : 'Due'}: ${formatMoney(p.dueAmount)}` : ''}
+                        <div className="text-xs tabular-nums text-emerald-700 font-semibold">
+                          {lang === 'bn' ? 'নগদ পরিশোধ' : 'Cash Paid'}
                         </div>
                       </div>
                       {canManagePurchases && (
@@ -1697,6 +1598,7 @@ export const PurchasesView: React.FC<Props> = ({
                                 barcode: item.barcode,
                                 category: item.category,
                                 unit: item.unit,
+                                minStock: item.minStock,
                                 purchasePrice: item.purchasePrice,
                                 sellingPrice: item.sellingPrice,
                                 defaultDiscount: item.defaultDiscount,
@@ -1769,7 +1671,7 @@ export const PurchasesView: React.FC<Props> = ({
                         className="min-h-[36px] px-2.5 rounded-lg border border-amber-300 bg-white text-xs"
                       />
                     </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                       <div>
                         <label className="block text-[10px] text-amber-900 mb-0.5">{lang === 'bn' ? 'ক্যাটাগরি' : 'Category'}</label>
                         <select
@@ -1797,15 +1699,28 @@ export const PurchasesView: React.FC<Props> = ({
                         )}
                       </div>
                       <div>
-                        <label className="block text-[10px] text-amber-900 mb-0.5">{lang === 'bn' ? 'একক (বাংলা/ইংরেজি)' : 'Unit'}</label>
+                        <label className="block text-[10px] text-amber-900 mb-0.5">{lang === 'bn' ? 'একক (কেজি/পিস/প্যাকেট/বোতল)' : 'Unit'}</label>
                         <input
                           type="text"
                           list="pur-units-list"
                           maxLength={30}
                           value={unknownUnit}
                           onChange={(e) => setUnknownUnit(e.target.value)}
-                          placeholder={lang === 'bn' ? 'পিস / কেজি / pcs' : 'pcs / kg'}
+                          placeholder={lang === 'bn' ? 'কেজি / পিস / প্যাকেট / বোতল' : 'kg / pcs / pack / bottle'}
                           className="w-full min-h-[34px] px-2 rounded-lg border border-amber-300 bg-white text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-amber-950 mb-0.5">
+                          {lang === 'bn' ? `ক্রয়ের পরিমাণ (${unknownUnit || 'পিস'}) *` : `Purchased Qty (${unknownUnit || 'pcs'}) *`}
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={unknownQty}
+                          onChange={(e) => setUnknownQty(sanitizeFlexDecimalInput(e.target.value))}
+                          placeholder={lang === 'bn' ? 'যেমন: ১০ বা 10' : 'e.g. 10'}
+                          className="w-full min-h-[34px] px-2 rounded-lg border-2 border-emerald-400 bg-white text-xs font-bold tabular-nums"
                         />
                       </div>
                       <div>
@@ -1828,6 +1743,19 @@ export const PurchasesView: React.FC<Props> = ({
                           onChange={(e) => setUnknownSellPrice(sanitizeFlexDecimalInput(e.target.value))}
                           placeholder={lang === 'bn' ? 'যেমন: ১২০ বা 120' : '0'}
                           className="w-full min-h-[34px] px-2 rounded-lg border border-amber-300 bg-white text-xs tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-amber-950 mb-0.5">
+                          {lang === 'bn' ? 'কম স্টক সতর্ক সীমা' : 'Low Stock Alert'}
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={unknownMinStock}
+                          onChange={(e) => setUnknownMinStock(sanitizeFlexDecimalInput(e.target.value))}
+                          placeholder={lang === 'bn' ? 'যেমন: ৫ বা 5' : 'e.g. 5'}
+                          className="w-full min-h-[34px] px-2 rounded-lg border border-amber-400 bg-white text-xs font-bold tabular-nums"
                         />
                       </div>
                     </div>
@@ -2076,6 +2004,23 @@ export const PurchasesView: React.FC<Props> = ({
                             />
                           </div>
                           <div>
+                            <label className="block text-slate-500 mb-0.5">{lang === 'bn' ? 'কম স্টক সতর্ক সীমা' : 'Low Stock Alert'}</label>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              value={item.minStockText}
+                              onChange={(e) => {
+                                const clean = sanitizeFlexDecimalInput(e.target.value);
+                                updateCartQtyOrPrice(idx, {
+                                  minStockText: clean,
+                                  minStock: Math.max(0, Math.round(parseFlexNumber(clean))),
+                                });
+                              }}
+                              placeholder="5"
+                              className="w-full min-h-[32px] px-2 rounded-lg border border-amber-300 bg-amber-50/40 text-xs font-bold text-amber-900 tabular-nums"
+                            />
+                          </div>
+                          <div>
                             <label className="block text-slate-500 mb-0.5">{lang === 'bn' ? 'বিক্রয়ে ছাড় (৳)' : 'Sale Discount'}</label>
                             <input
                               type="text"
@@ -2086,7 +2031,7 @@ export const PurchasesView: React.FC<Props> = ({
                                 updateCartQtyOrPrice(idx, { discountText: clean, defaultDiscount: parseFlexNumber(clean) });
                               }}
                               placeholder="0"
-                              className="w-full min-h-[32px] px-2 rounded-lg border border-amber-300 bg-amber-50/40 text-xs font-bold text-amber-800 tabular-nums"
+                              className="w-full min-h-[32px] px-2 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-700 tabular-nums"
                             />
                           </div>
                         </div>
@@ -2125,7 +2070,6 @@ export const PurchasesView: React.FC<Props> = ({
                       type="button"
                       onClick={() => {
                         setPurchaseSource('local_market');
-                        setSelectedExistingSupId('');
                         setSName('লোকাল মার্কেট');
                         setSCompany('লোকাল মার্কেট / খুচরা বাজার');
                         setSPhone('N/A');
@@ -2140,35 +2084,6 @@ export const PurchasesView: React.FC<Props> = ({
                     </button>
                   </div>
                 </div>
-
-                {purchaseSource === 'supplier' && dueSuppliers.length > 0 && (
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      {lang === 'bn' ? 'পূর্বের বাকি থাকা সাপ্লায়ার বাছাই (বা নিচে নতুন লিখুন)' : 'Pick Existing Due Supplier'}
-                    </label>
-                    <select
-                      value={selectedExistingSupId}
-                      onChange={(e) => {
-                        const id = e.target.value;
-                        setSelectedExistingSupId(id);
-                        const sup = dueSuppliers.find((s) => s.id === id);
-                        if (sup) {
-                          setSName(sup.name);
-                          setSCompany(sup.company);
-                          setSPhone(sup.phone);
-                        }
-                      }}
-                      className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white text-xs font-medium"
-                    >
-                      <option value="">{lang === 'bn' ? '-- নতুন ডিলার / সাপ্লায়ার --' : '-- New Supplier --'}</option>
-                      {dueSuppliers.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name} ({s.company}) · {lang === 'bn' ? 'দেনা:' : 'Due:'} {formatMoney(s.dueAmount)}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
@@ -2185,10 +2100,7 @@ export const PurchasesView: React.FC<Props> = ({
                       type="text"
                       required
                       value={sName}
-                      onChange={(e) => {
-                        setSName(e.target.value);
-                        if (selectedExistingSupId) setSelectedExistingSupId('');
-                      }}
+                      onChange={(e) => setSName(e.target.value)}
                       placeholder={purchaseSource === 'local_market' ? 'যেমন: লোকাল মার্কেট / কারওয়ান বাজার' : 'যেমন: আব্দুল করিম'}
                       className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white text-sm"
                     />
@@ -2236,34 +2148,19 @@ export const PurchasesView: React.FC<Props> = ({
                 />
               )}
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    {lang === 'bn' ? 'মোট বিল (৳) *' : 'Total Bill (৳) *'}
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    required
-                    value={sTotal}
-                    onChange={(e) => setSTotal(sanitizeFlexDecimalInput(e.target.value))}
-                    placeholder={lang === 'bn' ? 'যেমন: ৫০০ বা 500' : 'Total'}
-                    className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm font-bold tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    {lang === 'bn' ? 'পরিশোধ (৳)' : 'Paid (৳)'}
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    value={sPaid}
-                    onChange={(e) => setSPaid(sanitizeFlexDecimalInput(e.target.value))}
-                    placeholder={lang === 'bn' ? 'বাকি থাকলে কম লিখুন' : 'Paid'}
-                    className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm font-bold tabular-nums"
-                  />
-                </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {lang === 'bn' ? 'মোট ক্রয় বিল (৳ — নগদ পরিশোধ) *' : 'Total Cash Bill (৳) *'}
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  required
+                  value={sTotal}
+                  onChange={(e) => setSTotal(sanitizeFlexDecimalInput(e.target.value))}
+                  placeholder={lang === 'bn' ? 'যেমন: ৫০০ বা 500' : 'Total'}
+                  className="w-full min-h-[42px] px-3 rounded-xl border border-emerald-300 bg-emerald-50/30 text-sm font-bold tabular-nums"
+                />
               </div>
 
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
@@ -2296,34 +2193,6 @@ export const PurchasesView: React.FC<Props> = ({
         </Suspense>
       )}
 
-      {payingSupplier && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={() => setPayingSupplier(null)}>
-          <div className="w-full sm:max-w-sm bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 overflow-hidden" onClick={(e) => e.stopPropagation()}>
-            <div className="px-5 py-4 border-b border-slate-200 flex justify-between items-center">
-              <h3 className="text-sm font-bold">{payingSupplier.name}</h3>
-              <button onClick={() => setPayingSupplier(null)} className="w-8 h-8 rounded-lg">✕</button>
-            </div>
-            <form onSubmit={handlePaySupplierDue} className="p-5 space-y-4">
-              <div className="text-xs text-slate-600">
-                {lang === 'bn' ? 'বাকি' : 'Due'}: <strong className="text-red-600 tabular-nums">{formatMoney(payingSupplier.dueAmount)}</strong>
-              </div>
-              <input
-                type="text"
-                inputMode="decimal"
-                required
-                value={payAmt}
-                onChange={(e) => setPayAmt(sanitizeFlexDecimalInput(e.target.value))}
-                placeholder={lang === 'bn' ? 'টাকা লিখুন (বাংলা/EN)' : 'Amount'}
-                className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm font-bold tabular-nums"
-              />
-              <button type="submit" className="w-full min-h-[42px] rounded-xl bg-emerald-600 text-white text-xs font-bold">
-                {lang === 'bn' ? 'পরিশোধ করুন (শোধ হলে খাতা থেকে সরবে)' : 'Confirm Payment'}
-              </button>
-            </form>
-          </div>
-        </div>
-      )}
-
       <datalist id="pur-units-list">
         {UNITS.map((u) => (
           <option key={u} value={u} />
@@ -2349,38 +2218,23 @@ export const PurchasesView: React.FC<Props> = ({
       />
 
       <PinConfirmModal
-        open={Boolean(pinRemoveSupTarget || pinDeletePurTarget)}
+        open={Boolean(pinDeletePurTarget)}
         expectedPin={store.ownerPin || ''}
         lang={lang}
-        title={
-          pinRemoveSupTarget
-            ? lang === 'bn'
-              ? 'সাপ্লায়ার ডিলিট যাচাই'
-              : 'Remove Supplier (PIN)'
-            : lang === 'bn'
-            ? 'ক্রয় এন্ট্রি ডিলিট যাচাই'
-            : 'Delete Purchase (PIN)'
-        }
+        title={lang === 'bn' ? 'ক্রয় এন্ট্রি ডিলিট যাচাই' : 'Delete Purchase (PIN)'}
         description={
-          pinRemoveSupTarget
-            ? lang === 'bn'
-              ? `"${pinRemoveSupTarget.name}" সাপ্লায়ারকে তালিকা থেকে সরাতে মালিকের পুঁজি ও লাভের গোপন পিন দিন।`
-              : `Enter Owner PIN to remove supplier "${pinRemoveSupTarget.name}".`
-            : pinDeletePurTarget
+          pinDeletePurTarget
             ? lang === 'bn'
               ? `"${pinDeletePurTarget.supplierName}" (${formatMoney(pinDeletePurTarget.totalAmount)}) ক্রয় এন্ট্রি মুছতে মালিকের পুঁজি ও লাভের গোপন পিন দিন।`
               : `Enter Owner PIN to delete purchase entry.`
             : undefined
         }
         onConfirm={async () => {
-          if (pinRemoveSupTarget) {
-            await handleRemoveSupplier(pinRemoveSupTarget);
-          } else if (pinDeletePurTarget) {
+          if (pinDeletePurTarget) {
             await handleDeletePurchaseEntry(pinDeletePurTarget);
           }
         }}
         onCancel={() => {
-          setPinRemoveSupTarget(null);
           setPinDeletePurTarget(null);
         }}
       />

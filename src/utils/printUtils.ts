@@ -48,36 +48,98 @@ export function isRunningInsideIframe(): boolean {
 }
 
 function escapeHtmlAttr(str: string): string {
-  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function isSafeHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw, window.location.href);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function isSafeImageDataUrl(raw: string): boolean {
+  return /^data:image\/(png|jpe?g|gif|webp|bmp|avif);base64,/i.test(raw.trim());
+}
+
+function sanitizeClonedPrintTree(root: HTMLElement): void {
+  const blockedTags = 'script, iframe, object, embed, applet, base, meta, link, form';
+  root.querySelectorAll(blockedTags).forEach((el) => el.remove());
+
+  const elements: Element[] = [root, ...Array.from(root.querySelectorAll('*'))];
+  for (const el of elements) {
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase();
+      const val = attr.value.trim();
+
+      if (name.startsWith('on') || name === 'srcdoc') {
+        el.removeAttribute(attr.name);
+        continue;
+      }
+
+      if (name === 'href' || name === 'src' || name === 'xlink:href' || name === 'action' || name === 'formaction') {
+        if (!val || val.startsWith('#')) continue;
+        if (name === 'src' && isSafeImageDataUrl(val)) continue;
+        if (name === 'href' && /^(mailto:|tel:)/i.test(val)) continue;
+        if (!isSafeHttpUrl(val)) {
+          el.removeAttribute(attr.name);
+        }
+      }
+    }
+  }
 }
 
 const dataUrlCache = new Map<string, string>();
 
 async function toDataUrlIfPossible(src: string): Promise<string> {
-  if (!src || src.startsWith('data:')) return src;
-  const cached = dataUrlCache.get(src);
+  const trimmed = src.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('data:')) {
+    return isSafeImageDataUrl(trimmed) ? trimmed : '';
+  }
+  if (!isSafeHttpUrl(trimmed)) return '';
+
+  const cached = dataUrlCache.get(trimmed);
   if (cached) return cached;
 
   try {
-    const absUrl = new URL(src, window.location.href).href;
+    const absUrl = new URL(trimmed, window.location.href).href;
     const res = await fetch(absUrl);
     if (!res.ok) return absUrl;
     const blob = await res.blob();
+    if (!blob.type.startsWith('image/') || blob.type.toLowerCase().includes('svg')) {
+      return absUrl;
+    }
     const dataUrl = await new Promise<string>((resolve) => {
       const reader = new FileReader();
-      reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : absUrl);
+      reader.onloadend = () => {
+        const out = typeof reader.result === 'string' ? reader.result : absUrl;
+        resolve(isSafeImageDataUrl(out) ? out : absUrl);
+      };
       reader.onerror = () => resolve(absUrl);
       reader.readAsDataURL(blob);
     });
-    dataUrlCache.set(src, dataUrl);
+    dataUrlCache.set(trimmed, dataUrl);
     return dataUrl;
   } catch {
     try {
-      return new URL(src, window.location.href).href;
+      const absUrl = new URL(trimmed, window.location.href).href;
+      return isSafeHttpUrl(absUrl) ? absUrl : '';
     } catch {
-      return src;
+      return '';
     }
   }
+}
+
+function sanitizeInlineCss(css: string): string {
+  return css.replace(/<\/style/gi, '<\\/style');
 }
 
 function collectDocumentStylesHtml(): string {
@@ -92,22 +154,24 @@ function collectDocumentStylesHtml(): string {
           const cssText = Array.from(rules)
             .map((r) => r.cssText)
             .join('\n');
-          inlineCssParts.push(cssText);
+          inlineCssParts.push(sanitizeInlineCss(cssText));
           return;
         }
       } catch {
         // Cross-origin stylesheet (e.g. Google Fonts)
       }
-      if (sheet.href) {
+      if (sheet.href && isSafeHttpUrl(sheet.href)) {
         externalLinks.push(`<link rel="stylesheet" href="${escapeHtmlAttr(sheet.href)}" />`);
       }
     });
   } catch {
     // Fallback to raw style tags
-    document.querySelectorAll('style').forEach((s) => inlineCssParts.push(s.innerHTML));
+    document.querySelectorAll('style').forEach((s) => inlineCssParts.push(sanitizeInlineCss(s.innerHTML)));
     document.querySelectorAll('link[rel="stylesheet"]').forEach((l) => {
       const href = (l as HTMLLinkElement).href;
-      if (href) externalLinks.push(`<link rel="stylesheet" href="${escapeHtmlAttr(href)}" />`);
+      if (href && isSafeHttpUrl(href)) {
+        externalLinks.push(`<link rel="stylesheet" href="${escapeHtmlAttr(href)}" />`);
+      }
     });
   }
 
@@ -124,8 +188,9 @@ export async function buildStandalonePrintHtml(options: {
   const { sourceEl, title, paperSize, lang, autoTriggerPrint = true } = options;
 
   const clone = sourceEl.cloneNode(true) as HTMLElement;
-  // Remove id to avoid collisions and reset constraining classes
+  // Remove id to avoid collisions and sanitize cloned markup before rendering
   clone.removeAttribute('id');
+  sanitizeClonedPrintTree(clone);
 
   // Inline local images as base64 data URLs so blob tabs & iframes render logos reliably
   const imgs = Array.from(clone.querySelectorAll('img'));
@@ -134,7 +199,11 @@ export async function buildStandalonePrintHtml(options: {
       const rawSrc = img.getAttribute('src') || img.src;
       if (rawSrc) {
         const resolved = await toDataUrlIfPossible(rawSrc);
-        img.setAttribute('src', resolved);
+        if (resolved) {
+          img.setAttribute('src', resolved);
+        } else {
+          img.removeAttribute('src');
+        }
       }
     })
   );
@@ -656,13 +725,19 @@ export async function renderElementToPngFallback(sourceEl: HTMLElement): Promise
     const h = Math.max(200, Math.round(rect.height || 600));
     const clone = sourceEl.cloneNode(true) as HTMLElement;
     clone.removeAttribute('id');
+    sanitizeClonedPrintTree(clone);
 
     const imgs = Array.from(clone.querySelectorAll('img'));
     await Promise.all(
       imgs.map(async (img) => {
         const rawSrc = img.getAttribute('src') || img.src;
         if (rawSrc) {
-          img.setAttribute('src', await toDataUrlIfPossible(rawSrc));
+          const resolved = await toDataUrlIfPossible(rawSrc);
+          if (resolved) {
+            img.setAttribute('src', resolved);
+          } else {
+            img.removeAttribute('src');
+          }
         }
       })
     );

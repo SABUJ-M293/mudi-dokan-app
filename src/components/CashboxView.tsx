@@ -350,6 +350,7 @@ export const CashboxView: React.FC<Props> = ({
   useEffect(() => {
     setMode(isExpensesView ? 'expense' : 'in');
     setHistoryFilter('all');
+    setViewScope('open');
     if (isExpensesView) {
       setDraftRows([makeBlankRow(), makeBlankRow(), makeBlankRow()]);
     } else {
@@ -412,20 +413,46 @@ export const CashboxView: React.FC<Props> = ({
     [openEntries]
   );
 
-  const dailyExpenseTotal = openEntries
-    .filter((e) => e.kind === 'daily_expense')
-    .reduce((a, e) => a + e.amount, 0);
-  const monthlyExpenseTotal = openEntries
-    .filter((e) => e.kind === 'monthly_expense')
-    .reduce((a, e) => a + e.amount, 0);
+  const openDailyEntries = openEntries.filter((e) => e.kind === 'daily_expense');
+  const openMonthlyEntries = openEntries.filter((e) => e.kind === 'monthly_expense');
+  const dailyExpenseTotal = openDailyEntries.reduce((a, e) => a + e.amount, 0);
+  const monthlyExpenseTotal = openMonthlyEntries.reduce((a, e) => a + e.amount, 0);
   const capitalOutTotal = openEntries
     .filter((e) => e.kind === 'capital_out')
     .reduce((a, e) => a + e.amount, 0);
   const openTotalOut = dailyExpenseTotal + monthlyExpenseTotal + capitalOutTotal;
 
+  const todayShopExpensesTotal = parsedEntries
+    .filter((e) => (e.kind === 'daily_expense' || e.kind === 'monthly_expense') && e.date === today)
+    .reduce((a, e) => a + e.amount, 0);
+
+  const allTimeShopExpensesTotal = parsedEntries
+    .filter((e) => e.kind === 'daily_expense' || e.kind === 'monthly_expense')
+    .reduce((a, e) => a + e.amount, 0);
+
   const allTimeExpensesTotal = parsedEntries
     .filter((e) => e.type === 'out')
     .reduce((a, e) => a + e.amount, 0);
+
+  const viewOpenEntriesCount = useMemo(
+    () =>
+      openEntries.filter((e) =>
+        isExpensesView
+          ? e.kind === 'daily_expense' || e.kind === 'monthly_expense'
+          : e.kind === 'in' || e.kind === 'capital_out'
+      ).length,
+    [openEntries, isExpensesView]
+  );
+
+  const viewAllEntriesCount = useMemo(
+    () =>
+      parsedEntries.filter((e) =>
+        isExpensesView
+          ? e.kind === 'daily_expense' || e.kind === 'monthly_expense'
+          : e.kind === 'in' || e.kind === 'capital_out'
+      ).length,
+    [parsedEntries, isExpensesView]
+  );
 
   const [normalizedFromDate, normalizedToDate] = useMemo(() => {
     const a = voucherFromDate || today;
@@ -473,6 +500,11 @@ export const CashboxView: React.FC<Props> = ({
 
   const displayedTotalOut = useMemo(
     () => displayedEntries.filter(({ entry }) => entry.type === 'out').reduce((s, { entry }) => s + entry.amount, 0),
+    [displayedEntries]
+  );
+
+  const displayedTotalIn = useMemo(
+    () => displayedEntries.filter(({ entry }) => entry.type === 'in').reduce((s, { entry }) => s + entry.amount, 0),
     [displayedEntries]
   );
 
@@ -874,68 +906,92 @@ export const CashboxView: React.FC<Props> = ({
 
   return (
     <div className="space-y-6">
-      {/* Live Cashbox Summary Breakdown */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        <div className="col-span-2 lg:col-span-1 bg-gradient-to-br from-amber-500 to-orange-600 text-white rounded-2xl p-4 sm:p-5">
-          <div className="text-xs font-semibold opacity-90 flex items-center gap-1.5">
-            <Wallet className="w-4 h-4" />
-            <span>{lang === 'bn' ? 'বর্তমান ক্যাশ বক্স' : 'Current Cash Box'}</span>
+      {/* Live Summary Breakdown: Cashbox vs Daily & Monthly Expenses */}
+      {isExpensesView ? (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          <div className="col-span-2 lg:col-span-1 bg-gradient-to-br from-orange-500 to-rose-600 text-white rounded-2xl p-4 sm:p-5">
+            <div className="text-xs font-semibold opacity-90 flex items-center gap-1.5">
+              <Receipt className="w-4 h-4" />
+              <span>{lang === 'bn' ? 'দৈনিক খরচ (চলতি)' : 'Daily Expenses (Open)'}</span>
+            </div>
+            <div className="mt-2 text-2xl font-bold tabular-nums">{formatMoney(dailyExpenseTotal)}</div>
+            <div className="mt-1 text-[11px] opacity-90 tabular-nums">
+              {openDailyEntries.length} {lang === 'bn' ? 'টি দৈনিক এন্ট্রি' : 'daily entries'}
+            </div>
           </div>
-          <div className="mt-2 text-2xl font-bold tabular-nums">{formatMoney(currentBalance)}</div>
-          <div className="mt-1 text-[11px] opacity-90 tabular-nums">
-            {lang === 'bn' ? 'মোট জমা − মোট খরচ' : 'Total In − Total Expense'}
+          <div className="bg-white border border-rose-200 rounded-2xl p-4">
+            <div className="text-xs font-semibold text-rose-700">
+              {lang === 'bn' ? 'মাসিক খরচ (চলতি)' : 'Monthly Expenses (Open)'}
+            </div>
+            <div className="mt-1.5 text-xl font-bold text-rose-700 tabular-nums">{formatMoney(monthlyExpenseTotal)}</div>
+            <div className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+              {openMonthlyEntries.length} {lang === 'bn' ? 'টি মাসিক এন্ট্রি' : 'monthly entries'}
+            </div>
+          </div>
+          <div className="bg-white border border-orange-200 rounded-2xl p-4">
+            <div className="text-xs font-semibold text-orange-700">
+              {lang === 'bn' ? 'আজকের মোট খরচ' : 'Today Expenses'}
+            </div>
+            <div className="mt-1.5 text-xl font-bold text-slate-900 tabular-nums">
+              {formatMoney(todayShopExpensesTotal)}
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-500 tabular-nums">{formatDotDate(today)}</div>
+          </div>
+          <div className="bg-white border border-slate-200 rounded-2xl p-4">
+            <div className="text-xs font-semibold text-slate-600">
+              {lang === 'bn' ? 'সর্বমোট দোকান খরচ' : 'Total Shop Expenses'}
+            </div>
+            <div className="mt-1.5 text-xl font-bold text-slate-900 tabular-nums">
+              {formatMoney(allTimeShopExpensesTotal)}
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+              {closedCycles.length} {lang === 'bn' ? 'বার ক্লোজ করা হয়েছে' : 'closed periods'}
+            </div>
           </div>
         </div>
-        <div className="bg-white border border-orange-200 rounded-2xl p-4">
-          <div className="text-xs font-semibold text-orange-700">
-            {lang === 'bn' ? 'চলতি হিসাব খরচ (ক্লোজের পর)' : 'Open Cycle Expense'}
+      ) : (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          <div className="col-span-2 lg:col-span-1 bg-gradient-to-br from-amber-500 to-orange-600 text-white rounded-2xl p-4 sm:p-5">
+            <div className="text-xs font-semibold opacity-90 flex items-center gap-1.5">
+              <Wallet className="w-4 h-4" />
+              <span>{lang === 'bn' ? 'বর্তমান ক্যাশ বক্স' : 'Current Cash Box'}</span>
+            </div>
+            <div className="mt-2 text-2xl font-bold tabular-nums">{formatMoney(currentBalance)}</div>
+            <div className="mt-1 text-[11px] opacity-90 tabular-nums">
+              {lang === 'bn' ? 'মোট জমা − মোট খরচ' : 'Total In − Total Expense'}
+            </div>
           </div>
-          <div className="mt-1.5 text-xl font-bold text-rose-700 tabular-nums">{formatMoney(openTotalOut)}</div>
-          <div className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
-            {openOutEntries.length} {lang === 'bn' ? 'টি এন্ট্রি' : 'entries'}
+          <div className="bg-white border border-orange-200 rounded-2xl p-4">
+            <div className="text-xs font-semibold text-orange-700">
+              {lang === 'bn' ? 'চলতি হিসাব খরচ (ক্লোজের পর)' : 'Open Cycle Expense'}
+            </div>
+            <div className="mt-1.5 text-xl font-bold text-rose-700 tabular-nums">{formatMoney(openTotalOut)}</div>
+            <div className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+              {openOutEntries.length} {lang === 'bn' ? 'টি এন্ট্রি' : 'entries'}
+            </div>
           </div>
-        </div>
-        <div className="bg-white border border-rose-200 rounded-2xl p-4">
-          <div className="text-xs font-semibold text-rose-700">
-            {lang === 'bn' ? 'আজকের মোট খরচ' : 'Today Expenses'}
+          <div className="bg-white border border-rose-200 rounded-2xl p-4">
+            <div className="text-xs font-semibold text-rose-700">
+              {lang === 'bn' ? 'আজকের মোট খরচ' : 'Today Expenses'}
+            </div>
+            <div className="mt-1.5 text-xl font-bold text-slate-900 tabular-nums">
+              {formatMoney(
+                parsedEntries
+                  .filter((e) => e.type === 'out' && e.date === today)
+                  .reduce((a, e) => a + e.amount, 0)
+              )}
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-500 tabular-nums">{formatDotDate(today)}</div>
           </div>
-          <div className="mt-1.5 text-xl font-bold text-slate-900 tabular-nums">
-            {formatMoney(
-              parsedEntries
-                .filter((e) => e.type === 'out' && e.date === today)
-                .reduce((a, e) => a + e.amount, 0)
-            )}
+          <div className="bg-white border border-slate-200 rounded-2xl p-4">
+            <div className="text-xs font-semibold text-slate-600">
+              {lang === 'bn' ? 'সর্বমোট দোকান খরচ' : 'Total Expenses (All)'}
+            </div>
+            <div className="mt-1.5 text-xl font-bold text-slate-900 tabular-nums">{formatMoney(allTimeExpensesTotal)}</div>
+            <div className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+              {closedCycles.length} {lang === 'bn' ? 'বার ক্লোজ করা হয়েছে' : 'closed periods'}
+            </div>
           </div>
-          <div className="mt-0.5 text-[11px] text-slate-500 tabular-nums">{formatDotDate(today)}</div>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-2xl p-4">
-          <div className="text-xs font-semibold text-slate-600">
-            {lang === 'bn' ? 'সর্বমোট দোকান খরচ' : 'Total Expenses (All)'}
-          </div>
-          <div className="mt-1.5 text-xl font-bold text-slate-900 tabular-nums">{formatMoney(allTimeExpensesTotal)}</div>
-          <div className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
-            {closedCycles.length} {lang === 'bn' ? 'বার ক্লোজ করা হয়েছে' : 'closed periods'}
-          </div>
-        </div>
-      </div>
-
-      {!isExpensesView && onOpenExpenses && (
-        <div className="bg-orange-50/80 border border-orange-200 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2">
-          <div className="text-xs sm:text-sm font-semibold text-orange-950 flex items-center gap-2">
-            <Receipt className="w-4 h-4 text-orange-600 shrink-0" />
-            <span>
-              {lang === 'bn'
-                ? 'দৈনিক ও মাসিক খরচের হিসাব আলাদা সেকশনে নেওয়া হয়েছে'
-                : 'Daily & Monthly expenses now have a dedicated section'}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenExpenses}
-            className="min-h-[36px] px-3.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold whitespace-nowrap"
-          >
-            {lang === 'bn' ? 'দৈনিক ও মাসিক খরচের হিসাব দেখুন →' : 'Open Expenses →'}
-          </button>
         </div>
       )}
 
@@ -1153,12 +1209,22 @@ export const CashboxView: React.FC<Props> = ({
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">
-                  {lang === 'bn' ? 'দোকান খরচের হিসাব ও ভাউচার' : 'Shop Expense Ledger & Vouchers'}
+                  {isExpensesView
+                    ? lang === 'bn'
+                      ? 'দোকান খরচের হিসাব ও ভাউচার'
+                      : 'Shop Expense Ledger & Vouchers'
+                    : lang === 'bn'
+                    ? 'ক্যাশ বক্স লেনদেন ইতিহাস'
+                    : 'Cash Box Ledger'}
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  {lang === 'bn'
-                    ? 'তারিখ অনুযায়ী আপডেট ভাউচার তৈরি করুন অথবা হিসাব ক্লোজ করে পুরোনো আর্কাইভে সংরক্ষণ করুন'
-                    : 'Generate date-range voucher or close current period into the archive'}
+                  {isExpensesView
+                    ? lang === 'bn'
+                      ? 'তারিখ অনুযায়ী আপডেট ভাউচার তৈরি করুন অথবা হিসাব ক্লোজ করে পুরোনো আর্কাইভে সংরক্ষণ করুন'
+                      : 'Generate date-range voucher or close current period into the archive'
+                    : lang === 'bn'
+                    ? 'ক্যাশে জমা ও মূলধন আউটের তারিখভিত্তিক তালিকা ও ভাউচার'
+                    : 'Date-wise cash in and capital out ledger & vouchers'}
                 </p>
               </div>
               <div className="flex items-center gap-2 flex-wrap">
@@ -1170,17 +1236,19 @@ export const CashboxView: React.FC<Props> = ({
                   <FileText className="w-3.5 h-3.5" />
                   <span>{lang === 'bn' ? 'তারিখ অনুযায়ী ভাউচার' : 'Date Range Voucher'}</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCloseDateInput(today);
-                    setShowClosePeriodModal(true);
-                  }}
-                  className="min-h-[36px] px-3 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold flex items-center gap-1.5 shrink-0"
-                >
-                  <Archive className="w-3.5 h-3.5" />
-                  <span>{lang === 'bn' ? 'হিসাব ক্লোজ ও সামারি ভাউচার' : 'Close & Summary Voucher'}</span>
-                </button>
+                {isExpensesView && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCloseDateInput(today);
+                      setShowClosePeriodModal(true);
+                    }}
+                    className="min-h-[36px] px-3 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold flex items-center gap-1.5 shrink-0"
+                  >
+                    <Archive className="w-3.5 h-3.5" />
+                    <span>{lang === 'bn' ? 'হিসাব ক্লোজ ও সামারি ভাউচার' : 'Close & Summary Voucher'}</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1194,7 +1262,7 @@ export const CashboxView: React.FC<Props> = ({
                     viewScope === 'open' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  {lang === 'bn' ? `চলতি হিসাব (${openEntries.length})` : `Open (${openEntries.length})`}
+                  {lang === 'bn' ? `চলতি হিসাব (${viewOpenEntriesCount})` : `Open (${viewOpenEntriesCount})`}
                 </button>
                 <button
                   type="button"
@@ -1203,18 +1271,20 @@ export const CashboxView: React.FC<Props> = ({
                     viewScope === 'all' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  {lang === 'bn' ? `সব এন্ট্রি (${parsedEntries.length})` : `All (${parsedEntries.length})`}
+                  {lang === 'bn' ? `সব এন্ট্রি (${viewAllEntriesCount})` : `All (${viewAllEntriesCount})`}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setViewScope('closed')}
-                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors flex items-center gap-1 ${
-                    viewScope === 'closed' ? 'bg-rose-700 text-white' : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <History className="w-3 h-3" />
-                  <span>{lang === 'bn' ? `পুরোনো আর্কাইভ (${closedCycles.length})` : `Archive (${closedCycles.length})`}</span>
-                </button>
+                {isExpensesView && (
+                  <button
+                    type="button"
+                    onClick={() => setViewScope('closed')}
+                    className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors flex items-center gap-1 ${
+                      viewScope === 'closed' ? 'bg-rose-700 text-white' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <History className="w-3 h-3" />
+                    <span>{lang === 'bn' ? `পুরোনো আর্কাইভ (${closedCycles.length})` : `Archive (${closedCycles.length})`}</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1313,9 +1383,20 @@ export const CashboxView: React.FC<Props> = ({
                     </button>
                   ))}
                 </div>
-                <div className="text-xs font-bold text-rose-700 tabular-nums">
-                  {lang === 'bn' ? 'মোট খরচ:' : 'Total Out:'} {formatMoney(displayedTotalOut)}
-                </div>
+                {isExpensesView ? (
+                  <div className="text-xs font-bold text-rose-700 tabular-nums">
+                    {lang === 'bn' ? 'মোট খরচ:' : 'Total Expense:'} {formatMoney(displayedTotalOut)}
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-3 text-xs font-bold tabular-nums">
+                    <span className="text-emerald-700">
+                      {lang === 'bn' ? 'মোট জমা:' : 'In:'} {formatMoney(displayedTotalIn)}
+                    </span>
+                    <span className="text-purple-700">
+                      {lang === 'bn' ? 'আউট:' : 'Out:'} {formatMoney(displayedTotalOut)}
+                    </span>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1459,15 +1540,30 @@ export const CashboxView: React.FC<Props> = ({
                     ))}
                   </tbody>
                   <tfoot>
-                    <tr className="bg-slate-50 border-t-2 border-slate-200 font-extrabold text-xs sm:text-sm">
-                      <td colSpan={3} className="py-2.5 px-3 text-right text-slate-800">
-                        {lang === 'bn' ? 'সর্বমোট খরচ:' : 'Total Expenses:'}
-                      </td>
-                      <td className="py-2.5 px-3 text-right text-rose-700 tabular-nums whitespace-nowrap">
-                        {formatMoney(displayedTotalOut)}
-                      </td>
-                      <td />
-                    </tr>
+                    {isExpensesView ? (
+                      <tr className="bg-slate-50 border-t-2 border-slate-200 font-extrabold text-xs sm:text-sm">
+                        <td colSpan={3} className="py-2.5 px-3 text-right text-slate-800">
+                          {lang === 'bn' ? 'সর্বমোট খরচ:' : 'Total Expenses:'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right text-rose-700 tabular-nums whitespace-nowrap">
+                          {formatMoney(displayedTotalOut)}
+                        </td>
+                        <td />
+                      </tr>
+                    ) : (
+                      <tr className="bg-slate-50 border-t-2 border-slate-200 font-extrabold text-xs sm:text-sm">
+                        <td colSpan={3} className="py-2.5 px-3 text-right text-slate-800">
+                          {lang === 'bn' ? 'মোট জমা / মূলধন আউট:' : 'Total In / Out:'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">
+                          <span className="text-emerald-700">+{formatMoney(displayedTotalIn)}</span>
+                          {displayedTotalOut > 0 && (
+                            <span className="text-purple-700 ml-2">−{formatMoney(displayedTotalOut)}</span>
+                          )}
+                        </td>
+                        <td />
+                      </tr>
+                    )}
                   </tfoot>
                 </table>
               )}
