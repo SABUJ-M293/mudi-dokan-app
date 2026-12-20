@@ -177,73 +177,93 @@ export const VoucherModal: React.FC<Props> = ({ voucher, store, lang, onClose, o
               </div>
 
               <div className="overflow-x-auto">
-                <table className="w-full border-collapse border-t border-b border-dashed border-slate-300">
+                <table className="w-full border-collapse border border-dashed border-slate-300">
                   <thead>
-                    <tr className="text-[11px] font-semibold text-slate-700 border-b border-slate-200">
-                      <th className="py-1.5 pr-2 text-left">{lang === 'bn' ? 'পণ্য' : 'Item'}</th>
-                      <th className="py-1.5 px-1.5 text-right whitespace-nowrap">{lang === 'bn' ? 'পরিমাণ' : 'Qty'}</th>
-                      <th className="py-1.5 px-1.5 text-right whitespace-nowrap">{lang === 'bn' ? 'দর' : 'Price'}</th>
-                      <th className="py-1.5 px-1.5 text-right whitespace-nowrap">{lang === 'bn' ? 'ছাড়' : 'Disc'}</th>
-                      <th className="py-1.5 pl-1.5 text-right whitespace-nowrap">{lang === 'bn' ? 'মোট' : 'Total'}</th>
+                    <tr className="text-[10.5px] font-bold text-slate-700 bg-slate-50/70 border-b border-dashed border-slate-300">
+                      <th className="py-1.5 px-1.5 text-left border-r border-dashed border-slate-300">{lang === 'bn' ? 'পণ্য' : 'Item'}</th>
+                      <th className="py-1.5 px-1 text-right whitespace-nowrap border-r border-dashed border-slate-300">{lang === 'bn' ? 'পরিমাণ' : 'Qty'}</th>
+                      <th className="py-1.5 px-1 text-right whitespace-nowrap border-r border-dashed border-slate-300">{lang === 'bn' ? 'দর' : 'Price'}</th>
+                      <th className="py-1.5 px-1 text-right whitespace-nowrap border-r border-dashed border-slate-300">{lang === 'bn' ? 'ছাড়' : 'Disc'}</th>
+                      <th className="py-1.5 px-1.5 text-right whitespace-nowrap">{lang === 'bn' ? 'মোট' : 'Total'}</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody>
                     {voucher.items.map((item, idx) => (
-                      <tr key={idx}>
-                        <td className="py-1.5 pr-2 font-medium text-slate-900 break-words">{item.name}</td>
-                        <td className="py-1.5 px-1.5 text-right tabular-nums whitespace-nowrap">
+                      <tr key={idx} className="border-b border-dashed border-slate-200">
+                        <td className="py-1.5 px-1.5 font-medium text-slate-900 break-words border-r border-dashed border-slate-300">{item.name}</td>
+                        <td className="py-1.5 px-1 text-right tabular-nums whitespace-nowrap border-r border-dashed border-slate-300">
                           {item.qty} {item.unit}
                         </td>
-                        <td className="py-1.5 px-1.5 text-right tabular-nums whitespace-nowrap">{formatMoney(item.price)}</td>
-                        <td className="py-1.5 px-1.5 text-right tabular-nums whitespace-nowrap text-slate-500">
+                        <td className="py-1.5 px-1 text-right tabular-nums whitespace-nowrap border-r border-dashed border-slate-300">{formatMoney(item.price)}</td>
+                        <td className="py-1.5 px-1 text-right tabular-nums whitespace-nowrap text-slate-500 border-r border-dashed border-slate-300">
                           {item.itemDiscount ? formatMoney(item.itemDiscount) : '—'}
                         </td>
-                        <td className="py-1.5 pl-1.5 text-right font-semibold tabular-nums whitespace-nowrap">{formatMoney(item.total)}</td>
+                        <td className="py-1.5 px-1.5 text-right font-semibold tabular-nums whitespace-nowrap">{formatMoney(item.total)}</td>
                       </tr>
                     ))}
                   </tbody>
+                  <tfoot className="border-t border-dashed border-slate-300">
+                    <tr className="text-slate-600">
+                      <td className="py-1 px-1.5 border-r border-dashed border-slate-300">{lang === 'bn' ? 'উপ-মোট' : 'Subtotal'}</td>
+                      <td className="border-r border-dashed border-slate-300" />
+                      <td className="border-r border-dashed border-slate-300" />
+                      <td className="border-r border-dashed border-slate-300" />
+                      <td className="py-1 px-1.5 text-right tabular-nums whitespace-nowrap">{formatMoney(voucher.subtotal)}</td>
+                    </tr>
+                    {voucher.discount > 0 && (
+                      <tr className="text-slate-600">
+                        <td className="py-1 px-1.5 border-r border-dashed border-slate-300">{lang === 'bn' ? 'মোট ছাড়' : 'Total Discount'}</td>
+                        <td className="border-r border-dashed border-slate-300" />
+                        <td className="border-r border-dashed border-slate-300" />
+                        <td className="border-r border-dashed border-slate-300" />
+                        <td className="py-1 px-1.5 text-right tabular-nums whitespace-nowrap">-{formatMoney(voucher.discount)}</td>
+                      </tr>
+                    )}
+                    <tr className="text-xs font-extrabold text-slate-900 border-t border-dashed border-slate-300 bg-slate-50/60">
+                      <td className="py-1.5 px-1.5 border-r border-dashed border-slate-300">{lang === 'bn' ? 'সর্বমোট বিল' : 'Grand Total'}</td>
+                      <td className="border-r border-dashed border-slate-300" />
+                      <td className="border-r border-dashed border-slate-300" />
+                      <td className="border-r border-dashed border-slate-300" />
+                      <td className="py-1.5 px-1.5 text-right tabular-nums whitespace-nowrap">{formatMoney(voucher.total)}</td>
+                    </tr>
+                    <tr className="text-emerald-700 font-bold">
+                      <td className="py-1 px-1.5 border-r border-dashed border-slate-300">{lang === 'bn' ? 'জমা / পরিশোধ' : 'Paid'}</td>
+                      <td className="border-r border-dashed border-slate-300" />
+                      <td className="border-r border-dashed border-slate-300" />
+                      <td className="border-r border-dashed border-slate-300" />
+                      <td className="py-1 px-1.5 text-right tabular-nums whitespace-nowrap">{formatMoney(voucher.paid)}</td>
+                    </tr>
+                    {voucher.due > 0 && (
+                      <tr className="text-red-600 font-bold">
+                        <td className="py-1 px-1.5 border-r border-dashed border-slate-300">
+                          {typeof voucher.totalLedgerDue === 'number'
+                            ? lang === 'bn'
+                              ? 'এই ভাউচারে বাকি'
+                              : 'Invoice Due'
+                            : lang === 'bn'
+                            ? 'বাকি (পাওনা)'
+                            : 'Due Balance'}
+                        </td>
+                        <td className="border-r border-dashed border-slate-300" />
+                        <td className="border-r border-dashed border-slate-300" />
+                        <td className="border-r border-dashed border-slate-300" />
+                        <td className="py-1 px-1.5 text-right tabular-nums whitespace-nowrap">{formatMoney(voucher.due)}</td>
+                      </tr>
+                    )}
+                    {typeof voucher.totalLedgerDue === 'number' && (
+                      <tr className="text-[11px] font-extrabold text-rose-900 border-t border-dashed border-slate-300">
+                        <td className="py-1.5 px-1.5 border-r border-dashed border-slate-300">{lang === 'bn' ? 'সর্বমোট পাওনা (খাতা)' : 'Total Ledger Due'}</td>
+                        <td className="border-r border-dashed border-slate-300" />
+                        <td className="border-r border-dashed border-slate-300" />
+                        <td className="border-r border-dashed border-slate-300" />
+                        <td className="py-1.5 px-1.5 text-right tabular-nums whitespace-nowrap">{formatMoney(voucher.totalLedgerDue)}</td>
+                      </tr>
+                    )}
+                  </tfoot>
                 </table>
               </div>
 
-              <div className="space-y-1 pt-1">
-                <div className="flex justify-between text-slate-600">
-                  <span>{lang === 'bn' ? 'উপ-মোট' : 'Subtotal'}</span>
-                  <span className="tabular-nums">{formatMoney(voucher.subtotal)}</span>
-                </div>
-                {voucher.discount > 0 && (
-                  <div className="flex justify-between text-slate-600">
-                    <span>{lang === 'bn' ? 'মোট ছাড়' : 'Total Discount'}</span>
-                    <span className="tabular-nums">-{formatMoney(voucher.discount)}</span>
-                  </div>
-                )}
-                <div className="flex justify-between text-sm font-bold text-slate-900 border-t border-slate-200 pt-1">
-                  <span>{lang === 'bn' ? 'সর্বমোট বিল' : 'Grand Total'}</span>
-                  <span className="tabular-nums">{formatMoney(voucher.total)}</span>
-                </div>
-                <div className="flex justify-between text-emerald-700 font-semibold">
-                  <span>{lang === 'bn' ? 'জমা / পরিশোধ' : 'Paid'}</span>
-                  <span className="tabular-nums">{formatMoney(voucher.paid)}</span>
-                </div>
-                {voucher.due > 0 && (
-                  <div className="flex justify-between text-red-600 font-bold">
-                    <span>
-                      {typeof voucher.totalLedgerDue === 'number'
-                        ? lang === 'bn'
-                          ? 'এই ভাউচারে বাকি'
-                          : 'Invoice Due'
-                        : lang === 'bn'
-                        ? 'বাকি (পাওনা)'
-                        : 'Due Balance'}
-                    </span>
-                    <span className="tabular-nums">{formatMoney(voucher.due)}</span>
-                  </div>
-                )}
-                {typeof voucher.totalLedgerDue === 'number' && (
-                  <div className="flex justify-between text-xs font-extrabold text-rose-900 border-t border-dashed border-slate-300 pt-1.5">
-                    <span>{lang === 'bn' ? 'সর্বমোট পাওনা (খাতা)' : 'Total Ledger Due'}</span>
-                    <span className="tabular-nums">{formatMoney(voucher.totalLedgerDue)}</span>
-                  </div>
-                )}
+              <div className="space-y-1 pt-0.5">
                 {voucher.paymentEntries && voucher.paymentEntries.length > 0 && (
                   <div className="mt-1.5 pt-1.5 border-t border-dashed border-slate-200 space-y-0.5 text-[10px] text-slate-600">
                     <div className="font-bold text-slate-700">

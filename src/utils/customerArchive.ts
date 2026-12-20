@@ -12,6 +12,8 @@ export const SYS_PMETA_PREFIX = '__SYS_PMETA__:';
 export const SYS_CMETA_PREFIX = '__SYS_CMETA__:';
 export const SYS_DEMO_TEMP_PREFIX = '__SYS_DEMO_TEMP__:';
 export const SYS_CUSTOM_CAT_PREFIX = '__SYS_CAT__:';
+export const SYS_HIDDEN_CAT_PREFIX = '__SYS_HIDE_CAT__:';
+export const SYS_HIDDEN_CATALOG_PREFIX = '__SYS_HIDE_ITEM__:';
 export const SYS_PUR_FEED_PREFIX = '__SYS_PUR_FEED__:';
 export const SYS_CLEAN_START_PREFIX = '__SYS_CLEAN_START__:';
 
@@ -43,6 +45,9 @@ export interface CashboxClosedCycle {
 const localArchiveKey = (storeId: string) => `mudi_cust_archives_${storeId}`;
 const localCashboxCloseKey = (storeId: string) => `mudi_cashbox_closes_${storeId}`;
 const localCustomCatsKey = (storeId: string) => `mudi_custom_cats_${storeId}`;
+const localHiddenCatsKey = (storeId: string) => `mudi_hidden_cats_${storeId}`;
+const localHiddenCatalogKey = (storeId: string) => `mudi_hidden_catalog_${storeId}`;
+const localCatImagesKey = (storeId: string) => `mudi_cat_images_${storeId}`;
 
 export function isSystemArchiveNote(note: Pick<BusinessNote, 'title'>): boolean {
   return Boolean(
@@ -54,6 +59,8 @@ export function isSystemArchiveNote(note: Pick<BusinessNote, 'title'>): boolean 
         note.title.startsWith(SYS_CMETA_PREFIX) ||
         note.title.startsWith(SYS_DEMO_TEMP_PREFIX) ||
         note.title.startsWith(SYS_CUSTOM_CAT_PREFIX) ||
+        note.title.startsWith(SYS_HIDDEN_CAT_PREFIX) ||
+        note.title.startsWith(SYS_HIDDEN_CATALOG_PREFIX) ||
         note.title.startsWith(SYS_PUR_FEED_PREFIX) ||
         note.title.startsWith(SYS_CLEAN_START_PREFIX))
   );
@@ -643,4 +650,173 @@ export function extractSharedPurchasesFromNotes(storeOwnerUid: string, notes: Bu
     }
   });
   return list.sort((a, b) => b.date.localeCompare(a.date));
+}
+
+function getLocalStringList(key: string): string[] {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function extractHiddenCategoriesFromNotes(storeId: string, notes: BusinessNote[]): string[] {
+  const set = new Set<string>(getLocalStringList(localHiddenCatsKey(storeId)));
+  notes.forEach((n) => {
+    if (!n.title || !n.title.startsWith(SYS_HIDDEN_CAT_PREFIX)) return;
+    const catId = n.title.slice(SYS_HIDDEN_CAT_PREFIX.length).trim();
+    if (catId) set.add(catId);
+  });
+  return Array.from(set);
+}
+
+export async function syncHiddenCategoryNote(
+  store: Pick<
+    StoreConfig,
+    'id' | 'ownerUid' | 'ownerEmail' | 'coOwnerEmails' | 'managerEmails' | 'salesmanEmails' | 'authorizedEmails'
+  >,
+  catId: string
+): Promise<void> {
+  const cleanId = catId.trim().slice(0, 60);
+  if (!store?.id || !cleanId) return;
+  try {
+    const curr = getLocalStringList(localHiddenCatsKey(store.id));
+    if (!curr.includes(cleanId)) {
+      localStorage.setItem(localHiddenCatsKey(store.id), JSON.stringify([...curr, cleanId]));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  try {
+    const authEmails = Array.from(
+      new Set(
+        [
+          store.ownerEmail,
+          ...(store.coOwnerEmails || []),
+          ...(store.managerEmails || []),
+          ...(store.salesmanEmails || []),
+          ...(store.authorizedEmails || []),
+        ]
+          .map((e) => (e || '').trim().toLowerCase())
+          .filter(Boolean)
+      )
+    ).slice(0, 30);
+    const ts = serverTimestamp();
+    const noteRef = doc(db, 'stores', store.id, 'notes', `__sys_hcat_${safeDocSlug(cleanId.toLowerCase())}`);
+    const noteTitle = `${SYS_HIDDEN_CAT_PREFIX}${cleanId}`.slice(0, 155);
+    const noteContent = JSON.stringify({ id: cleanId }).slice(0, 990);
+    const noteDate = new Date().toISOString().slice(0, 10);
+    try {
+      await updateDoc(noteRef, { title: noteTitle, content: noteContent, date: noteDate, done: true, updatedAt: ts });
+    } catch {
+      await setDoc(noteRef, {
+        ownerUid: store.ownerUid,
+        title: noteTitle,
+        content: noteContent,
+        date: noteDate,
+        done: true,
+        authorizedEmails: authEmails,
+        createdAt: ts,
+        updatedAt: ts,
+      });
+    }
+  } catch {
+    // non-fatal hidden category sync fallback
+  }
+}
+
+export function extractHiddenCatalogIdsFromNotes(storeId: string, notes: BusinessNote[]): string[] {
+  const set = new Set<string>(getLocalStringList(localHiddenCatalogKey(storeId)));
+  notes.forEach((n) => {
+    if (!n.title || !n.title.startsWith(SYS_HIDDEN_CATALOG_PREFIX)) return;
+    const itemId = n.title.slice(SYS_HIDDEN_CATALOG_PREFIX.length).trim();
+    if (itemId) set.add(itemId);
+  });
+  return Array.from(set);
+}
+
+export async function syncHiddenCatalogItemNote(
+  store: Pick<
+    StoreConfig,
+    'id' | 'ownerUid' | 'ownerEmail' | 'coOwnerEmails' | 'managerEmails' | 'salesmanEmails' | 'authorizedEmails'
+  >,
+  itemId: string
+): Promise<void> {
+  const cleanId = itemId.trim().slice(0, 100);
+  if (!store?.id || !cleanId) return;
+  try {
+    const curr = getLocalStringList(localHiddenCatalogKey(store.id));
+    if (!curr.includes(cleanId)) {
+      localStorage.setItem(localHiddenCatalogKey(store.id), JSON.stringify([...curr, cleanId]));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  try {
+    const authEmails = Array.from(
+      new Set(
+        [
+          store.ownerEmail,
+          ...(store.coOwnerEmails || []),
+          ...(store.managerEmails || []),
+          ...(store.salesmanEmails || []),
+          ...(store.authorizedEmails || []),
+        ]
+          .map((e) => (e || '').trim().toLowerCase())
+          .filter(Boolean)
+      )
+    ).slice(0, 30);
+    const ts = serverTimestamp();
+    const noteRef = doc(db, 'stores', store.id, 'notes', `__sys_hitem_${safeDocSlug(cleanId.toLowerCase())}`);
+    const noteTitle = `${SYS_HIDDEN_CATALOG_PREFIX}${cleanId}`.slice(0, 155);
+    const noteContent = JSON.stringify({ id: cleanId }).slice(0, 990);
+    const noteDate = new Date().toISOString().slice(0, 10);
+    try {
+      await updateDoc(noteRef, { title: noteTitle, content: noteContent, date: noteDate, done: true, updatedAt: ts });
+    } catch {
+      await setDoc(noteRef, {
+        ownerUid: store.ownerUid,
+        title: noteTitle,
+        content: noteContent,
+        date: noteDate,
+        done: true,
+        authorizedEmails: authEmails,
+        createdAt: ts,
+        updatedAt: ts,
+      });
+    }
+  } catch {
+    // non-fatal hidden catalog item sync fallback
+  }
+}
+
+export function getCategoryImageOverrides(storeId: string): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(localCatImagesKey(storeId));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveCategoryImageOverride(storeId: string, catId: string, imageUrl: string): void {
+  if (!storeId || !catId) return;
+  try {
+    const curr = getCategoryImageOverrides(storeId);
+    if (!imageUrl.trim()) {
+      delete curr[catId];
+    } else {
+      curr[catId] = imageUrl.trim();
+    }
+    localStorage.setItem(localCatImagesKey(storeId), JSON.stringify(curr));
+  } catch {
+    // ignore storage quota errors
+  }
 }

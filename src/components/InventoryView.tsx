@@ -20,7 +20,13 @@ import { db, handleFirestoreError, OperationType } from '../firebase';
 import { getStoreEmailLists } from '../data/seedStore';
 import {
   extractCustomCategoriesFromNotes,
+  extractHiddenCatalogIdsFromNotes,
+  extractHiddenCategoriesFromNotes,
+  getCategoryImageOverrides,
+  saveCategoryImageOverride,
   syncCustomCategoryNote,
+  syncHiddenCatalogItemNote,
+  syncHiddenCategoryNote,
   syncSharedProductMetaNote,
 } from '../utils/customerArchive';
 import { BusinessNote, Language, Product, Purchase, StoreConfig, Supplier, UserRole } from '../types';
@@ -109,15 +115,24 @@ export const InventoryView: React.FC<Props> = ({
   const [listMode, setListMode] = useState<ListMode>('browse');
 
   const [editing, setEditing] = useState<Product | null>(null);
+  const [editingCatalogItem, setEditingCatalogItem] = useState<MasterGroceryItem | null>(null);
   const [prefillCatalogId, setPrefillCatalogId] = useState<string | null>(null);
   const [showModal, setShowModal] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
   const [showPhotoCamera, setShowPhotoCamera] = useState(false);
+  const [showCatPhotoCamera, setShowCatPhotoCamera] = useState(false);
   const [quickStockInputs, setQuickStockInputs] = useState<Record<string, string>>({});
   const [savingQuickId, setSavingQuickId] = useState<string | null>(null);
   const [visibleCatalogCount, setVisibleCatalogCount] = useState(40);
-  const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
+  const [catMetaVersion, setCatMetaVersion] = useState(0);
+  const [pinAction, setPinAction] = useState<
+    | { kind: 'delete_product'; product: Product }
+    | { kind: 'delete_category'; categoryId: string; title: string }
+    | { kind: 'hide_catalog'; item: MasterGroceryItem }
+    | null
+  >(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const catFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setVisibleCatalogCount(40);
@@ -145,6 +160,7 @@ export const InventoryView: React.FC<Props> = ({
     opts?: { defaultCat?: string; defaultOrigin?: 'brand' | 'local'; defaultCompany?: string }
   ) => {
     setPrefillCatalogId(null);
+    setEditingCatalogItem(null);
     if (p) {
       const meta = resolveProductDisplay(store.id, p);
       const isPresetCat = CATEGORIES.some((c) => c.id === p.category);
@@ -204,6 +220,7 @@ export const InventoryView: React.FC<Props> = ({
   const openModalFromCatalog = (item: MasterGroceryItem) => {
     const itemOrigin = getCatalogItemOrigin(item);
     setEditing(null);
+    setEditingCatalogItem(item);
     setPrefillCatalogId(item.id);
     setProductOrigin(itemOrigin);
     setName(item.name);
@@ -336,9 +353,25 @@ export const InventoryView: React.FC<Props> = ({
     [enrichedProducts]
   );
 
+  const hiddenCategories = useMemo(
+    () => extractHiddenCategoriesFromNotes(store.id, notes),
+    [store.id, notes, catMetaVersion]
+  );
+  const hiddenCatalogIds = useMemo(
+    () => new Set(extractHiddenCatalogIdsFromNotes(store.id, notes)),
+    [store.id, notes, catMetaVersion]
+  );
+  const categoryImages = useMemo(
+    () => getCategoryImageOverrides(store.id),
+    [store.id, catMetaVersion]
+  );
+
   const brandCatalog = useMemo(
-    () => uniqueMarketCatalog.filter((item) => getCatalogItemOrigin(item) === 'brand'),
-    [uniqueMarketCatalog]
+    () =>
+      uniqueMarketCatalog.filter(
+        (item) => getCatalogItemOrigin(item) === 'brand' && !hiddenCatalogIds.has(item.id)
+      ),
+    [uniqueMarketCatalog, hiddenCatalogIds]
   );
 
   const localCatalog = useMemo(
@@ -444,7 +477,7 @@ export const InventoryView: React.FC<Props> = ({
       ])
     );
 
-    const preset = CATEGORIES.map((c) => {
+    const preset = CATEGORIES.filter((c) => !hiddenCategories.includes(c.id)).map((c) => {
       const inStockItems = brandStoreProducts.filter((ep) => ep.product.category === c.id);
       const lowItems = inStockItems.filter((ep) => ep.product.stock > 0 && ep.product.stock <= ep.product.minStock).length;
       const marketItems = brandCatalog.filter((item) => item.category === c.id);
@@ -456,29 +489,31 @@ export const InventoryView: React.FC<Props> = ({
         id: c.id,
         title: lang === 'bn' ? c.bn : c.en,
         subtitle: lang === 'bn' ? meta?.subtitleBn || '' : meta?.subtitleEn || '',
-        image: CATEGORY_IMAGES[getImageGroupForCategory(c.id)],
+        image: categoryImages[c.id] || CATEGORY_IMAGES[getImageGroupForCategory(c.id)],
         inStockCount: inStockItems.length,
         totalVarieties: inStockItems.length + notInStock.length,
         lowCount: lowItems,
       };
     }).filter((card) => card.totalVarieties > 0 || card.inStockCount > 0);
 
-    const customs = customBrandCats.map((cat) => {
-      const inStockItems = brandStoreProducts.filter((ep) => ep.product.category === cat);
-      const lowItems = inStockItems.filter((ep) => ep.product.stock > 0 && ep.product.stock <= ep.product.minStock).length;
-      return {
-        id: cat,
-        title: cat,
-        subtitle: lang === 'bn' ? 'নিজস্ব ব্র্যান্ড ক্যাটাগরি' : 'Custom brand category',
-        image: CATEGORY_IMAGES[getImageGroupForCategory(cat)],
-        inStockCount: inStockItems.length,
-        totalVarieties: inStockItems.length,
-        lowCount: lowItems,
-      };
-    });
+    const customs = customBrandCats
+      .filter((cat) => !hiddenCategories.includes(cat))
+      .map((cat) => {
+        const inStockItems = brandStoreProducts.filter((ep) => ep.product.category === cat);
+        const lowItems = inStockItems.filter((ep) => ep.product.stock > 0 && ep.product.stock <= ep.product.minStock).length;
+        return {
+          id: cat,
+          title: cat,
+          subtitle: lang === 'bn' ? 'নিজস্ব ব্র্যান্ড ক্যাটাগরি' : 'Custom brand category',
+          image: categoryImages[cat] || CATEGORY_IMAGES[getImageGroupForCategory(cat)],
+          inStockCount: inStockItems.length,
+          totalVarieties: inStockItems.length,
+          lowCount: lowItems,
+        };
+      });
 
     return [...preset, ...customs];
-  }, [brandStoreProducts, brandCatalog, savedCustomCategories, existingIdsSet, existingNamesSet, lang]);
+  }, [brandStoreProducts, brandCatalog, savedCustomCategories, hiddenCategories, categoryImages, existingIdsSet, existingNamesSet, lang]);
 
   // Local / Open-Market Category Cards
   const localCategoryCards = useMemo(() => {
@@ -669,14 +704,33 @@ export const InventoryView: React.FC<Props> = ({
     }
   };
 
-  const handleConfirmDelete = async () => {
-    if (!deleteTarget) return;
+  const handleConfirmPinAction = async () => {
+    if (!pinAction) return;
     try {
-      await deleteDoc(doc(db, 'stores', store.id, 'products', deleteTarget.id));
-      setDeleteTarget(null);
-      onToast(lang === 'bn' ? 'পণ্য মুছে ফেলা হয়েছে' : 'Product deleted');
+      if (pinAction.kind === 'delete_product') {
+        await deleteDoc(doc(db, 'stores', store.id, 'products', pinAction.product.id));
+        onToast(lang === 'bn' ? 'পণ্য মুছে ফেলা হয়েছে' : 'Product deleted');
+      } else if (pinAction.kind === 'delete_category') {
+        await syncHiddenCategoryNote(store, pinAction.categoryId);
+        setSelectedCategory(null);
+        setCatMetaVersion((v) => v + 1);
+        onToast(
+          lang === 'bn'
+            ? `"${pinAction.title}" ক্যাটাগরিটি বাদ দেওয়া হয়েছে`
+            : `Category "${pinAction.title}" removed`
+        );
+      } else if (pinAction.kind === 'hide_catalog') {
+        await syncHiddenCatalogItemNote(store, pinAction.item.id);
+        setCatMetaVersion((v) => v + 1);
+        onToast(
+          lang === 'bn'
+            ? `"${pinAction.item.name}" তালিকা থেকে বাদ দেওয়া হয়েছে`
+            : `"${pinAction.item.name}" removed from list`
+        );
+      }
+      setPinAction(null);
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `stores/${store.id}/products/${deleteTarget.id}`);
+      handleFirestoreError(err, OperationType.DELETE, `stores/${store.id}/inventory`);
     }
   };
 
@@ -787,7 +841,11 @@ export const InventoryView: React.FC<Props> = ({
     if (!selectedCompanyId && !selectedCategory && !selectedLocalGroupId && !queryLower) return [];
 
     return uniqueMarketCatalog.filter((item) => {
-      if (existingIdsSet.has(item.id) || existingNamesSet.has(item.name.trim().toLowerCase())) {
+      if (
+        hiddenCatalogIds.has(item.id) ||
+        existingIdsSet.has(item.id) ||
+        existingNamesSet.has(item.name.trim().toLowerCase())
+      ) {
         return false;
       }
       const itemOrigin = getCatalogItemOrigin(item);
@@ -834,6 +892,7 @@ export const InventoryView: React.FC<Props> = ({
     });
   }, [
     uniqueMarketCatalog,
+    hiddenCatalogIds,
     existingIdsSet,
     existingNamesSet,
     listMode,
@@ -1140,8 +1199,8 @@ export const InventoryView: React.FC<Props> = ({
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5 tabular-nums truncate">
                     {lang === 'bn'
-                      ? `${localCategoryCards.length} ক্যাটাগরি · স্টকে ${localStoreProducts.length}টি · মোট ${localCatalog.length}+`
-                      : `${localCategoryCards.length} categories · ${localStoreProducts.length} in stock · ${localCatalog.length}+`}
+                      ? `সরাসরি খোলা পণ্যের তালিকা · স্টকে ${localStoreProducts.length}টি`
+                      : `Direct list · ${localStoreProducts.length} open items in stock`}
                   </p>
                 </div>
               </div>
@@ -1312,7 +1371,7 @@ export const InventoryView: React.FC<Props> = ({
           )}
         </section>
       ) : !isDrillDownActive && originTab === 'local' ? (
-        /* LOCAL / OPEN-MARKET PRODUCTS COMPACT GRID */
+        /* LOCAL / OPEN-MARKET PRODUCTS: FLAT DIRECT LIST (NO SUB-CATEGORIES) */
         <section className="space-y-3">
           <div className="bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -1322,61 +1381,141 @@ export const InventoryView: React.FC<Props> = ({
                 className="min-h-[38px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-extrabold flex items-center gap-1.5 shrink-0"
               >
                 <ArrowLeft className="w-4 h-4" />
-                <span>{lang === 'bn' ? 'স্টক প্রোডাক্ট' : 'Back'}</span>
+                <span>{lang === 'bn' ? 'স্টক ও ক্রয়' : 'Back'}</span>
               </button>
-              <h2 className="text-base sm:text-lg font-extrabold text-slate-900 truncate">
-                {lang === 'bn' ? 'খোলা প্রোডাক্ট — ক্যাটাগরি' : 'Open Products — Categories'}
-              </h2>
+              <div className="min-w-0">
+                <h2 className="text-base sm:text-lg font-extrabold text-slate-900 truncate">
+                  {lang === 'bn'
+                    ? `খোলা প্রোডাক্ট (${localStoreProducts.length}টি)`
+                    : `Open Products (${localStoreProducts.length})`}
+                </h2>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {lang === 'bn'
+                    ? 'কোনো ক্যাটাগরি নেই — সরাসরি সব খোলা পণ্যের তালিকা'
+                    : 'Direct list of all open/loose products'}
+                </p>
+              </div>
             </div>
 
             {canManageStock && (
               <button
                 type="button"
-                onClick={() => openModal(undefined, { defaultOrigin: 'local' })}
+                onClick={() => openModal(undefined, { defaultOrigin: 'local', defaultCat: 'others' })}
                 className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-1.5 shrink-0"
               >
                 <Plus className="w-4 h-4" />
-                <span>{lang === 'bn' ? 'নিজস্ব খোলা পণ্য' : 'Add Open Item'}</span>
+                <span>{lang === 'bn' ? 'নতুন খোলা পণ্য' : 'Add Open Item'}</span>
               </button>
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {localCategoryCards.map((card) => (
-              <button
-                key={card.id}
-                type="button"
-                onClick={() => {
-                  setSelectedLocalGroupId(card.id);
-                  setSelectedCompanyId(null);
-                  setSelectedCategory(null);
-                  setCompanyFilter('all');
-                }}
-                className="bg-white border border-slate-200 hover:border-emerald-600 rounded-xl p-3 flex items-center justify-between gap-3 text-left transition-all active:scale-[0.99] shadow-xs hover:shadow-sm"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <img
-                    src={card.image}
-                    alt={card.title}
-                    referrerPolicy="no-referrer"
-                    className="w-11 h-11 rounded-xl object-cover shrink-0 border border-slate-200"
-                  />
-                  <div className="min-w-0">
-                    <div className="text-sm font-extrabold text-slate-900 truncate">{card.title}</div>
-                    <div className="text-xs text-slate-500 mt-0.5 tabular-nums truncate">
-                      <span className="font-bold text-emerald-700">
-                        {lang === 'bn' ? `স্টকে ${card.inStockCount}টি` : `${card.inStockCount} in stock`}
-                      </span>
-                      <span aria-hidden="true"> · </span>
-                      <span>
-                        {lang === 'bn' ? `মোট ${card.totalVarieties}টি` : `${card.totalVarieties} items`}
-                      </span>
-                    </div>
-                  </div>
+          <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+            {localStoreProducts.length === 0 ? (
+              <div className="p-8 text-center text-sm text-slate-500 space-y-2">
+                <div>
+                  {lang === 'bn'
+                    ? 'এখনো কোনো খোলা পণ্য যোগ করা হয়নি।'
+                    : 'No open products added yet.'}
                 </div>
-                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-              </button>
-            ))}
+                {canManageStock && (
+                  <button
+                    type="button"
+                    onClick={() => openModal(undefined, { defaultOrigin: 'local', defaultCat: 'others' })}
+                    className="inline-flex items-center gap-1.5 min-h-[38px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>{lang === 'bn' ? 'প্রথম খোলা পণ্য যোগ করুন' : 'Add First Open Item'}</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {localStoreProducts.map(({ product: p, meta }) => {
+                  const low = p.stock > 0 && p.stock <= p.minStock;
+                  const outOfStock = p.stock <= 0;
+                  const hasSource =
+                    Boolean(meta.company) &&
+                    meta.company !== 'খোলা বাজার' &&
+                    meta.company !== 'খোলা / লোকাল বাজার';
+                  return (
+                    <div
+                      key={p.id}
+                      className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/80 transition-colors"
+                    >
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <ProductThumb
+                          imageUrl={meta.imageUrl}
+                          name={p.name}
+                          category={p.category}
+                          company={meta.company}
+                          packBadge={meta.packBadge}
+                          accentBg={meta.accentBg}
+                          isCustomImage={meta.isCustomImage}
+                          size="lg"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-bold text-slate-900 truncate">{p.name}</div>
+                          {hasSource && (
+                            <div className="text-xs text-slate-600 mt-0.5 truncate">
+                              {lang === 'bn' ? 'উৎস' : 'Source'}: {meta.company}
+                            </div>
+                          )}
+                          <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2 tabular-nums">
+                            {canManageStock && (
+                              <span>
+                                {lang === 'bn' ? 'ক্রয়' : 'Buy'}: {formatMoney(p.purchasePrice)}
+                              </span>
+                            )}
+                            <span className="font-bold text-emerald-700">
+                              {lang === 'bn' ? 'বিক্রয়' : 'Sell'}: {formatMoney(p.sellingPrice)}/{p.unit}
+                            </span>
+                            {meta.defaultDiscount > 0 && (
+                              <span className="font-bold text-amber-700">
+                                {lang === 'bn' ? 'ছাড়' : 'Disc'}: {formatMoney(meta.defaultDiscount)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pl-16 sm:pl-0">
+                        <div className="text-left sm:text-right">
+                          <div className="text-[11px] text-slate-500">{lang === 'bn' ? 'বর্তমান স্টক' : 'Stock'}</div>
+                          <div
+                            className={`text-sm font-bold tabular-nums ${
+                              outOfStock ? 'text-slate-400' : low ? 'text-amber-700' : 'text-emerald-700'
+                            }`}
+                          >
+                            {p.stock} {p.unit}
+                          </div>
+                        </div>
+
+                        {canManageStock && (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openModal(p)}
+                              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600"
+                              aria-label="Edit"
+                            >
+                              <Edit2 className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPinAction({ kind: 'delete_product', product: p })}
+                              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg border border-red-200 hover:bg-red-50 text-red-600"
+                              aria-label="Delete"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </section>
       ) : (
@@ -1580,7 +1719,7 @@ export const InventoryView: React.FC<Props> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() => setDeleteTarget(p)}
+                              onClick={() => setPinAction({ kind: 'delete_product', product: p })}
                               className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg border border-red-200 hover:bg-red-50 text-red-600"
                               aria-label="Delete"
                             >
@@ -1721,6 +1860,105 @@ export const InventoryView: React.FC<Props> = ({
               )}
             </div>
           )}
+
+          {/* Brand Category Photo Upload & PIN-Protected Category Delete */}
+          {selectedCategory && canManageStock && (
+            <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <img
+                    src={categoryImages[selectedCategory] || CATEGORY_IMAGES[getImageGroupForCategory(selectedCategory)]}
+                    alt={activeCategoryTitle}
+                    referrerPolicy="no-referrer"
+                    className="w-14 h-14 rounded-xl object-cover border border-slate-200 shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
+                      {lang === 'bn' ? `ক্যাটাগরির ছবি (${activeCategoryTitle})` : `Category Photo (${activeCategoryTitle})`}
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      {lang === 'bn'
+                        ? 'এই ক্যাটাগরির উপরে অরিজিনাল ছবি (ক্যামেরা বা গ্যালারি থেকে) সেট করুন'
+                        : 'Set a custom photo for this category card'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={catFileInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file || !selectedCategory) return;
+                      try {
+                        const dataUrl = await compressProductImageFile(file);
+                        saveCategoryImageOverride(store.id, selectedCategory, dataUrl);
+                        setCatMetaVersion((v) => v + 1);
+                        onToast(lang === 'bn' ? 'ক্যাটাগরির ছবি আপডেট হয়েছে' : 'Category photo updated');
+                      } catch {
+                        onToast(lang === 'bn' ? 'ছবি আপলোড করা যায়নি' : 'Failed to upload image', 'error');
+                      } finally {
+                        if (catFileInputRef.current) catFileInputRef.current.value = '';
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowCatPhotoCamera(true)}
+                    className="min-h-[36px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>{lang === 'bn' ? 'ক্যামেরা' : 'Camera'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => catFileInputRef.current?.click()}
+                    className="min-h-[36px] px-3 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5"
+                  >
+                    <ImagePlus className="w-3.5 h-3.5" />
+                    <span>{lang === 'bn' ? 'ফটো গ্যালারি' : 'Gallery'}</span>
+                  </button>
+                  {categoryImages[selectedCategory] && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        saveCategoryImageOverride(store.id, selectedCategory, '');
+                        setCatMetaVersion((v) => v + 1);
+                        onToast(lang === 'bn' ? 'ক্যাটাগরির কাস্টম ছবি সরানো হয়েছে' : 'Category photo removed');
+                      }}
+                      className="min-h-[36px] px-2.5 rounded-lg bg-red-50 border border-red-200 hover:bg-red-100 text-xs font-bold text-red-700"
+                    >
+                      {lang === 'bn' ? 'ছবি সরান' : 'Remove'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-500">
+                  {lang === 'bn'
+                    ? 'এই ক্যাটাগরিটি রাখতে না চাইলে মালিকের পিন দিয়ে ডিলিট করতে পারবেন।'
+                    : 'Remove this category securely using Owner PIN.'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPinAction({
+                      kind: 'delete_category',
+                      categoryId: selectedCategory,
+                      title: activeCategoryTitle,
+                    })
+                  }
+                  className="min-h-[38px] px-3.5 rounded-xl bg-red-50 hover:bg-red-100 border border-red-300 text-red-700 text-xs font-extrabold inline-flex items-center gap-1.5"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{lang === 'bn' ? 'এই ক্যাটাগরি ডিলিট করুন' : 'Delete This Category'}</span>
+                </button>
+              </div>
+            </div>
+          )}
         </section>
       )}
 
@@ -1785,7 +2023,13 @@ export const InventoryView: React.FC<Props> = ({
               {/* Barcode + Scan */}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  {lang === 'bn' ? 'বারকোড নম্বর (স্ক্যান করুন অথবা লিখুন)' : 'Barcode (Scan or Enter)'}
+                  {productOrigin === 'local'
+                    ? lang === 'bn'
+                      ? 'বারকোড নম্বর (ঐচ্ছিক)'
+                      : 'Barcode (Optional)'
+                    : lang === 'bn'
+                    ? 'বারকোড নম্বর (স্ক্যান করুন অথবা লিখুন)'
+                    : 'Barcode (Scan or Enter)'}
                 </label>
                 <div className="flex gap-2">
                   <input
@@ -1930,42 +2174,44 @@ export const InventoryView: React.FC<Props> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    {lang === 'bn' ? 'ক্যাটাগরি' : 'Category'}
-                  </label>
-                  <select
-                    value={category}
-                    onChange={(e) => setCategory(e.target.value)}
-                    className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm bg-white"
-                  >
-                    {CATEGORIES.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {lang === 'bn' ? c.bn : c.en}
+              <div className={productOrigin === 'local' ? 'grid grid-cols-1 gap-3' : 'grid grid-cols-2 gap-3'}>
+                {productOrigin !== 'local' && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      {lang === 'bn' ? 'ক্যাটাগরি' : 'Category'}
+                    </label>
+                    <select
+                      value={category}
+                      onChange={(e) => setCategory(e.target.value)}
+                      className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 text-sm bg-white"
+                    >
+                      {CATEGORIES.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {lang === 'bn' ? c.bn : c.en}
+                        </option>
+                      ))}
+                      {savedCustomCategories.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                      <option value="__custom__">
+                        {lang === 'bn' ? '+ নিজে লিখুন (বাংলা/EN)' : '+ Custom Category'}
                       </option>
-                    ))}
-                    {savedCustomCategories.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
-                      </option>
-                    ))}
-                    <option value="__custom__">
-                      {lang === 'bn' ? '+ নিজে লিখুন (বাংলা/EN)' : '+ Custom Category'}
-                    </option>
-                  </select>
-                  {category === '__custom__' && (
-                    <input
-                      type="text"
-                      required
-                      maxLength={40}
-                      value={customCategory}
-                      onChange={(e) => setCustomCategory(e.target.value)}
-                      placeholder={lang === 'bn' ? 'যেমন: গৃহস্থালি / কসমেটিক্স' : 'Type category name...'}
-                      className="mt-1.5 w-full min-h-[38px] px-3 rounded-xl border border-emerald-300 bg-white text-sm"
-                    />
-                  )}
-                </div>
+                    </select>
+                    {category === '__custom__' && (
+                      <input
+                        type="text"
+                        required
+                        maxLength={40}
+                        value={customCategory}
+                        onChange={(e) => setCustomCategory(e.target.value)}
+                        placeholder={lang === 'bn' ? 'যেমন: গৃহস্থালি / কসমেটিক্স' : 'Type category name...'}
+                        className="mt-1.5 w-full min-h-[38px] px-3 rounded-xl border border-emerald-300 bg-white text-sm"
+                      />
+                    )}
+                  </div>
+                )}
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     {lang === 'bn' ? 'একক (বাংলা/ইংরেজি)' : 'Unit'}
@@ -2054,20 +2300,48 @@ export const InventoryView: React.FC<Props> = ({
                   />
                 </div>
               </div>
-              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setShowModal(false)}
-                  className="min-h-[42px] px-4 rounded-xl border border-slate-200 text-xs font-semibold"
-                >
-                  {lang === 'bn' ? 'বাতিল' : 'Cancel'}
-                </button>
-                <button
-                  type="submit"
-                  className="min-h-[42px] px-5 rounded-xl bg-emerald-600 text-white text-xs font-bold"
-                >
-                  {lang === 'bn' ? 'সংরক্ষণ' : 'Save'}
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                <div>
+                  {canManageStock && (editing || editingCatalogItem) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (editing) {
+                          const target = editing;
+                          setShowModal(false);
+                          setPinAction({ kind: 'delete_product', product: target });
+                        } else if (editingCatalogItem) {
+                          const target = editingCatalogItem;
+                          setShowModal(false);
+                          setEditingCatalogItem(null);
+                          setPinAction({ kind: 'hide_catalog', item: target });
+                        }
+                      }}
+                      className="min-h-[42px] px-3.5 rounded-xl bg-red-50 hover:bg-red-100 border border-red-300 text-red-700 text-xs font-extrabold inline-flex items-center gap-1.5"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{lang === 'bn' ? 'এই পণ্যটি বাদ দিন' : 'Remove Product'}</span>
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 ml-auto">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowModal(false);
+                      setEditingCatalogItem(null);
+                    }}
+                    className="min-h-[42px] px-4 rounded-xl border border-slate-200 text-xs font-semibold"
+                  >
+                    {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+                  </button>
+                  <button
+                    type="submit"
+                    className="min-h-[42px] px-5 rounded-xl bg-emerald-600 text-white text-xs font-bold"
+                  >
+                    {lang === 'bn' ? 'সংরক্ষণ' : 'Save'}
+                  </button>
+                </div>
               </div>
             </form>
           </div>
@@ -2099,20 +2373,53 @@ export const InventoryView: React.FC<Props> = ({
         />
       )}
 
+      {showCatPhotoCamera && selectedCategory && (
+        <CustomerPhotoModal
+          lang={lang}
+          title={lang === 'bn' ? `ক্যাটাগরির ছবি তুলুন (${activeCategoryTitle})` : 'Capture Category Photo'}
+          customerName={activeCategoryTitle}
+          initialPhoto={categoryImages[selectedCategory] || undefined}
+          forceCameraOnOpen={true}
+          onSave={(dataUrl) => {
+            saveCategoryImageOverride(store.id, selectedCategory, dataUrl);
+            setCatMetaVersion((v) => v + 1);
+            setShowCatPhotoCamera(false);
+            onToast(lang === 'bn' ? 'ক্যাটাগরির ছবি আপডেট হয়েছে' : 'Category photo updated');
+          }}
+          onClose={() => setShowCatPhotoCamera(false)}
+        />
+      )}
+
       <PinConfirmModal
-        open={Boolean(deleteTarget)}
-        title={lang === 'bn' ? 'পণ্য ডিলিট সিকিউরিটি' : 'Confirm Product Delete'}
-        description={
-          deleteTarget
+        open={Boolean(pinAction)}
+        title={
+          pinAction?.kind === 'delete_category'
             ? lang === 'bn'
-              ? `"${deleteTarget.name}" স্টক তালিকা থেকে মুছে ফেলতে মালিকের পুঁজি ও লাভ সিকিউরিটি পিন দিন।`
-              : `Enter Owner Security PIN to delete "${deleteTarget.name}".`
+              ? 'ক্যাটাগরি ডিলিট সিকিউরিটি'
+              : 'Confirm Category Delete'
+            : lang === 'bn'
+            ? 'পণ্য বাদ দেওয়ার সিকিউরিটি'
+            : 'Confirm Product Remove'
+        }
+        description={
+          pinAction?.kind === 'delete_product'
+            ? lang === 'bn'
+              ? `"${pinAction.product.name}" স্টক তালিকা থেকে মুছে ফেলতে মালিকের প্রাইভেট পিন দিন।`
+              : `Enter Owner Security PIN to delete "${pinAction.product.name}".`
+            : pinAction?.kind === 'delete_category'
+            ? lang === 'bn'
+              ? `"${pinAction.title}" ক্যাটাগরিটি তালিকা থেকে বাদ দিতে মালিকের প্রাইভেট পিন দিন।`
+              : `Enter Owner Security PIN to delete category "${pinAction.title}".`
+            : pinAction?.kind === 'hide_catalog'
+            ? lang === 'bn'
+              ? `"${pinAction.item.name}" পণ্যটি তালিকা থেকে বাদ দিতে মালিকের প্রাইভেট পিন দিন।`
+              : `Enter Owner Security PIN to remove "${pinAction.item.name}".`
             : ''
         }
         expectedPin={store.ownerPin || ''}
         lang={lang}
-        onConfirm={handleConfirmDelete}
-        onCancel={() => setDeleteTarget(null)}
+        onConfirm={handleConfirmPinAction}
+        onCancel={() => setPinAction(null)}
       />
 
       <datalist id="inv-units-list">
