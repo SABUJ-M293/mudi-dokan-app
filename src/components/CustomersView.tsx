@@ -717,9 +717,11 @@ export const CustomersView: React.FC<Props> = ({
   };
 
   const openAddCustomerModal = () => {
+    const initialMode: 'temp_credit' | 'monthly_credit' =
+      filter === 'temp_credit' ? 'temp_credit' : 'monthly_credit';
     setEditingCustomer(null);
-    setCMode(filter === 'temp_credit' ? 'temp_credit' : 'monthly_credit');
-    setCSerial(suggestNextSerialNo(store.id, 'credit', creditCustomers));
+    setCMode(initialMode);
+    setCSerial(suggestNextSerialNo(store.id, initialMode, creditCustomers));
     setCName('');
     setCPhone('');
     setCAddr('');
@@ -747,7 +749,7 @@ export const CustomersView: React.FC<Props> = ({
   const isPureDigits = /^\d+$/.test(normDigitsQ);
   const hasExactSerialMatch =
     isPureDigits &&
-    creditCustomers.some((x) => {
+    sectionCustomers.some((x) => {
       const xIdent = resolveCustomerIdentity(store.id, x, creditCustomers);
       return bnToEnDigits(xIdent.serialNo).replace(/\.$/, '') === normDigitsQ;
     });
@@ -887,7 +889,9 @@ export const CustomersView: React.FC<Props> = ({
     });
     try {
       await batch.commit();
-      const savedSerial = cleanSerial || suggestNextSerialNo(store.id, resolvedType, creditCustomers);
+      const targetBucket =
+        resolvedType === 'cash' ? 'cash' : isTemp ? 'temp_credit' : 'monthly_credit';
+      const savedSerial = cleanSerial || suggestNextSerialNo(store.id, targetBucket, creditCustomers);
       saveCustomerMetaOverride(store.id, custId, {
         serialNo: savedSerial,
         photoUrl: cPhoto,
@@ -2030,22 +2034,22 @@ export const CustomersView: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    setCMode('temp_credit');
-                    if (!editingCustomer) setCSerial(suggestNextSerialNo(store.id, 'credit', creditCustomers));
-                  }}
-                  className={`min-h-[40px] rounded-xl border text-xs font-bold ${cMode === 'temp_credit' ? 'bg-amber-600 border-amber-600 text-white' : 'border-slate-200 text-slate-700'}`}
-                >
-                  {lang === 'bn' ? 'সাময়িক বাকি' : 'Temp Due'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
                     setCMode('monthly_credit');
-                    if (!editingCustomer) setCSerial(suggestNextSerialNo(store.id, 'credit', creditCustomers));
+                    if (!editingCustomer) setCSerial(suggestNextSerialNo(store.id, 'monthly_credit', creditCustomers));
                   }}
                   className={`min-h-[40px] rounded-xl border text-xs font-bold ${cMode === 'monthly_credit' ? 'bg-rose-800 border-rose-800 text-white' : 'border-slate-200 text-slate-700'}`}
                 >
                   {lang === 'bn' ? 'মাসিক/স্থায়ী বাকি' : 'Monthly Due'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCMode('temp_credit');
+                    if (!editingCustomer) setCSerial(suggestNextSerialNo(store.id, 'temp_credit', creditCustomers));
+                  }}
+                  className={`min-h-[40px] rounded-xl border text-xs font-bold ${cMode === 'temp_credit' ? 'bg-amber-600 border-amber-600 text-white' : 'border-slate-200 text-slate-700'}`}
+                >
+                  {lang === 'bn' ? 'সাময়িক বাকি' : 'Temp Due'}
                 </button>
               </div>
 

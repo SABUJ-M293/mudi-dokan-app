@@ -90,6 +90,13 @@ export const DashboardView: React.FC<Props> = ({
   const todayCashSales = fin.todaySalesCash;
   const todayCreditSales = fin.todaySalesDue;
   const totalCustomerDue = fin.customerReceivable;
+  const monthlyDueTotal = customers
+    .filter((c) => c.customerType !== 'cash' && !c.isTemporary && c.due > 0)
+    .reduce((a, c) => a + c.due, 0);
+  const tempDueTotal = customers
+    .filter((c) => c.customerType !== 'cash' && Boolean(c.isTemporary) && c.due > 0)
+    .reduce((a, c) => a + c.due, 0);
+  const dueCustomerCount = customers.filter((c) => c.due > 0).length;
   const lowStockItems = products.filter((p) => p.stock > 0 && p.stock <= p.minStock);
   const cashboxBalance = fin.cashBalance;
 
@@ -208,8 +215,10 @@ export const DashboardView: React.FC<Props> = ({
           <div className="mt-2 text-2xl sm:text-3xl font-extrabold tabular-nums text-white break-words leading-tight">
             {formatMoney(totalCustomerDue)}
           </div>
-          <div className="mt-1.5 text-xs sm:text-sm font-bold text-rose-100 tabular-nums leading-snug">
-            {customers.filter((c) => c.due > 0).length} {lang === 'bn' ? 'জন কাস্টমার · বিস্তারিত →' : 'customers · View →'}
+          <div className="mt-1.5 text-[11px] sm:text-xs font-bold text-rose-100 tabular-nums leading-snug">
+            {lang === 'bn'
+              ? `মাসিক: ${formatMoney(monthlyDueTotal)} · সাময়িক: ${formatMoney(tempDueTotal)} (${dueCustomerCount} জন)`
+              : `Monthly: ${formatMoney(monthlyDueTotal)} · Temp: ${formatMoney(tempDueTotal)} (${dueCustomerCount})`}
           </div>
         </button>
 

@@ -67,15 +67,26 @@ export function formatSerialCode(indexOneBased: number): string {
   return `${Math.max(1, indexOneBased)}`;
 }
 
+export type CustomerSerialBucket = 'monthly_credit' | 'temp_credit' | 'cash';
+
+export function getCustomerSerialBucket(
+  c: Pick<Customer, 'customerType' | 'isTemporary'>
+): CustomerSerialBucket {
+  if (c.customerType === 'cash') return 'cash';
+  return c.isTemporary ? 'temp_credit' : 'monthly_credit';
+}
+
 export function suggestNextSerialNo(
   storeId: string,
-  _customerType: 'cash' | 'credit',
+  customerType: CustomerSerialBucket | 'credit',
   customers: Customer[]
 ): string {
+  const targetBucket: CustomerSerialBucket = customerType === 'credit' ? 'monthly_credit' : customerType;
+  const sameBucket = customers.filter((c) => getCustomerSerialBucket(c) === targetBucket);
   const metaMap = getStoreCustomerMetaMap(storeId);
-  let maxNum = customers.length;
+  let maxNum = sameBucket.length;
 
-  customers.forEach((c) => {
+  sameBucket.forEach((c) => {
     const custom = metaMap[c.id]?.serialNo || c.serialNo || '';
     const parsed = parseNumericSerial(custom);
     if (parsed !== null) {
@@ -120,7 +131,9 @@ export function resolveCustomerIdentity(
   }
 
   if (!serialNo) {
-    const ordered = sortCustomersChronologically(allCustomers);
+    const targetBucket = getCustomerSerialBucket(customer);
+    const sameBucket = allCustomers.filter((c) => getCustomerSerialBucket(c) === targetBucket);
+    const ordered = sortCustomersChronologically(sameBucket);
     const idx = ordered.findIndex((c) => c.id === customer.id);
     serialNo = formatSerialCode(idx >= 0 ? idx + 1 : 1);
   }
