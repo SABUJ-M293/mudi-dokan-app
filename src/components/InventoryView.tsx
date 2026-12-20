@@ -7,7 +7,6 @@ import {
   ChevronRight,
   Edit2,
   ImagePlus,
-  Layers,
   Package,
   Plus,
   ScanBarcode,
@@ -880,259 +879,223 @@ export const InventoryView: React.FC<Props> = ({
     ? `স্টকে ${filteredStoreProducts.length}টি · বাজার লিস্টে ${filteredMarketCatalog.length}টি`
     : `${filteredStoreProducts.length} in stock · ${filteredMarketCatalog.length} in market catalog`;
 
+  const totalSupplierDue = useMemo(
+    () => suppliers.reduce((sum, s) => sum + Math.max(0, Number(s.dueAmount) || 0), 0),
+    [suppliers]
+  );
+
   return (
     <div className="space-y-4">
-      {/* Unified Stock Products & Purchases Switcher */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-2 sm:p-2.5 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 flex-1 min-w-[220px]">
-          <button
-            type="button"
-            onClick={() => setActiveSection('stock')}
-            className={`flex-1 sm:flex-none min-h-[42px] px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 transition-colors ${
-              activeSection === 'stock'
-                ? 'bg-[#184453] text-white shadow-xs'
-                : 'bg-slate-50 text-slate-700 hover:bg-slate-100 border border-slate-200'
-            }`}
-          >
-            <Package className="w-4 h-4 shrink-0" />
-            <span>{lang === 'bn' ? 'স্টক প্রোডাক্ট' : 'Stock Products'}</span>
-            <span
-              className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums ${
-                activeSection === 'stock' ? 'bg-white/20 text-white' : 'bg-slate-200/80 text-slate-700'
-              }`}
-            >
-              {products.length}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveSection('purchases')}
-            className={`flex-1 sm:flex-none min-h-[42px] px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 transition-colors ${
-              activeSection === 'purchases'
-                ? 'bg-emerald-600 text-white shadow-xs'
-                : 'bg-slate-50 text-slate-700 hover:bg-slate-100 border border-slate-200'
-            }`}
-          >
-            <ShoppingBag className="w-4 h-4 shrink-0" />
-            <span>{lang === 'bn' ? 'ক্রয় ও হিসাব' : 'Purchases'}</span>
-            <span
-              className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums ${
-                activeSection === 'purchases' ? 'bg-white/20 text-white' : 'bg-slate-200/80 text-slate-700'
-              }`}
-            >
-              {purchases.length}
-            </span>
-          </button>
-        </div>
-
-        {canManageStock && (
-          <button
-            type="button"
-            onClick={() => {
-              setActiveSection('purchases');
-              setOpenNewPurchaseNonce((n) => n + 1);
-            }}
-            className="min-h-[42px] px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-900 text-xs sm:text-sm font-extrabold flex items-center gap-1.5 whitespace-nowrap shadow-xs"
-          >
-            <Plus className="w-4 h-4" />
-            <span>{lang === 'bn' ? 'নতুন ক্রয়' : 'New Purchase'}</span>
-          </button>
-        )}
-      </div>
-
       {activeSection === 'purchases' ? (
-        <Suspense
-          fallback={
-            <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center text-sm text-slate-500">
-              {lang === 'bn' ? 'ক্রয় হিসাব লোড হচ্ছে...' : 'Loading purchases...'}
-            </div>
-          }
-        >
-          <PurchasesView
-            store={store}
-            products={products}
-            suppliers={suppliers}
-            purchases={purchases}
-            notes={notes}
-            userRole={userRole}
-            openNewModalNonce={openNewPurchaseNonce}
-            lang={lang}
-            onToast={onToast}
-          />
-        </Suspense>
-      ) : (
         <>
-          {/* Top Toolbar */}
-          <div className="bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex flex-col sm:flex-row gap-2.5 flex-1">
-          <div className="relative flex-1 max-w-md">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={
-                lang === 'bn'
-                  ? 'ব্র্যান্ড, কোম্পানি, খোলা পণ্য বা বারকোড খুঁজুন...'
-                  : 'Search brand, company, loose item or barcode...'
-              }
-              className="w-full min-h-[44px] pl-9 pr-9 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
-            />
-            {search && (
+          <div className="bg-white border border-slate-200 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
-                onClick={() => setSearch('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
-                aria-label="Clear search"
+                onClick={() => setActiveSection('stock')}
+                className="min-h-[38px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-extrabold flex items-center gap-1.5 shrink-0"
               >
-                <X className="w-4 h-4" />
+                <ArrowLeft className="w-4 h-4" />
+                <span>{lang === 'bn' ? 'স্টক ও ক্রয় মেনু' : 'Back'}</span>
+              </button>
+              <h2 className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
+                {lang === 'bn' ? 'ক্রয় ও সাপ্লায়ার হিসাব' : 'Purchases & Suppliers'}
+              </h2>
+            </div>
+
+            {canManageStock && (
+              <button
+                type="button"
+                onClick={() => setOpenNewPurchaseNonce((n) => n + 1)}
+                className="min-h-[38px] px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-900 text-xs sm:text-sm font-extrabold flex items-center gap-1.5 whitespace-nowrap shadow-xs"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{lang === 'bn' ? 'নতুন ক্রয়' : 'New Purchase'}</span>
               </button>
             )}
           </div>
 
-          <div className="flex items-center gap-2 overflow-x-auto">
-            <button
-              type="button"
-              onClick={resetToTwoOptions}
-              className={`min-h-[44px] px-3.5 rounded-xl border text-xs sm:text-sm font-bold whitespace-nowrap flex items-center gap-1.5 transition-colors ${
-                originTab === null && listMode === 'browse' && !queryLower
-                  ? 'bg-[#184453] border-[#184453] text-white'
-                  : 'border-slate-200 text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              <Layers className="w-4 h-4" />
-              <span>{lang === 'bn' ? 'ব্র্যান্ড / খোলা' : 'Brand / Open'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedCompanyId(null);
-                setSelectedCategory(null);
-                setSelectedLocalGroupId(null);
-                setSubFilter('all');
-                setCompanyFilter('all');
-                setListMode(listMode === 'all_stock' ? 'browse' : 'all_stock');
-              }}
-              className={`min-h-[44px] px-3.5 rounded-xl border text-xs sm:text-sm font-bold whitespace-nowrap transition-colors ${
-                listMode === 'all_stock'
-                  ? 'bg-emerald-600 border-emerald-600 text-white'
-                  : 'border-slate-200 text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              {lang === 'bn' ? `সকল স্টক (${products.length})` : `All Stock (${products.length})`}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedCompanyId(null);
-                setSelectedCategory(null);
-                setSelectedLocalGroupId(null);
-                setSubFilter('all');
-                setCompanyFilter('all');
-                setListMode(listMode === 'low_stock' ? 'browse' : 'low_stock');
-              }}
-              className={`min-h-[44px] px-3.5 rounded-xl border text-xs sm:text-sm font-bold whitespace-nowrap transition-colors ${
-                listMode === 'low_stock'
-                  ? 'bg-amber-600 border-amber-600 text-white'
-                  : 'border-slate-200 text-slate-700 hover:bg-amber-50'
-              }`}
-            >
-              {lang === 'bn' ? `কম স্টক (${lowStockCount})` : `Low Stock (${lowStockCount})`}
-            </button>
-          </div>
-        </div>
+          <Suspense
+            fallback={
+              <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center text-sm text-slate-500">
+                {lang === 'bn' ? 'ক্রয় হিসাব লোড হচ্ছে...' : 'Loading purchases...'}
+              </div>
+            }
+          >
+            <PurchasesView
+              store={store}
+              products={products}
+              suppliers={suppliers}
+              purchases={purchases}
+              notes={notes}
+              userRole={userRole}
+              openNewModalNonce={openNewPurchaseNonce}
+              lang={lang}
+              onToast={onToast}
+            />
+          </Suspense>
+        </>
+      ) : (
+        <>
+          {/* Clean Single-Row Top Toolbar */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="relative flex-1 min-w-[200px]">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={
+                  lang === 'bn'
+                    ? 'ব্র্যান্ড, কোম্পানি, খোলা পণ্য বা বারকোড খুঁজুন...'
+                    : 'Search brand, company, loose item or barcode...'
+                }
+                className="w-full min-h-[42px] pl-9 pr-9 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                  aria-label="Clear search"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
 
-        {canManageStock ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setShowNewCatBox((v) => !v)}
-              className="min-h-[44px] px-3.5 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <Plus className="w-4 h-4" />
-              <span>{lang === 'bn' ? 'নতুন ক্যাটাগরি' : 'New Category'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                openModal(undefined, {
-                  defaultOrigin: originTab === 'local' ? 'local' : 'brand',
-                  defaultCompany:
-                    selectedCompanyId && activeCompanyCard ? activeCompanyCard.title : undefined,
-                })
-              }
-              className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 whitespace-nowrap"
-            >
-              <Plus className="w-4 h-4" />
-              <span>
-                {originTab === 'local'
-                  ? lang === 'bn'
-                    ? 'নতুন খোলা পণ্য এন্ট্রি'
-                    : 'Add Open Product'
-                  : lang === 'bn'
-                  ? 'নতুন পণ্য যোগ'
-                  : 'Add Product'}
-              </span>
-            </button>
-          </div>
-        ) : (
-          <span className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-900">
-            {lang === 'bn'
-              ? 'শুধু মালিক নতুন পণ্য ও স্টক এন্ট্রি দিতে পারবেন · আপনি লাইভ স্টক দেখতে পারবেন'
-              : 'Owner only for stock entry · Live view active'}
-          </span>
-        )}
-      </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {(lowStockCount > 0 || listMode === 'low_stock') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedCompanyId(null);
+                    setSelectedCategory(null);
+                    setSelectedLocalGroupId(null);
+                    setSubFilter('all');
+                    setCompanyFilter('all');
+                    setListMode(listMode === 'low_stock' ? 'browse' : 'low_stock');
+                  }}
+                  className={`min-h-[42px] px-3 rounded-xl border text-xs font-extrabold whitespace-nowrap transition-colors ${
+                    listMode === 'low_stock'
+                      ? 'bg-amber-600 border-amber-600 text-white'
+                      : 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                  }`}
+                >
+                  {lang === 'bn' ? `কম স্টক (${lowStockCount})` : `Low Stock (${lowStockCount})`}
+                </button>
+              )}
 
-      {canManageStock && showNewCatBox && (
-        <div className="bg-indigo-50/80 border border-indigo-200 rounded-2xl p-3.5 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-          <input
-            type="text"
-            maxLength={40}
-            value={newCatInput}
-            onChange={(e) => setNewCatInput(e.target.value)}
-            placeholder={lang === 'bn' ? 'নতুন প্রোডাক্ট ক্যাটাগরির নাম লিখুন (যেমন: ফলমূল / বেকারি)...' : 'Enter new product category...'}
-            className="flex-1 min-h-[40px] px-3 rounded-xl border border-indigo-200 bg-white text-sm"
-          />
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={savingNewCat || !newCatInput.trim()}
-              onClick={async () => {
-                const clean = newCatInput.trim();
-                if (!clean) return;
-                setSavingNewCat(true);
-                await syncCustomCategoryNote(store, clean);
-                setSavingNewCat(false);
-                setNewCatInput('');
-                setShowNewCatBox(false);
-                onToast(lang === 'bn' ? `নতুন ক্যাটাগরি "${clean}" তৈরি হয়েছে` : `Category "${clean}" created`);
-              }}
-              className="min-h-[40px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-400 text-white text-xs font-extrabold"
-            >
-              {savingNewCat ? '...' : lang === 'bn' ? 'ক্যাটাগরি সেভ করুন' : 'Save Category'}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setShowNewCatBox(false);
-                setNewCatInput('');
-              }}
-              className="min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600"
-            >
-              {lang === 'bn' ? 'বাতিল' : 'Cancel'}
-            </button>
+              {canManageStock ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveSection('purchases');
+                    setOpenNewPurchaseNonce((n) => n + 1);
+                  }}
+                  className="min-h-[42px] px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-900 text-xs sm:text-sm font-extrabold flex items-center gap-1.5 whitespace-nowrap shadow-xs"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{lang === 'bn' ? 'নতুন ক্রয়' : 'New Purchase'}</span>
+                </button>
+              ) : (
+                <span className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-900">
+                  {lang === 'bn'
+                    ? 'শুধু মালিক ক্রয় ও স্টক এন্ট্রি দিতে পারবেন · লাইভ স্টক'
+                    : 'Owner only for entry · Live view'}
+                </span>
+              )}
+            </div>
           </div>
-        </div>
-      )}
 
-      {/* ROOT VIEW: Compact Two-Row List — ব্র্যান্ড প্রোডাক্ট & লোকাল প্রোডাক্ট */}
+          {/* Drill-down secondary actions (only shown inside Brand / Open / Search / Low Stock views) */}
+          {(originTab !== null || isDrillDownActive) && canManageStock && (
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowNewCatBox((v) => !v)}
+                className="min-h-[38px] px-3 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{lang === 'bn' ? 'নতুন ক্যাটাগরি' : 'New Category'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  openModal(undefined, {
+                    defaultOrigin: originTab === 'local' ? 'local' : 'brand',
+                    defaultCompany:
+                      selectedCompanyId && activeCompanyCard ? activeCompanyCard.title : undefined,
+                  })
+                }
+                className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>
+                  {originTab === 'local'
+                    ? lang === 'bn'
+                      ? 'নতুন খোলা পণ্য'
+                      : 'Add Open Product'
+                    : lang === 'bn'
+                    ? 'নতুন ব্র্যান্ড পণ্য'
+                    : 'Add Brand Product'}
+                </span>
+              </button>
+            </div>
+          )}
+
+          {(originTab !== null || isDrillDownActive) && canManageStock && showNewCatBox && (
+            <div className="bg-indigo-50/80 border border-indigo-200 rounded-2xl p-3.5 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+              <input
+                type="text"
+                maxLength={40}
+                value={newCatInput}
+                onChange={(e) => setNewCatInput(e.target.value)}
+                placeholder={
+                  lang === 'bn'
+                    ? 'নতুন প্রোডাক্ট ক্যাটাগরির নাম লিখুন (যেমন: ফলমূল / বেকারি)...'
+                    : 'Enter new product category...'
+                }
+                className="flex-1 min-h-[40px] px-3 rounded-xl border border-indigo-200 bg-white text-sm"
+              />
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={savingNewCat || !newCatInput.trim()}
+                  onClick={async () => {
+                    const clean = newCatInput.trim();
+                    if (!clean) return;
+                    setSavingNewCat(true);
+                    await syncCustomCategoryNote(store, clean);
+                    setSavingNewCat(false);
+                    setNewCatInput('');
+                    setShowNewCatBox(false);
+                    onToast(lang === 'bn' ? `নতুন ক্যাটাগরি "${clean}" তৈরি হয়েছে` : `Category "${clean}" created`);
+                  }}
+                  className="min-h-[40px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-400 text-white text-xs font-extrabold"
+                >
+                  {savingNewCat ? '...' : lang === 'bn' ? 'ক্যাটাগরি সেভ করুন' : 'Save Category'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowNewCatBox(false);
+                    setNewCatInput('');
+                  }}
+                  className="min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600"
+                >
+                  {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+                </button>
+              </div>
+            </div>
+          )}
+
+      {/* ROOT VIEW: Clean 3-Row Unified List — ব্র্যান্ড প্রোডাক্ট, খোলা প্রোডাক্ট & ক্রয় ও সাপ্লায়ার হিসাব */}
       {originTab === null && !isDrillDownActive ? (
         <section className="space-y-3">
           <div className="px-1">
             <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
-              {lang === 'bn' ? 'স্টক প্রোডাক্ট' : 'Stock Products'}
+              {lang === 'bn' ? 'স্টক ও ক্রয়' : 'Stock & Purchases'}
             </h2>
           </div>
 
@@ -1179,6 +1142,34 @@ export const InventoryView: React.FC<Props> = ({
                     {lang === 'bn'
                       ? `${localCategoryCards.length} ক্যাটাগরি · স্টকে ${localStoreProducts.length}টি · মোট ${localCatalog.length}+`
                       : `${localCategoryCards.length} categories · ${localStoreProducts.length} in stock · ${localCatalog.length}+`}
+                  </p>
+                </div>
+              </div>
+              <ChevronRight className="w-5 h-5 text-slate-400 shrink-0" />
+            </button>
+
+            {/* ROW 3: ক্রয় ও সাপ্লায়ার হিসাব */}
+            <button
+              type="button"
+              onClick={() => setActiveSection('purchases')}
+              className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50 transition-colors active:bg-slate-100"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0">
+                  <ShoppingBag className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-extrabold text-slate-900 leading-tight">
+                    {lang === 'bn' ? 'ক্রয় ও সাপ্লায়ার হিসাব' : 'Purchases & Suppliers'}
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5 tabular-nums truncate">
+                    {lang === 'bn'
+                      ? totalSupplierDue > 0
+                        ? `মোট ${purchases.length}টি ক্রয় · সাপ্লায়ার দেনা ${formatMoney(totalSupplierDue)}`
+                        : `মোট ${purchases.length}টি ক্রয় এন্ট্রি`
+                      : totalSupplierDue > 0
+                      ? `${purchases.length} purchases · Payable ${formatMoney(totalSupplierDue)}`
+                      : `${purchases.length} purchase entries`}
                   </p>
                 </div>
               </div>

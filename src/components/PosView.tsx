@@ -76,7 +76,6 @@ export const PosView: React.FC<Props> = ({
   const initialDraft = POS_DRAFT_BY_STORE[store.id];
   const [search, setSearch] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
-  const [showProductList, setShowProductList] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
   const [cart, setCart] = useState<CartDraftItem[]>(() => initialDraft?.cart || []);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>(
@@ -155,7 +154,6 @@ export const PosView: React.FC<Props> = ({
   const [customItemPrice, setCustomItemPrice] = useState('');
   const [customItemDiscount, setCustomItemDiscount] = useState('');
 
-  const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [posOrigin, setPosOrigin] = useState<'brand' | 'local' | null>(
     () => initialDraft?.posOrigin ?? null
   );
@@ -200,6 +198,7 @@ export const PosView: React.FC<Props> = ({
     const brand: Product[] = [];
     const local: Product[] = [];
     products.forEach((p) => {
+      if (p.stock <= 0) return;
       const meta = resolveProductDisplay(store.id, p);
       if (meta.productType === 'local') local.push(p);
       else brand.push(p);
@@ -241,8 +240,6 @@ export const PosView: React.FC<Props> = ({
     const q = search.trim().toLowerCase();
     return products.filter((p) => {
       const meta = resolveProductDisplay(store.id, p);
-      const matchesCategory = selectedCategory === 'all' || p.category === selectedCategory;
-      if (!matchesCategory) return false;
       return (
         !q ||
         p.name.toLowerCase().includes(q) ||
@@ -250,7 +247,7 @@ export const PosView: React.FC<Props> = ({
         (meta.barcode && meta.barcode.includes(q))
       );
     });
-  }, [products, search, selectedCategory, store.id]);
+  }, [products, search, store.id]);
 
   // Extract unique purchased item names (not already in products list) for autocomplete
   const purchasedExtraNames = React.useMemo(() => {
@@ -898,9 +895,9 @@ export const PosView: React.FC<Props> = ({
   const showSearchSuggestions = searchFocused && search.trim().length > 0;
 
   return (
-    <div className={showProductList ? 'grid grid-cols-1 lg:grid-cols-12 gap-5 items-start' : 'max-w-3xl mx-auto space-y-4'}>
-      {/* Search & Barcode Scan Bar (+ Optional Hidden Product List Toggle) */}
-      <div className={showProductList ? 'lg:col-span-6 space-y-3.5' : 'space-y-3'}>
+    <div className="max-w-3xl mx-auto space-y-4">
+      {/* Search & Barcode Scan Bar */}
+      <div className="space-y-3">
         <div className="relative bg-white border border-slate-200 rounded-2xl p-3 flex items-center gap-2">
           <div className="relative flex-1">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -955,19 +952,6 @@ export const PosView: React.FC<Props> = ({
           >
             <ScanBarcode className="w-4 h-4" />
             <span>{lang === 'bn' ? 'স্ক্যান' : 'Scan'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowProductList((v) => !v)}
-            className="min-h-[42px] px-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold whitespace-nowrap shrink-0"
-          >
-            {showProductList
-              ? lang === 'bn'
-                ? 'তালিকা লুকান'
-                : 'Hide List'
-              : lang === 'bn'
-              ? 'সব পণ্য'
-              : 'All Items'}
           </button>
 
           {/* Live Autocomplete Suggestions Dropdown (Stock + Purchased Items + Manual Entry) */}
@@ -1215,7 +1199,16 @@ export const PosView: React.FC<Props> = ({
                         <button
                           key={p.id}
                           type="button"
-                          onClick={() => addProductToCart(p)}
+                          onClick={() => {
+                            addProductToCart(p);
+                            if (p.stock > 0) {
+                              onToast(
+                                lang === 'bn'
+                                  ? `${p.name} ঝুড়িতে যোগ হয়েছে`
+                                  : `${p.name} added to cart`
+                              );
+                            }
+                          }}
                           disabled={out}
                           className="w-full text-left px-3 py-2 flex items-center justify-between gap-2.5 hover:bg-emerald-50/70 disabled:opacity-50 transition-colors"
                         >
@@ -1264,128 +1257,10 @@ export const PosView: React.FC<Props> = ({
             </div>
           )}
         </div>
-
-        {/* Product List (Hidden by default; shown only when toggled via 'সব পণ্য') */}
-        {showProductList && (
-          <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-            <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-800">
-                {lang === 'bn' ? 'প্রোডাক্ট লিস্ট (ক্লিক করে ঝুড়িতে যোগ করুন)' : 'Product List (Click to Add to Cart)'}
-              </span>
-              <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
-                {filteredProducts.length} {lang === 'bn' ? 'টি পণ্য' : 'items'}
-              </span>
-            </div>
-            <div className="px-3 py-2 bg-white border-b border-slate-100 flex items-center gap-1.5 overflow-x-auto">
-              {[
-                { id: 'all', bn: 'সব', en: 'All' },
-                { id: 'salt', bn: 'লবণ', en: 'Salt' },
-                { id: 'spices', bn: 'মসলা', en: 'Spices' },
-                { id: 'rice', bn: 'চাল', en: 'Rice' },
-                { id: 'lentils', bn: 'ডাল', en: 'Lentils' },
-                { id: 'oil', bn: 'ভোজ্য তেল', en: 'Edible Oil' },
-                { id: 'hair_oil', bn: 'ব্যবহারিক তেল', en: 'Hair Oil' },
-                { id: 'flour', bn: 'আটা/ময়দা', en: 'Flour' },
-                { id: 'sugar', bn: 'চিনি', en: 'Sugar' },
-                { id: 'dairy_tea', bn: 'চা/দুধ', en: 'Tea/Dairy' },
-                { id: 'snacks', bn: 'বিস্কুট/নাস্তা', en: 'Snacks' },
-                { id: 'soap', bn: 'সাবান', en: 'Soap' },
-                { id: 'shampoo', bn: 'শ্যাম্পু', en: 'Shampoo' },
-                { id: 'toothpaste', bn: 'টুথপেস্ট', en: 'Toothpaste' },
-                { id: 'beverage', bn: 'পানীয়', en: 'Beverage' },
-                { id: 'household', bn: 'গৃহস্থালি', en: 'Household' },
-              ].map((cat) => (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => setSelectedCategory(cat.id)}
-                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap transition-colors ${
-                    selectedCategory === cat.id
-                      ? 'bg-[#184453] text-white'
-                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                  }`}
-                >
-                  {lang === 'bn' ? cat.bn : cat.en}
-                </button>
-              ))}
-            </div>
-            <div className="max-h-[580px] overflow-y-auto divide-y divide-slate-100">
-              {filteredProducts.length === 0 ? (
-                <div className="p-8 text-center text-xs text-slate-500">
-                  {lang === 'bn' ? 'কোনো পণ্য পাওয়া যায়নি' : 'No products found'}
-                </div>
-              ) : (
-                filteredProducts.map((p) => {
-                  const out = p.stock <= 0;
-                  const meta = resolveProductDisplay(store.id, p);
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => addProductToCart(p)}
-                      disabled={out}
-                      className="w-full text-left px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-emerald-50/60 disabled:opacity-50 transition-colors"
-                    >
-                      <div className="flex items-center gap-3 min-w-0 flex-1">
-                        <ProductThumb
-                          imageUrl={meta.imageUrl}
-                          name={p.name}
-                          category={p.category}
-                          company={meta.company}
-                          packBadge={meta.packBadge}
-                          accentBg={meta.accentBg}
-                          isCustomImage={meta.isCustomImage}
-                          size="md"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs sm:text-sm font-bold text-slate-900 truncate">{p.name}</div>
-                          <div className="text-[11px] text-slate-600 truncate mt-0.5">
-                            <span className="font-semibold text-indigo-700">{meta.company}</span>
-                            <span aria-hidden="true"> · </span>
-                            <span>{getCategoryLabel(p.category, lang)}</span>
-                            {meta.defaultDiscount > 0 && (
-                              <span className="ml-1.5 text-amber-700 font-bold tabular-nums">
-                                · {lang === 'bn' ? 'ছাড়' : 'Disc'}: {formatMoney(meta.defaultDiscount)}
-                              </span>
-                            )}
-                          </div>
-                          {meta.barcode && (
-                            <div className="text-[10px] font-mono text-slate-400 tabular-nums mt-0.5">
-                              {meta.barcode}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-3 shrink-0">
-                        <div className="text-right">
-                          <div className="text-sm font-bold text-emerald-700 tabular-nums">
-                            {formatMoney(p.sellingPrice)}
-                            <span className="text-[10px] font-normal text-slate-500">/{p.unit}</span>
-                          </div>
-                          <div
-                            className={`text-[11px] tabular-nums ${
-                              p.stock <= p.minStock ? 'text-amber-700 font-semibold' : 'text-slate-500'
-                            }`}
-                          >
-                            {p.stock} {p.unit}
-                          </div>
-                        </div>
-                        <span className="w-8 h-8 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
-                          <Plus className="w-4 h-4" />
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        )}
       </div>
 
       {/* Right / Main: Sales Cart Ordered Strictly: Header -> Add Item (Opt) -> 1st Customer/Date -> 2nd Salesman/Role -> 3rd Product List & Sale Details */}
-      <div className={`${showProductList ? 'lg:col-span-6 lg:sticky lg:top-32' : ''} bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs`}>
+      <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
         <div className="px-4 py-3 border-b border-slate-200 bg-emerald-50/60 flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2">
             <ShoppingBag className="w-4 h-4 text-emerald-700" />

@@ -1,2 +1,2 @@
-export const APP_VERSION = 11;
+export const APP_VERSION = 12;
 export const COPYRIGHT_YEAR = 2026;
