@@ -257,7 +257,7 @@ export async function renderVoucherCanvasBlob(
 
   mCtx.font = '600 15px "Hind Siliguri", "Plus Jakarta Sans", sans-serif';
   const itemWrappedLines = sale.items.map((item) => {
-    const lines = wrapTextLines(mCtx, item.name, 200);
+    const lines = wrapTextLines(mCtx, item.name, 162);
     return lines.length > 0 ? lines : [item.name];
   });
   const itemsBlockH = itemWrappedLines.reduce((sum, lines) => sum + Math.max(30, lines.length * 20 + 10), 0);
@@ -479,9 +479,10 @@ export async function renderVoucherCanvasBlob(
 
   y = Math.max(y, ry) + 6;
 
-  // 6. Items Table Header (dashed grid matching VoucherModal)
+  // 6. Items Table Header (dashed grid matching VoucherModal, with ক্র.মি. serial column)
   const tableTopY = y;
-  const colDividers = [padX, padX + 206, padX + 283, padX + 358, padX + 423, width - padX];
+  const slDividerX = padX + 36;
+  const colDividers = [padX, padX + 212, padX + 286, padX + 358, padX + 423, width - padX];
 
   ctx.setLineDash([4, 4]);
   ctx.strokeStyle = '#CBD5E1';
@@ -496,13 +497,16 @@ export async function renderVoucherCanvasBlob(
   ctx.fillRect(padX + 1, y + 1, width - padX * 2 - 2, tableHeaderH - 2);
 
   ctx.fillStyle = '#334155';
+  ctx.font = 'bold 12px "Hind Siliguri", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(lang === 'bn' ? 'ক্র.মি.' : 'SL', padX + 18, y + 22);
   ctx.font = 'bold 13px "Hind Siliguri", sans-serif';
   ctx.textAlign = 'left';
-  ctx.fillText(lang === 'bn' ? 'পণ্য' : 'Item', padX + 6, y + 22);
+  ctx.fillText(lang === 'bn' ? 'পণ্য' : 'Item', padX + 42, y + 22);
   ctx.textAlign = 'right';
-  ctx.fillText(lang === 'bn' ? 'পরিমাণ' : 'Qty', padX + 276, y + 22);
-  ctx.fillText(lang === 'bn' ? 'দর' : 'Price', padX + 351, y + 22);
-  ctx.fillText(lang === 'bn' ? 'ছাড়' : 'Disc', padX + 416, y + 22);
+  ctx.fillText(lang === 'bn' ? 'পরিমাণ' : 'Qty', padX + 280, y + 22);
+  ctx.fillText(lang === 'bn' ? 'দর' : 'Price', padX + 352, y + 22);
+  ctx.fillText(lang === 'bn' ? 'ছাড়' : 'Disc', padX + 417, y + 22);
   ctx.fillText(lang === 'bn' ? 'মোট' : 'Total', width - padX - 6, y + 22);
 
   y += tableHeaderH;
@@ -521,20 +525,25 @@ export async function renderVoucherCanvasBlob(
     const rowH = Math.max(30, lines.length * 20 + 10);
     const baseline = y + 20;
 
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#475569';
+    ctx.font = '600 12.5px "Hind Siliguri", sans-serif';
+    ctx.fillText(String(idx + 1), padX + 18, baseline);
+
     ctx.textAlign = 'left';
     ctx.fillStyle = '#0F172A';
     ctx.font = '600 13.5px "Hind Siliguri", sans-serif';
     lines.forEach((ln, li) => {
-      ctx.fillText(ln, padX + 6, baseline + li * 20);
+      ctx.fillText(ln, padX + 42, baseline + li * 20);
     });
 
     ctx.textAlign = 'right';
     ctx.fillStyle = '#475569';
     ctx.font = '13px "Hind Siliguri", sans-serif';
-    ctx.fillText(`${item.qty} ${item.unit}`, padX + 276, baseline);
-    ctx.fillText(formatMoney(item.price), padX + 351, baseline);
+    ctx.fillText(`${item.qty} ${item.unit}`, padX + 280, baseline);
+    ctx.fillText(formatMoney(item.price), padX + 352, baseline);
     ctx.fillStyle = '#64748B';
-    ctx.fillText(item.itemDiscount ? formatMoney(item.itemDiscount) : '—', padX + 416, baseline);
+    ctx.fillText(item.itemDiscount ? formatMoney(item.itemDiscount) : '—', padX + 417, baseline);
 
     ctx.fillStyle = '#0F172A';
     ctx.font = 'bold 13.5px "Hind Siliguri", sans-serif';
@@ -551,6 +560,8 @@ export async function renderVoucherCanvasBlob(
       ctx.setLineDash([]);
     }
   });
+
+  const itemsEndY = y;
 
   // Dashed divider between items and summary rows
   ctx.setLineDash([4, 4]);
@@ -636,6 +647,10 @@ export async function renderVoucherCanvasBlob(
     ctx.lineTo(x, tableBottomY);
     ctx.stroke();
   });
+  ctx.beginPath();
+  ctx.moveTo(slDividerX, tableTopY);
+  ctx.lineTo(slDividerX, itemsEndY);
+  ctx.stroke();
   ctx.setLineDash([]);
   y += 6;
   if (sale.paymentEntries && sale.paymentEntries.length > 0) {

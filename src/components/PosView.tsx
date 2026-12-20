@@ -41,49 +41,65 @@ const POS_CUSTOM_CATEGORIES: Array<{ id: string; bn: string; en: string }> = [
 
 function classifyPosProductCategory(p: Product, meta: ResolvedProductDisplay): string {
   if (meta.productType === 'local') return 'khola';
-  const cat = (p.category || '').toLowerCase();
+  const cat = (p.category || '').trim().toLowerCase();
   const hay = `${p.name} ${meta.company} ${cat}`.toLowerCase();
 
-  if (/cigarette|tobacco|biri|সিগারেট|বিড়ি|বেনসন|গোল্ড লিফ|ডার্বি|হলিউড|স্টার/.test(hay)) {
+  // Direct category IDs first (exact sync with Stock/Purchases CATEGORIES)
+  if (cat === 'cigarette' || cat === 'সিগারেট') return 'cigarette';
+  if (cat === 'cream_facewash' || cat === 'ক্রিম ও ফেসওয়াশ') return 'cream_facewash';
+  if (cat === 'baby' || cat === 'বেবি আইটেম') return 'baby';
+  if (cat === 'sauce_jelly' || cat === 'সস, জেলি, চাটনি') return 'sauce_jelly';
+  if (cat === 'nuts_dates' || cat === 'বাদাম ও খেজুর') return 'nuts_dates';
+  if (cat === 'frozen_icecream' || cat === 'beverage' || cat === 'ফ্রোজেন, পানি, আইসক্রিম') {
+    return 'frozen_water_icecream';
+  }
+  if (cat === 'oil' || cat === 'hair_oil') return 'all_oil';
+  if (cat === 'soap' || cat === 'shampoo' || cat === 'toothpaste' || cat === 'household') {
+    if (/cream|face\s?wash|ফেসওয়াশ|ফেস ওয়াশ|ক্রিম|লোশন|পন্ডস|ফেয়ার|নিভিয়া/.test(hay)) {
+      return 'cream_facewash';
+    }
+    return 'soap_paste_detergent';
+  }
+  if (cat === 'rice' || cat === 'lentils' || cat === 'flour') return 'rice_dal_atta';
+  if (cat === 'spices' || cat === 'salt') return 'packet_spices';
+  if (cat === 'dairy_tea' || cat === 'snacks' || cat === 'noodles') return 'milk_tea_biscuit';
+
+  // Keyword fallback for custom / renamed / Bangla categories
+  if (/cigarette|tobacco|biri|সিগারেট|বিড়ি|বেনসন|গোল্ডলিফ|গোললিফ|গোল্ড লিফ|ডার্বি|হলিউড|স্টার|মার্লবরো|নেভি/.test(hay)) {
     return 'cigarette';
   }
-  if (/baby|বেবি|ডায়াপার|diaper|সেরেলাক|cerelac|ন্যান|ল্যাকটোজেন/.test(hay)) {
+  if (/baby|বেবি|ডায়াপার|diaper|সেরেলাক|cerelac|ন্যান|ল্যাকটোজেন|হুইস্কাস|বাচ্চা/.test(hay)) {
     return 'baby';
   }
-  if (/cream|face\s?wash|lotion|ক্রিম|ফেসওয়াশ|ফেস ওয়াশ|লোশন|পন্ডস|ফেয়ার|নিভিয়া/.test(hay)) {
+  if (/cream|face\s?wash|lotion|ক্রিম|ফেসওয়াশ|ফেস ওয়াশ|লোশন|পন্ডস|ফেয়ার|নিভিয়া|গার্নিয়ার|ময়েশ্চারাইজার/.test(hay)) {
     return 'cream_facewash';
   }
-  if (/sauce|jelly|chutney|pickle|আচার|সস|জেলি|চাটনি|কেচাপ|মধু/.test(hay)) {
+  if (/sauce|jelly|chutney|pickle|আচার|সস|জেলি|চাটনি|কেচাপ|মধু|জ্যাম/.test(hay)) {
     return 'sauce_jelly';
   }
-  if (/nut|almond|cashew|date|raisin|বাদাম|খেজুর|কিসমিস|কিশমিশ/.test(hay)) {
+  if (/nut|almond|cashew|date|raisin|বাদাম|খেজুর|কিসমিস|কিশমিশ|পিস্তা|আখরোট/.test(hay)) {
     return 'nuts_dates';
   }
   if (
-    cat === 'beverage' ||
-    /frozen|water|ice\s?cream|drink|juice|cola|ফ্রোজেন|পানি|আইসক্রিম|সফট|ড্রিংক|জুস|মোজো|স্পিড|কোক/.test(hay)
+    /frozen|water|ice\s?cream|drink|juice|cola|ফ্রোজেন|পানি|আইসক্রিম|সফট|ড্রিংক|জুস|মোজো|স্পিড|কোক|মাম|কিনলে|ফ্রুটো|সেভেন\s?আপ|স্প্রাইট/.test(hay)
   ) {
     return 'frozen_water_icecream';
   }
-  if (cat === 'oil' || cat === 'hair_oil' || /oil|ghee|তেল|ঘি/.test(hay)) {
+  if (/oil|ghee|তেল|ঘি|সয়াবিন|সরিষা|নারিকেল|প্যারাসুট|তিলের|সরিষার/.test(hay)) {
     return 'all_oil';
   }
   if (
-    cat === 'soap' ||
-    cat === 'shampoo' ||
-    cat === 'toothpaste' ||
-    cat === 'household' ||
-    /soap|paste|toothpaste|detergent|powder|shampoo|saban|সাবান|পেস্ট|টুথপেস্ট|ডিটারজেন্ট|হুইল|সার্ফ|রিন|শ্যাম্পু|ভিম|হারপিক/.test(hay)
+    /soap|paste|toothpaste|detergent|powder|shampoo|saban|সাবান|পেস্ট|টুথপেস্ট|ডিটারজেন্ট|হুইল|সার্ফ|রিন|শ্যাম্পু|ভিম|হারপিক|লাক্স|লাইফবয়|ডেটল|স্যাভলন|ব্রাশ/.test(hay)
   ) {
     return 'soap_paste_detergent';
   }
-  if (cat === 'rice' || cat === 'lentils' || cat === 'flour' || /rice|dal|lentil|atta|maida|suji|চাল|ডাল|আটা|ময়দা|সুজি|ছোলা/.test(hay)) {
+  if (/rice|dal|lentil|atta|maida|suji|চাল|ডাল|আটা|ময়দা|সুজি|ছোলা|মসুর|মুগ|পোলাও|মিনিকেট|নাজিরশাইল/.test(hay)) {
     return 'rice_dal_atta';
   }
-  if (cat === 'spices' || cat === 'salt' || /spice|masala|salt|হলুদ|মরিচ|জিরা|ধনিয়া|মসলা|লবণ|রাধুনী/.test(hay)) {
+  if (/spice|masala|salt|হলুদ|মরিচ|জিরা|ধনিয়া|মসলা|লবণ|রাধুনী|রাঁধুনি|এলাচ|দারুচিনি|লবঙ্গ|গরম\s?মসলা/.test(hay)) {
     return 'packet_spices';
   }
-  if (cat === 'dairy_tea' || cat === 'snacks' || /milk|tea|biscuit|noodle|দুধ|চা|বিস্কুট|নুডুলস|চিপস|কেক/.test(hay)) {
+  if (/milk|tea|biscuit|noodle|দুধ|গুড়া\s?দুধ|গুঁড়া\s?দুধ|চা|বিস্কুট|নুডুলস|নুডলস|চিপস|কেক|কফি|সেমাই|চিনি/.test(hay)) {
     return 'milk_tea_biscuit';
   }
   return 'others';
@@ -145,6 +161,8 @@ export const PosView: React.FC<Props> = ({
   const [searchFocused, setSearchFocused] = useState(false);
   const [showProductList, setShowProductList] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
+  const cartSectionRef = React.useRef<HTMLDivElement>(null);
+  const handleBarcodeDetectedRef = React.useRef<(rawCode: string) => void>(() => {});
   const [cart, setCart] = useState<CartDraftItem[]>(() => initialDraft?.cart || []);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>(
     () => initialDraft?.selectedCustomerId || 'cash_walkin'
@@ -393,8 +411,10 @@ export const PosView: React.FC<Props> = ({
         setCustomItemMatchedProdId('');
         setCustomItemName('');
         setCustomItemFocused(false);
+        setShowCartItemAdder(false);
         setSearch('');
         setSearchFocused(false);
+        cartSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         if (storeProd.stock > 0) {
           const discText = matched.defaultDiscount > 0 ? ` · ছাড়: ${formatMoney(matched.defaultDiscount)}` : '';
           onToast(
@@ -452,8 +472,10 @@ export const PosView: React.FC<Props> = ({
     setCustomItemMatchedProdId('');
     setCustomItemName('');
     setCustomItemFocused(false);
+    setShowCartItemAdder(false);
     setSearch('');
     setSearchFocused(false);
+    cartSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     const discText = unitDefDisc > 0 ? ` · ছাড়: ${formatMoney(unitDefDisc)}` : '';
     onToast(
       lang === 'bn'
@@ -485,6 +507,49 @@ export const PosView: React.FC<Props> = ({
       'warning'
     );
   };
+
+  handleBarcodeDetectedRef.current = handleBarcodeDetected;
+
+  // Global listener for handheld USB/Bluetooth barcode scanners when no input/modal is focused
+  useEffect(() => {
+    let buffer = '';
+    let lastKeyTime = 0;
+
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if (showScanner || showAddCustomer || showQuickCustPhotoModal) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      const now = Date.now();
+      if (now - lastKeyTime > 70) {
+        buffer = '';
+      }
+      lastKeyTime = now;
+
+      if (e.key === 'Enter') {
+        if (buffer.length >= 4) {
+          const code = buffer;
+          buffer = '';
+          e.preventDefault();
+          handleBarcodeDetectedRef.current(code);
+        } else {
+          buffer = '';
+        }
+        return;
+      }
+
+      if (e.key.length === 1) {
+        buffer += e.key;
+      }
+    };
+
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+  }, [showScanner, showAddCustomer, showQuickCustPhotoModal]);
 
   // Stock & Purchase autocomplete suggestions when typing inside "+ পণ্য যোগ" item name input
   const adderStockMatches = React.useMemo(() => {
@@ -972,7 +1037,16 @@ export const PosView: React.FC<Props> = ({
               onFocus={() => setSearchFocused(true)}
               onBlur={() => setTimeout(() => setSearchFocused(false), 180)}
               onChange={(e) => {
-                setSearch(e.target.value);
+                const val = e.target.value;
+                const clean = val.trim();
+                if (/^\d{8,}$/.test(bnToEnDigits(clean))) {
+                  const matched = findMatchByBarcode(store.id, clean, products);
+                  if (matched) {
+                    addMatchedBarcodeItemToCart(matched);
+                    return;
+                  }
+                }
+                setSearch(val);
                 setSearchFocused(true);
               }}
               onKeyDown={(e) => {
@@ -1144,23 +1218,23 @@ export const PosView: React.FC<Props> = ({
                 setPosSelectedCat(null);
               }
             }}
-            className={`w-full px-4 py-3 rounded-xl border text-left transition-all flex items-center justify-between gap-2 ${
+            className={`w-full px-4 py-3.5 sm:px-5 sm:py-4 rounded-xl border-2 text-left transition-all flex items-center justify-between gap-3 ${
               posCategoryOpen
-                ? 'bg-emerald-50 border-emerald-400 text-emerald-950 shadow-xs'
-                : 'bg-sky-50/70 hover:bg-emerald-50/70 border-slate-200 text-slate-800'
+                ? 'bg-gradient-to-r from-emerald-100 via-teal-100 to-sky-100 border-emerald-500 shadow-md'
+                : 'bg-gradient-to-r from-emerald-50 via-teal-50 to-sky-50 border-teal-300 hover:border-teal-500 shadow-sm'
             }`}
           >
             <div className="min-w-0">
-              <div className="text-sm font-extrabold truncate">
+              <div className="text-base sm:text-xl font-black tracking-tight truncate bg-gradient-to-r from-teal-700 via-emerald-700 to-indigo-700 bg-clip-text text-transparent">
                 {lang === 'bn' ? 'পণ্য ক্যাটাগরি' : 'Product Categories'}
               </div>
-              <div className="text-[11px] text-slate-600 tabular-nums">
+              <div className="mt-1 inline-flex items-center px-2 py-0.5 rounded-full bg-white/85 border border-teal-200 text-[11px] sm:text-xs font-bold text-teal-800 tabular-nums">
                 {lang === 'bn'
                   ? `মোট ${posCategoryGroups.length}টি ক্যাটাগরি · ${products.length}টি পণ্য`
                   : `${posCategoryGroups.length} categories · ${products.length} items`}
               </div>
             </div>
-            <span className="text-sm font-extrabold text-emerald-700 shrink-0">
+            <span className="w-8 h-8 rounded-full bg-gradient-to-br from-teal-600 to-indigo-600 text-white text-base font-black flex items-center justify-center shrink-0 shadow-xs">
               {posCategoryOpen ? '▾' : '▸'}
             </span>
           </button>
@@ -1430,7 +1504,10 @@ export const PosView: React.FC<Props> = ({
       </div>
 
       {/* Right / Main: Sales Cart Ordered Strictly: Header -> Add Item (Opt) -> 1st Customer/Date -> 2nd Salesman/Role -> 3rd Product List & Sale Details */}
-      <div className={`${showProductList ? 'lg:col-span-6 lg:sticky lg:top-32' : ''} bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs`}>
+      <div
+        ref={cartSectionRef}
+        className={`${showProductList ? 'lg:col-span-6 lg:sticky lg:top-32' : ''} bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs`}
+      >
         <div className="px-4 py-3 border-b border-slate-200 bg-emerald-50/60 flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2">
             <ShoppingBag className="w-4 h-4 text-emerald-700" />
@@ -1504,7 +1581,16 @@ export const PosView: React.FC<Props> = ({
                     onFocus={() => setCustomItemFocused(true)}
                     onBlur={() => setTimeout(() => setCustomItemFocused(false), 180)}
                     onChange={(e) => {
-                      setCustomItemName(e.target.value);
+                      const val = e.target.value;
+                      const clean = val.trim();
+                      if (/^\d{8,}$/.test(bnToEnDigits(clean))) {
+                        const matched = findMatchByBarcode(store.id, clean, products);
+                        if (matched) {
+                          addMatchedBarcodeItemToCart(matched);
+                          return;
+                        }
+                      }
+                      setCustomItemName(val);
                       setCustomItemMatchedProdId('');
                       setCustomItemFocused(true);
                     }}

@@ -16,6 +16,8 @@ export const BarcodeScannerModal: React.FC<Props> = ({ lang, onDetected, onClose
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const handledRef = useRef(false);
+  const onDetectedRef = useRef(onDetected);
+  onDetectedRef.current = onDetected;
 
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -72,7 +74,7 @@ export const BarcodeScannerModal: React.FC<Props> = ({ lang, onDetected, onClose
             if (clean) {
               handledRef.current = true;
               stopScanner().then(() => {
-                onDetected(clean);
+                onDetectedRef.current(clean);
               });
             }
           },
@@ -107,7 +109,7 @@ export const BarcodeScannerModal: React.FC<Props> = ({ lang, onDetected, onClose
       mounted = false;
       stopScanner();
     };
-  }, [regionId, lang, onDetected]);
+  }, [regionId, lang]);
 
   const handleFileScan = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];

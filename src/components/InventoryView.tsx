@@ -494,7 +494,7 @@ export const InventoryView: React.FC<Props> = ({
         totalVarieties: inStockItems.length + notInStock.length,
         lowCount: lowItems,
       };
-    }).filter((card) => card.totalVarieties > 0 || card.inStockCount > 0);
+    });
 
     const customs = customBrandCats
       .filter((cat) => !hiddenCategories.includes(cat))

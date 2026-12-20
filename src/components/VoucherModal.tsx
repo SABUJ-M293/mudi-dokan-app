@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { Download, Printer, Share2, X } from 'lucide-react';
+import { Copy, Download, MessageSquare, Printer, Share2, X } from 'lucide-react';
 import { Language, StoreConfig } from '../types';
 import { formatMoney } from '../i18n';
 import { renderVoucherCanvasBlob, shareVoucherImageOnWhatsApp } from '../utils/exportUtils';
@@ -43,10 +43,39 @@ interface Props {
   onToast: (msg: string) => void;
 }
 
+function buildDefaultVoucherSms(
+  voucher: PrintableVoucher,
+  store: Pick<StoreConfig, 'name' | 'nameEn' | 'phone' | 'address'>,
+  lang: Language
+): string {
+  const shopName = lang === 'bn' ? store.name : store.nameEn || store.name;
+  if (lang === 'bn') {
+    const duePart = voucher.due > 0 ? `, বাকি: ${formatMoney(voucher.due)}` : '';
+    const ledgerPart =
+      typeof voucher.totalLedgerDue === 'number' && voucher.totalLedgerDue > 0
+        ? `, সর্বমোট বাকি পাওনা: ${formatMoney(voucher.totalLedgerDue)}`
+        : '';
+    return `${shopName}\nআমাদের দোকান থেকে কেনাকাটা করার জন্য ধন্যবাদ।\nভাউচার নং: ${voucher.invoiceNo}\nআপনার মোট বিল: ${formatMoney(voucher.total)}, পরিশোধ: ${formatMoney(voucher.paid)}${duePart}${ledgerPart}।`;
+  }
+  const duePart = voucher.due > 0 ? `, Due: ${formatMoney(voucher.due)}` : '';
+  const ledgerPart =
+    typeof voucher.totalLedgerDue === 'number' && voucher.totalLedgerDue > 0
+      ? `, Total Ledger Due: ${formatMoney(voucher.totalLedgerDue)}`
+      : '';
+  return `${shopName}\nThank you for shopping with us.\nInvoice: ${voucher.invoiceNo}\nTotal Bill: ${formatMoney(voucher.total)}, Paid: ${formatMoney(voucher.paid)}${duePart}${ledgerPart}.`;
+}
+
 export const VoucherModal: React.FC<Props> = ({ voucher, store, lang, onClose, onToast }) => {
   const isCredit = voucher.voucherType === 'credit';
   const printAreaRef = useRef<HTMLDivElement>(null);
   const [showPrinterModal, setShowPrinterModal] = useState(false);
+  const [showSmsBox, setShowSmsBox] = useState(false);
+  const [smsPhone, setSmsPhone] = useState(voucher.customerPhone || '');
+  const [smsText, setSmsText] = useState(() => buildDefaultVoucherSms(voucher, store, lang));
+  const cleanSmsPhone = smsPhone.trim().replace(/\s+/g, '');
+  const smsHref = cleanSmsPhone
+    ? `sms:${encodeURIComponent(cleanSmsPhone)}?body=${encodeURIComponent(smsText)}`
+    : `sms:?body=${encodeURIComponent(smsText)}`;
 
   const handleDownloadPng = async () => {
     const blob = await renderVoucherCanvasBlob(voucher, store, lang);
@@ -180,6 +209,7 @@ export const VoucherModal: React.FC<Props> = ({ voucher, store, lang, onClose, o
                 <table className="w-full border-collapse border border-dashed border-slate-300">
                   <thead>
                     <tr className="text-[10.5px] font-bold text-slate-700 bg-slate-50/70 border-b border-dashed border-slate-300">
+                      <th className="py-1.5 px-1 text-center whitespace-nowrap border-r border-dashed border-slate-300 w-7">{lang === 'bn' ? 'ক্র.মি.' : 'SL'}</th>
                       <th className="py-1.5 px-1.5 text-left border-r border-dashed border-slate-300">{lang === 'bn' ? 'পণ্য' : 'Item'}</th>
                       <th className="py-1.5 px-1 text-right whitespace-nowrap border-r border-dashed border-slate-300">{lang === 'bn' ? 'পরিমাণ' : 'Qty'}</th>
                       <th className="py-1.5 px-1 text-right whitespace-nowrap border-r border-dashed border-slate-300">{lang === 'bn' ? 'দর' : 'Price'}</th>
@@ -190,6 +220,7 @@ export const VoucherModal: React.FC<Props> = ({ voucher, store, lang, onClose, o
                   <tbody>
                     {voucher.items.map((item, idx) => (
                       <tr key={idx} className="border-b border-dashed border-slate-200">
+                        <td className="py-1.5 px-1 text-center font-semibold text-slate-600 tabular-nums border-r border-dashed border-slate-300">{idx + 1}</td>
                         <td className="py-1.5 px-1.5 font-medium text-slate-900 break-words border-r border-dashed border-slate-300">{item.name}</td>
                         <td className="py-1.5 px-1 text-right tabular-nums whitespace-nowrap border-r border-dashed border-slate-300">
                           {item.qty} {item.unit}
@@ -204,7 +235,7 @@ export const VoucherModal: React.FC<Props> = ({ voucher, store, lang, onClose, o
                   </tbody>
                   <tfoot className="border-t border-dashed border-slate-300">
                     <tr className="text-slate-600">
-                      <td className="py-1 px-1.5 border-r border-dashed border-slate-300">{lang === 'bn' ? 'উপ-মোট' : 'Subtotal'}</td>
+                      <td colSpan={2} className="py-1 px-1.5 border-r border-dashed border-slate-300">{lang === 'bn' ? 'উপ-মোট' : 'Subtotal'}</td>
                       <td className="border-r border-dashed border-slate-300" />
                       <td className="border-r border-dashed border-slate-300" />
                       <td className="border-r border-dashed border-slate-300" />
@@ -212,7 +243,7 @@ export const VoucherModal: React.FC<Props> = ({ voucher, store, lang, onClose, o
                     </tr>
                     {voucher.discount > 0 && (
                       <tr className="text-slate-600">
-                        <td className="py-1 px-1.5 border-r border-dashed border-slate-300">{lang === 'bn' ? 'মোট ছাড়' : 'Total Discount'}</td>
+                        <td colSpan={2} className="py-1 px-1.5 border-r border-dashed border-slate-300">{lang === 'bn' ? 'মোট ছাড়' : 'Total Discount'}</td>
                         <td className="border-r border-dashed border-slate-300" />
                         <td className="border-r border-dashed border-slate-300" />
                         <td className="border-r border-dashed border-slate-300" />
@@ -220,14 +251,14 @@ export const VoucherModal: React.FC<Props> = ({ voucher, store, lang, onClose, o
                       </tr>
                     )}
                     <tr className="text-xs font-extrabold text-slate-900 border-t border-dashed border-slate-300 bg-slate-50/60">
-                      <td className="py-1.5 px-1.5 border-r border-dashed border-slate-300">{lang === 'bn' ? 'সর্বমোট বিল' : 'Grand Total'}</td>
+                      <td colSpan={2} className="py-1.5 px-1.5 border-r border-dashed border-slate-300">{lang === 'bn' ? 'সর্বমোট বিল' : 'Grand Total'}</td>
                       <td className="border-r border-dashed border-slate-300" />
                       <td className="border-r border-dashed border-slate-300" />
                       <td className="border-r border-dashed border-slate-300" />
                       <td className="py-1.5 px-1.5 text-right tabular-nums whitespace-nowrap">{formatMoney(voucher.total)}</td>
                     </tr>
                     <tr className="text-emerald-700 font-bold">
-                      <td className="py-1 px-1.5 border-r border-dashed border-slate-300">{lang === 'bn' ? 'জমা / পরিশোধ' : 'Paid'}</td>
+                      <td colSpan={2} className="py-1 px-1.5 border-r border-dashed border-slate-300">{lang === 'bn' ? 'জমা / পরিশোধ' : 'Paid'}</td>
                       <td className="border-r border-dashed border-slate-300" />
                       <td className="border-r border-dashed border-slate-300" />
                       <td className="border-r border-dashed border-slate-300" />
@@ -235,7 +266,7 @@ export const VoucherModal: React.FC<Props> = ({ voucher, store, lang, onClose, o
                     </tr>
                     {voucher.due > 0 && (
                       <tr className="text-red-600 font-bold">
-                        <td className="py-1 px-1.5 border-r border-dashed border-slate-300">
+                        <td colSpan={2} className="py-1 px-1.5 border-r border-dashed border-slate-300">
                           {typeof voucher.totalLedgerDue === 'number'
                             ? lang === 'bn'
                               ? 'এই ভাউচারে বাকি'
@@ -252,7 +283,7 @@ export const VoucherModal: React.FC<Props> = ({ voucher, store, lang, onClose, o
                     )}
                     {typeof voucher.totalLedgerDue === 'number' && (
                       <tr className="text-[11px] font-extrabold text-rose-900 border-t border-dashed border-slate-300">
-                        <td className="py-1.5 px-1.5 border-r border-dashed border-slate-300">{lang === 'bn' ? 'সর্বমোট পাওনা (খাতা)' : 'Total Ledger Due'}</td>
+                        <td colSpan={2} className="py-1.5 px-1.5 border-r border-dashed border-slate-300">{lang === 'bn' ? 'সর্বমোট পাওনা (খাতা)' : 'Total Ledger Due'}</td>
                         <td className="border-r border-dashed border-slate-300" />
                         <td className="border-r border-dashed border-slate-300" />
                         <td className="border-r border-dashed border-slate-300" />
@@ -288,28 +319,92 @@ export const VoucherModal: React.FC<Props> = ({ voucher, store, lang, onClose, o
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          {showSmsBox && (
+            <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-sky-900">
+                  {lang === 'bn' ? 'কাস্টমারকে SMS পাঠান (ঐচ্ছিক)' : 'Send SMS to Customer (Optional)'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowSmsBox(false)}
+                  className="w-6 h-6 rounded-md hover:bg-sky-100 text-sky-700 flex items-center justify-center text-xs"
+                  aria-label="Close SMS"
+                >
+                  ✕
+                </button>
+              </div>
+              <input
+                type="tel"
+                value={smsPhone}
+                onChange={(e) => setSmsPhone(e.target.value)}
+                placeholder={lang === 'bn' ? 'মোবাইল নম্বর লিখুন (যেমন 017XXXXXXXX)' : 'Mobile number (e.g. 017XXXXXXXX)'}
+                className="w-full min-h-[38px] px-3 py-1.5 rounded-lg border border-sky-200 bg-white text-xs text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-sky-400/30"
+              />
+              <textarea
+                rows={3}
+                value={smsText}
+                onChange={(e) => setSmsText(e.target.value)}
+                className="w-full p-2.5 rounded-lg border border-sky-200 bg-white text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-400/30"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(smsText);
+                    onToast(lang === 'bn' ? 'SMS মেসেজ কপি হয়েছে' : 'SMS text copied!');
+                  }}
+                  className="min-h-[38px] px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>{lang === 'bn' ? 'কপি' : 'Copy'}</span>
+                </button>
+                <a
+                  href={smsHref}
+                  onClick={() => {
+                    onToast(lang === 'bn' ? 'SMS অ্যাপ চালু হচ্ছে...' : 'Opening SMS app...');
+                  }}
+                  className="min-h-[38px] px-3 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  <span>{lang === 'bn' ? 'SMS পাঠান' : 'Send SMS'}</span>
+                </a>
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             <button
               type="button"
               onClick={() => setShowPrinterModal(true)}
-              className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+              className="min-h-[44px] px-2.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
             >
-              <Printer className="w-4 h-4" />
-              <span>{lang === 'bn' ? 'প্রিন্ট / প্রিন্টার সিলেক্ট' : 'Print / Select Printer'}</span>
+              <Printer className="w-4 h-4 shrink-0" />
+              <span>{lang === 'bn' ? 'প্রিন্ট / প্রিন্টার সিলেক্ট' : 'Print'}</span>
             </button>
             <button
               onClick={handleDownloadPng}
-              className="min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-800 text-xs font-semibold flex items-center justify-center gap-1.5"
+              className="min-h-[44px] px-2.5 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-800 text-xs font-semibold flex items-center justify-center gap-1.5"
             >
-              <Download className="w-4 h-4" />
+              <Download className="w-4 h-4 shrink-0" />
               <span>{lang === 'bn' ? 'ছবি ডাউনলোড' : 'Save Image'}</span>
             </button>
             <button
               onClick={handleShareWhatsapp}
-              className="min-h-[44px] px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+              className="min-h-[44px] px-2.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
             >
-              <Share2 className="w-4 h-4" />
+              <Share2 className="w-4 h-4 shrink-0" />
               <span>{lang === 'bn' ? 'WhatsApp ছবি' : 'WhatsApp'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSmsBox((v) => !v)}
+              className={`min-h-[44px] px-2.5 py-2 rounded-xl text-white text-xs font-semibold flex items-center justify-center gap-1.5 ${
+                showSmsBox ? 'bg-sky-700 ring-2 ring-sky-300' : 'bg-sky-600 hover:bg-sky-700'
+              }`}
+            >
+              <MessageSquare className="w-4 h-4 shrink-0" />
+              <span>{lang === 'bn' ? 'SMS মেসেজ' : 'SMS'}</span>
             </button>
           </div>
         </div>

@@ -52,13 +52,19 @@ export function getImageGroupForCategory(category: string): ImageGroup {
     case 'dairy_tea':
     case 'snacks':
     case 'noodles':
+    case 'sauce_jelly':
+    case 'nuts_dates':
       return 'tea_snacks';
     case 'soap':
     case 'shampoo':
     case 'hair_oil':
     case 'toothpaste':
+    case 'cream_facewash':
+    case 'baby':
       return 'personal_care';
     case 'beverage':
+    case 'frozen_icecream':
+    case 'cigarette':
     case 'household':
     default:
       return 'household_drinks';

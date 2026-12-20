@@ -16,6 +16,12 @@ export const CATEGORIES = [
   { id: 'soap', bn: 'সাবান ও ডিটারজেন্ট', en: 'Soap & Detergent' },
   { id: 'shampoo', bn: 'শ্যাম্পু ও প্রসাধনী', en: 'Shampoo & Personal Care' },
   { id: 'toothpaste', bn: 'টুথপেস্ট ও ব্রাশ', en: 'Oral Care' },
+  { id: 'cream_facewash', bn: 'ক্রিম ও ফেসওয়াশ', en: 'Cream & Facewash' },
+  { id: 'baby', bn: 'বেবি আইটেম', en: 'Baby Items' },
+  { id: 'cigarette', bn: 'সিগারেট', en: 'Cigarette' },
+  { id: 'sauce_jelly', bn: 'সস, জেলি, চাটনি', en: 'Sauce, Jelly & Chutney' },
+  { id: 'nuts_dates', bn: 'বাদাম ও খেজুর', en: 'Nuts & Dates' },
+  { id: 'frozen_icecream', bn: 'ফ্রোজেন, পানি, আইসক্রিম', en: 'Frozen, Water & Ice Cream' },
   { id: 'household', bn: 'গৃহস্থালি ও ক্লিনার', en: 'Household & Cleaners' },
   { id: 'others', bn: 'ডিম, বেবি ও অন্যান্য', en: 'Eggs, Baby & Others' },
 ];
