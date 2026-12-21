@@ -200,10 +200,11 @@ export async function syncSharedCustomerMetaNote(
   }
 }
 
-export function applySharedMetaFromNotes(storeId: string, notes: BusinessNote[]): void {
-  if (!storeId || notes.length === 0) return;
+export function applySharedMetaFromNotes(storeId: string, notes: BusinessNote[]): boolean {
+  if (!storeId || notes.length === 0) return false;
   const prodMap = getStoreProductMetaMap(storeId);
   const custMap = getStoreCustomerMetaMap(storeId);
+  let anyChanged = false;
 
   notes.forEach((n) => {
     if (!n.title || !n.content) return;
@@ -245,15 +246,18 @@ export function applySharedMetaFromNotes(storeId: string, notes: BusinessNote[])
         };
         if (changed) {
           saveProductMetaOverride(storeId, key, overridePayload);
+          anyChanged = true;
         }
         if (d.bc) {
           const normBc = bnToEnDigits(d.bc).trim().toLowerCase();
           const compactBc = normBc.replace(/[\s-]+/g, '');
           if (normBc && !prodMap[`bc_${normBc}`]) {
             saveProductMetaOverride(storeId, `bc_${normBc}`, overridePayload);
+            anyChanged = true;
           }
           if (compactBc && compactBc !== normBc && !prodMap[`bc_${compactBc}`]) {
             saveProductMetaOverride(storeId, `bc_${compactBc}`, overridePayload);
+            anyChanged = true;
           }
         }
       } catch {
@@ -266,12 +270,14 @@ export function applySharedMetaFromNotes(storeId: string, notes: BusinessNote[])
         const d = JSON.parse(n.content) as { sn?: string };
         if (d.sn && d.sn !== custMap[customerId]?.serialNo) {
           saveCustomerMetaOverride(storeId, customerId, { serialNo: d.sn });
+          anyChanged = true;
         }
       } catch {
         // ignore malformed shared customer meta
       }
     }
   });
+  return anyChanged;
 }
 
 export function getDocTimestampMs(id: string, createdAt?: unknown): number {

@@ -167,10 +167,16 @@ export const PurchasesView: React.FC<Props> = ({
     () => extractCustomCategoriesFromNotes(store.id, notes),
     [store.id, notes]
   );
-  const effectivePurchases = useMemo(
-    () => (purchases.length > 0 ? purchases : extractSharedPurchasesFromNotes(store.ownerUid, notes)),
-    [purchases, store.ownerUid, notes]
-  );
+  const effectivePurchases = useMemo(() => {
+    const map = new Map<string, Purchase>();
+    extractSharedPurchasesFromNotes(store.ownerUid, notes).forEach((p) => {
+      if (p.id) map.set(p.id, p);
+    });
+    purchases.forEach((p) => {
+      if (p.id) map.set(p.id, p);
+    });
+    return Array.from(map.values()).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  }, [purchases, store.ownerUid, notes]);
   const today = getTodayISO(0);
   const currentMonth = today.slice(0, 7);
 

@@ -4,7 +4,7 @@ import { ArrowLeft, Camera, MapPin, Minus, Plus, ScanBarcode, Search, ShoppingBa
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { getStoreEmailLists, isDummySeedStaffEmail, isDummySeedStaffId } from '../data/seedStore';
 import { syncSharedCustomerMetaNote } from '../utils/customerArchive';
-import { Customer, Language, Product, Purchase, Sale, SaleItem, StaffMember, StoreConfig, UserRole } from '../types';
+import { BusinessNote, Customer, Language, Product, Purchase, Sale, SaleItem, StaffMember, StoreConfig, UserRole } from '../types';
 import { UNITS, formatMoney, generateDocId, getCategoryLabel, getTodayISO, maskPhone } from '../i18n';
 import {
   BarcodeOrSearchMatch,
@@ -133,6 +133,8 @@ interface Props {
   store: StoreConfig;
   products: Product[];
   purchases?: Purchase[];
+  notes?: BusinessNote[];
+  metaSyncTick?: number;
   customers: Customer[];
   staff: StaffMember[];
   userRole: UserRole;
@@ -147,6 +149,8 @@ export const PosView: React.FC<Props> = ({
   store,
   products,
   purchases = [],
+  notes = [],
+  metaSyncTick = 0,
   customers,
   staff,
   userRole,
@@ -308,7 +312,7 @@ export const PosView: React.FC<Props> = ({
         items,
       };
     });
-  }, [products, store.id, lang]);
+  }, [products, store.id, lang, notes, metaSyncTick]);
 
   const posSelectedCategoryMeta = posSelectedCat
     ? posCategoryGroups.find((g) => g.id === posSelectedCat) || null
@@ -319,7 +323,8 @@ export const PosView: React.FC<Props> = ({
     const q = search.trim().toLowerCase();
     return products.filter((p) => {
       const meta = resolveProductDisplay(store.id, p);
-      const matchesCategory = selectedCategory === 'all' || p.category === selectedCategory;
+      const matchesCategory =
+        selectedCategory === 'all' || classifyPosProductCategory(p, meta) === selectedCategory;
       if (!matchesCategory) return false;
       return (
         !q ||
@@ -328,7 +333,7 @@ export const PosView: React.FC<Props> = ({
         (meta.barcode && meta.barcode.includes(q))
       );
     });
-  }, [products, search, selectedCategory, store.id]);
+  }, [products, search, selectedCategory, store.id, notes, metaSyncTick]);
 
   // Extract unique purchased item names (not already in products list) for autocomplete
   const purchasedExtraNames = React.useMemo(() => {
@@ -1388,34 +1393,32 @@ export const PosView: React.FC<Props> = ({
             </div>
             <div className="px-3 py-2 bg-white border-b border-slate-100 flex items-center gap-1.5 overflow-x-auto">
               {[
-                { id: 'all', bn: 'সব', en: 'All' },
-                { id: 'salt', bn: 'লবণ', en: 'Salt' },
-                { id: 'spices', bn: 'মসলা', en: 'Spices' },
-                { id: 'rice', bn: 'চাল', en: 'Rice' },
-                { id: 'lentils', bn: 'ডাল', en: 'Lentils' },
-                { id: 'oil', bn: 'ভোজ্য তেল', en: 'Edible Oil' },
-                { id: 'hair_oil', bn: 'ব্যবহারিক তেল', en: 'Hair Oil' },
-                { id: 'flour', bn: 'আটা/ময়দা', en: 'Flour' },
-                { id: 'sugar', bn: 'চিনি', en: 'Sugar' },
-                { id: 'dairy_tea', bn: 'চা/দুধ', en: 'Tea/Dairy' },
-                { id: 'snacks', bn: 'বিস্কুট/নাস্তা', en: 'Snacks' },
-                { id: 'soap', bn: 'সাবান', en: 'Soap' },
-                { id: 'shampoo', bn: 'শ্যাম্পু', en: 'Shampoo' },
-                { id: 'toothpaste', bn: 'টুথপেস্ট', en: 'Toothpaste' },
-                { id: 'beverage', bn: 'পানীয়', en: 'Beverage' },
-                { id: 'household', bn: 'গৃহস্থালি', en: 'Household' },
+                { id: 'all', bn: 'সব', en: 'All', count: products.length },
+                ...posCategoryGroups.map((g) => ({
+                  id: g.id,
+                  bn: g.label,
+                  en: g.label,
+                  count: g.count,
+                })),
               ].map((cat) => (
                 <button
                   key={cat.id}
                   type="button"
                   onClick={() => setSelectedCategory(cat.id)}
-                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap transition-colors flex items-center gap-1 ${
                     selectedCategory === cat.id
                       ? 'bg-[#184453] text-white'
                       : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                   }`}
                 >
-                  {lang === 'bn' ? cat.bn : cat.en}
+                  <span>{lang === 'bn' ? cat.bn : cat.en}</span>
+                  <span
+                    className={`text-[10px] tabular-nums ${
+                      selectedCategory === cat.id ? 'text-emerald-200' : 'text-slate-500'
+                    }`}
+                  >
+                    ({cat.count})
+                  </span>
                 </button>
               ))}
             </div>

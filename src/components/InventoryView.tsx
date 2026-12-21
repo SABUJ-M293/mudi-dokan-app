@@ -70,6 +70,7 @@ interface Props {
   purchases?: Purchase[];
   suppliers?: Supplier[];
   notes?: BusinessNote[];
+  metaSyncTick?: number;
   userRole: UserRole;
   initialSection?: 'stock' | 'purchases';
   sectionNonce?: number;
@@ -87,6 +88,7 @@ export const InventoryView: React.FC<Props> = ({
   purchases = [],
   suppliers = [],
   notes = [],
+  metaSyncTick = 0,
   userRole,
   initialSection = 'stock',
   sectionNonce = 0,
@@ -340,7 +342,7 @@ export const InventoryView: React.FC<Props> = ({
         product: p,
         meta: resolveProductDisplay(store.id, p),
       })),
-    [products, store.id]
+    [products, store.id, notes, metaSyncTick]
   );
 
   const brandStoreProducts = useMemo(
@@ -1060,8 +1062,8 @@ export const InventoryView: React.FC<Props> = ({
               ) : (
                 <span className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-900">
                   {lang === 'bn'
-                    ? 'শুধু মালিক ক্রয় ও স্টক এন্ট্রি দিতে পারবেন · লাইভ স্টক'
-                    : 'Owner only for entry · Live view'}
+                    ? 'শুধু মালিক ও সহ-মালিক ক্রয় ও স্টক এন্ট্রি দিতে পারবেন · লাইভ স্টক'
+                    : 'Owner / Co-Owner only for entry · Live stock'}
                 </span>
               )}
             </div>

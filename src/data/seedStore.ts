@@ -11,7 +11,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import { getTodayISO } from '../i18n';
 import { StaffMember, StoreConfig, UserRole } from '../types';
 import { STORE_BRAND } from '../constants/storeBranding';
@@ -43,7 +43,15 @@ export function getStoreEmailLists(
     new Set((store.salesmanEmails || []).map((e) => e.trim().toLowerCase()).filter(Boolean))
   ).slice(0, 25);
   const authorizedEmails = Array.from(
-    new Set([ownerLower, ...coOwnerEmails, ...managerEmails, ...salesmanEmails].filter(Boolean))
+    new Set(
+      [
+        ownerLower,
+        ...coOwnerEmails,
+        ...managerEmails,
+        ...salesmanEmails,
+        ...(store.authorizedEmails || []).map((e) => (e || '').trim().toLowerCase()),
+      ].filter(Boolean)
+    )
   ).slice(0, 30);
   const supManagerEmails = Array.from(
     new Set([ownerLower, ...coOwnerEmails, ...managerEmails].filter(Boolean))
@@ -690,13 +698,20 @@ export async function syncBranchAccessLists(
     'notes',
   ];
   const mgrCols = ['suppliers', 'purchases'];
+  const callerUid = auth.currentUser?.uid || '';
+  const callerEmail = (auth.currentUser?.email || '').trim().toLowerCase();
+  const isPrimaryCaller = !callerUid || callerUid === ownerUid;
 
   await Promise.all([
     ...authCols.map(async (colName) => {
       try {
-        const snap = await getDocs(
-          query(collection(db, 'stores', storeId, colName), where('ownerUid', '==', ownerUid))
-        );
+        const qRef = isPrimaryCaller
+          ? query(collection(db, 'stores', storeId, colName), where('ownerUid', '==', ownerUid))
+          : query(
+              collection(db, 'stores', storeId, colName),
+              where('authorizedEmails', 'array-contains', callerEmail)
+            );
+        const snap = await getDocs(qRef);
         const colOps = snap.docs.map((d) => ({
           ref: d.ref,
           data: { authorizedEmails, updatedAt: ts },
@@ -708,9 +723,13 @@ export async function syncBranchAccessLists(
     }),
     ...mgrCols.map(async (colName) => {
       try {
-        const snap = await getDocs(
-          query(collection(db, 'stores', storeId, colName), where('ownerUid', '==', ownerUid))
-        );
+        const qRef = isPrimaryCaller
+          ? query(collection(db, 'stores', storeId, colName), where('ownerUid', '==', ownerUid))
+          : query(
+              collection(db, 'stores', storeId, colName),
+              where('managerEmails', 'array-contains', callerEmail)
+            );
+        const snap = await getDocs(qRef);
         const colOps = snap.docs.map((d) => ({
           ref: d.ref,
           data: { managerEmails: supManagerEmails, updatedAt: ts },
@@ -729,9 +748,13 @@ export async function syncBranchAccessLists(
         data: { ownerEmails, updatedAt: ts },
       },
     ];
-    const capSnap = await getDocs(
-      query(collection(db, 'stores', storeId, 'capitalLogs'), where('ownerUid', '==', ownerUid))
-    );
+    const capQ = isPrimaryCaller
+      ? query(collection(db, 'stores', storeId, 'capitalLogs'), where('ownerUid', '==', ownerUid))
+      : query(
+          collection(db, 'stores', storeId, 'capitalLogs'),
+          where('ownerEmails', 'array-contains', callerEmail)
+        );
+    const capSnap = await getDocs(capQ);
     capSnap.docs.forEach((d) => {
       ownerOps.push({ ref: d.ref, data: { ownerEmails, updatedAt: ts } });
     });

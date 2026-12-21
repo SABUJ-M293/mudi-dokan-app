@@ -55,7 +55,11 @@ import {
 } from './firebase';
 import { bnToEnDigits } from './utils/numberInput';
 import { resolveCustomerIdentity } from './utils/customerMeta';
-import { applySharedMetaFromNotes, extractCoOwnerEmailsFromNotes } from './utils/customerArchive';
+import {
+  applySharedMetaFromNotes,
+  extractCoOwnerEmailsFromNotes,
+  extractSharedPurchasesFromNotes,
+} from './utils/customerArchive';
 import { syncBranchAccessLists } from './data/seedStore';
 import {
   ApprovalRequest,
@@ -267,6 +271,21 @@ export default function App() {
   };
 
   const [slowSyncNotice, setSlowSyncNotice] = useState(false);
+  const [metaSyncTick, setMetaSyncTick] = useState(0);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   const hydrateStoresNow = async (targetUser: User): Promise<StoreConfig[]> => {
     const uid = targetUser.uid;
@@ -742,7 +761,10 @@ export default function App() {
             (snap) => {
               const list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as T));
               if (colName === 'notes') {
-                applySharedMetaFromNotes(storeId, list as unknown as BusinessNote[]);
+                const changed = applySharedMetaFromNotes(storeId, list as unknown as BusinessNote[]);
+                if (changed) {
+                  setMetaSyncTick((n) => n + 1);
+                }
               }
               patchBranch((curr) => apply(curr, list));
             },
@@ -908,11 +930,33 @@ export default function App() {
         hasMissingOnCollection(snap.sales) ||
         hasMissingOnCollection(snap.payments) ||
         hasMissingOnCollection(snap.products) ||
-        hasMissingOnCollection(snap.cashbox);
+        hasMissingOnCollection(snap.cashbox) ||
+        hasMissingOnCollection(snap.notes);
 
-      if (!storeNeedsSync && !subNeedsSync) return;
+      const activeManagerEmails = snap.staff
+        .filter((m) => m.active && m.role === 'manager')
+        .map((m) => (m.email || '').trim().toLowerCase())
+        .filter(Boolean);
+      const expectedMgrEmails = Array.from(
+        new Set([
+          (st.ownerEmail || '').trim().toLowerCase(),
+          ...coOwners,
+          ...activeManagerEmails,
+        ])
+      ).filter(Boolean);
+      const hasMissingOnMgrCollection = <T extends { managerEmails?: string[] }>(docs: T[]) =>
+        docs.some((d) => {
+          const docMgr = new Set(
+            (d.managerEmails || []).map((e) => (e || '').trim().toLowerCase()).filter(Boolean)
+          );
+          return expectedMgrEmails.some((e) => !docMgr.has(e));
+        });
+      const mgrNeedsSync =
+        hasMissingOnMgrCollection(snap.purchases) || hasMissingOnMgrCollection(snap.suppliers);
 
-      const sig = `${st.id}:${[...expectedEmails].sort().join(',')}:${subNeedsSync ? 'sub' : 'store'}`;
+      if (!storeNeedsSync && !subNeedsSync && !mgrNeedsSync) return;
+
+      const sig = `${st.id}:${[...expectedEmails].sort().join(',')}:${subNeedsSync ? 'sub' : 'store'}:${mgrNeedsSync ? 'mgr' : 'ok'}`;
       if (autoSyncedBranchSigRef.current[st.id] === sig) return;
       autoSyncedBranchSigRef.current[st.id] = sig;
 
@@ -1584,6 +1628,17 @@ export default function App() {
   const isStorePrimaryOrCoOwner =
     store.ownerUid === user.uid || isUserCoOwnerOnStore(store);
 
+  const liveActivePurchases: Purchase[] = (() => {
+    const map = new Map<string, Purchase>();
+    extractSharedPurchasesFromNotes(store.ownerUid, activeBranchSnapshot.notes).forEach((p) => {
+      if (p.id) map.set(p.id, p);
+    });
+    activeBranchSnapshot.purchases.forEach((p) => {
+      if (p.id) map.set(p.id, p);
+    });
+    return Array.from(map.values()).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  })();
+
   const currentRole: UserRole =
     isStorePrimaryOrCoOwner
       ? 'owner'
@@ -1730,9 +1785,13 @@ export default function App() {
 
   const roleBadgeLabel =
     currentRole === 'owner'
-      ? lang === 'bn'
-        ? 'মালিক (সব শাখা)'
-        : 'Owner'
+      ? store.ownerUid === user.uid
+        ? lang === 'bn'
+          ? 'মালিক (সব শাখা)'
+          : 'Owner'
+        : lang === 'bn'
+        ? 'সহ-মালিক (সব শাখা)'
+        : 'Co-Owner'
       : currentRole === 'manager'
       ? lang === 'bn'
         ? 'শাখা ম্যানেজার'
@@ -2126,8 +2185,24 @@ export default function App() {
               </div>
             )}
 
-            <div className="text-xs font-medium text-slate-600 hidden md:block whitespace-nowrap">
-              {user.email}
+            <div className="flex items-center gap-2 shrink-0">
+              {isOnline ? (
+                <span
+                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold whitespace-nowrap"
+                  title={lang === 'bn' ? 'সকল ব্যবহারকারীর সাথে লাইভ সিঙ্ক চালু আছে' : 'Real-time live sync active'}
+                >
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                  <span>{lang === 'bn' ? 'লাইভ' : 'LIVE'}</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-300 text-amber-800 text-[11px] font-bold whitespace-nowrap">
+                  <span className="w-2 h-2 rounded-full bg-amber-500" />
+                  <span>{lang === 'bn' ? 'অফলাইন' : 'Offline'}</span>
+                </span>
+              )}
+              <div className="text-xs font-medium text-slate-600 hidden md:block whitespace-nowrap">
+                {user.email}
+              </div>
             </div>
           </div>
 
@@ -2187,7 +2262,9 @@ export default function App() {
                     key={store.id}
                     store={store}
                     products={activeBranchSnapshot.products}
-                    purchases={activeBranchSnapshot.purchases}
+                    purchases={liveActivePurchases}
+                    notes={activeBranchSnapshot.notes}
+                    metaSyncTick={metaSyncTick}
                     customers={activeBranchSnapshot.customers}
                     staff={activeBranchSnapshot.staff}
                     userRole={currentRole}
@@ -2205,7 +2282,7 @@ export default function App() {
                     sales={activeBranchSnapshot.sales}
                     payments={activeBranchSnapshot.payments}
                     products={activeBranchSnapshot.products}
-                    purchases={activeBranchSnapshot.purchases}
+                    purchases={liveActivePurchases}
                     notes={activeBranchSnapshot.notes}
                     userRole={currentRole}
                     currentUserEmail={user.email || ''}
@@ -2247,9 +2324,10 @@ export default function App() {
                   <InventoryView
                     store={store}
                     products={activeBranchSnapshot.products}
-                    purchases={activeBranchSnapshot.purchases}
+                    purchases={liveActivePurchases}
                     suppliers={activeBranchSnapshot.suppliers}
                     notes={activeBranchSnapshot.notes}
+                    metaSyncTick={metaSyncTick}
                     userRole={currentRole}
                     initialSection={inventorySection}
                     sectionNonce={inventorySectionNonce}
@@ -2314,7 +2392,7 @@ export default function App() {
                   <ReportsView
                     store={store}
                     sales={activeBranchSnapshot.sales}
-                    purchases={activeBranchSnapshot.purchases}
+                    purchases={liveActivePurchases}
                     cashbox={activeBranchSnapshot.cashbox}
                     payments={activeBranchSnapshot.payments}
                     products={activeBranchSnapshot.products}
