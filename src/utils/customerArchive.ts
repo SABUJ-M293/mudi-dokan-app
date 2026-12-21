@@ -14,6 +14,7 @@ export const SYS_DEMO_TEMP_PREFIX = '__SYS_DEMO_TEMP__:';
 export const SYS_CUSTOM_CAT_PREFIX = '__SYS_CAT__:';
 export const SYS_HIDDEN_CAT_PREFIX = '__SYS_HIDE_CAT__:';
 export const SYS_HIDDEN_CATALOG_PREFIX = '__SYS_HIDE_ITEM__:';
+export const SYS_RENAME_GROUP_PREFIX = '__SYS_RENAME_GRP__:';
 export const SYS_PUR_FEED_PREFIX = '__SYS_PUR_FEED__:';
 export const SYS_CLEAN_START_PREFIX = '__SYS_CLEAN_START__:';
 
@@ -48,6 +49,7 @@ const localCustomCatsKey = (storeId: string) => `mudi_custom_cats_${storeId}`;
 const localHiddenCatsKey = (storeId: string) => `mudi_hidden_cats_${storeId}`;
 const localHiddenCatalogKey = (storeId: string) => `mudi_hidden_catalog_${storeId}`;
 const localCatImagesKey = (storeId: string) => `mudi_cat_images_${storeId}`;
+const localGroupRenamesKey = (storeId: string) => `mudi_group_renames_${storeId}`;
 
 export function isSystemArchiveNote(note: Pick<BusinessNote, 'title'>): boolean {
   return Boolean(
@@ -61,6 +63,7 @@ export function isSystemArchiveNote(note: Pick<BusinessNote, 'title'>): boolean 
         note.title.startsWith(SYS_CUSTOM_CAT_PREFIX) ||
         note.title.startsWith(SYS_HIDDEN_CAT_PREFIX) ||
         note.title.startsWith(SYS_HIDDEN_CATALOG_PREFIX) ||
+        note.title.startsWith(SYS_RENAME_GROUP_PREFIX) ||
         note.title.startsWith(SYS_PUR_FEED_PREFIX) ||
         note.title.startsWith(SYS_CLEAN_START_PREFIX))
   );
@@ -824,5 +827,109 @@ export function saveCategoryImageOverride(storeId: string, catId: string, imageU
     localStorage.setItem(localCatImagesKey(storeId), JSON.stringify(curr));
   } catch {
     // ignore storage quota errors
+  }
+}
+
+export function extractGroupNameOverridesFromNotes(
+  storeId: string,
+  notes: BusinessNote[]
+): Record<string, string> {
+  const map: Record<string, string> = {};
+  try {
+    const raw = localStorage.getItem(localGroupRenamesKey(storeId));
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        Object.entries(parsed as Record<string, unknown>).forEach(([k, v]) => {
+          if (typeof v === 'string' && v.trim()) {
+            map[k] = v.trim();
+          }
+        });
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+
+  notes.forEach((n) => {
+    if (!n.title || !n.title.startsWith(SYS_RENAME_GROUP_PREFIX)) return;
+    const keyFromTitle = n.title.slice(SYS_RENAME_GROUP_PREFIX.length).trim();
+    try {
+      const parsed = n.content ? (JSON.parse(n.content) as { k?: string; t?: string }) : {};
+      const grpKey = (parsed.k || keyFromTitle || '').trim();
+      const newTitle = (parsed.t || '').trim();
+      if (!grpKey) return;
+      if (newTitle) {
+        map[grpKey] = newTitle;
+      } else {
+        delete map[grpKey];
+      }
+    } catch {
+      // ignore malformed rename note
+    }
+  });
+  return map;
+}
+
+export async function syncGroupNameOverrideNote(
+  store: Pick<
+    StoreConfig,
+    'id' | 'ownerUid' | 'ownerEmail' | 'coOwnerEmails' | 'managerEmails' | 'salesmanEmails' | 'authorizedEmails'
+  >,
+  groupKey: string,
+  newTitle: string
+): Promise<void> {
+  const cleanKey = groupKey.trim().slice(0, 80);
+  const cleanTitle = newTitle.trim().slice(0, 80);
+  if (!store?.id || !cleanKey) return;
+
+  try {
+    const raw = localStorage.getItem(localGroupRenamesKey(store.id));
+    const curr: Record<string, string> = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    if (!cleanTitle) {
+      delete curr[cleanKey];
+    } else {
+      curr[cleanKey] = cleanTitle;
+    }
+    localStorage.setItem(localGroupRenamesKey(store.id), JSON.stringify(curr));
+  } catch {
+    // ignore storage errors
+  }
+
+  try {
+    const authEmails = Array.from(
+      new Set(
+        [
+          store.ownerEmail,
+          ...(store.coOwnerEmails || []),
+          ...(store.managerEmails || []),
+          ...(store.salesmanEmails || []),
+          ...(store.authorizedEmails || []),
+        ]
+          .map((e) => (e || '').trim().toLowerCase())
+          .filter(Boolean)
+      )
+    ).slice(0, 30);
+    const ts = serverTimestamp();
+    const noteRef = doc(db, 'stores', store.id, 'notes', `__sys_rgrp_${safeDocSlug(cleanKey.toLowerCase())}`);
+    const noteTitle = `${SYS_RENAME_GROUP_PREFIX}${cleanKey}`.slice(0, 155);
+    const noteContent = JSON.stringify({ k: cleanKey, t: cleanTitle }).slice(0, 990);
+    const noteDate = new Date().toISOString().slice(0, 10);
+    try {
+      await updateDoc(noteRef, { title: noteTitle, content: noteContent, date: noteDate, done: true, updatedAt: ts });
+    } catch {
+      await setDoc(noteRef, {
+        ownerUid: store.ownerUid,
+        title: noteTitle,
+        content: noteContent,
+        date: noteDate,
+        done: true,
+        authorizedEmails: authEmails,
+        createdAt: ts,
+        updatedAt: ts,
+      });
+    }
+  } catch {
+    // non-fatal group rename sync fallback
   }
 }

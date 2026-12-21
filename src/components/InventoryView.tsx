@@ -20,11 +20,13 @@ import { db, handleFirestoreError, OperationType } from '../firebase';
 import { getStoreEmailLists } from '../data/seedStore';
 import {
   extractCustomCategoriesFromNotes,
+  extractGroupNameOverridesFromNotes,
   extractHiddenCatalogIdsFromNotes,
   extractHiddenCategoriesFromNotes,
   getCategoryImageOverrides,
   saveCategoryImageOverride,
   syncCustomCategoryNote,
+  syncGroupNameOverrideNote,
   syncHiddenCatalogItemNote,
   syncHiddenCategoryNote,
   syncSharedProductMetaNote,
@@ -127,9 +129,12 @@ export const InventoryView: React.FC<Props> = ({
   const [savingQuickId, setSavingQuickId] = useState<string | null>(null);
   const [visibleCatalogCount, setVisibleCatalogCount] = useState(40);
   const [catMetaVersion, setCatMetaVersion] = useState(0);
+  const [groupNameInput, setGroupNameInput] = useState('');
+  const [savingGroupName, setSavingGroupName] = useState(false);
   const [pinAction, setPinAction] = useState<
     | { kind: 'delete_product'; product: Product }
     | { kind: 'delete_category'; categoryId: string; title: string }
+    | { kind: 'delete_company'; companyId: string; title: string }
     | { kind: 'hide_catalog'; item: MasterGroceryItem }
     | null
   >(null);
@@ -367,6 +372,10 @@ export const InventoryView: React.FC<Props> = ({
     () => getCategoryImageOverrides(store.id),
     [store.id, catMetaVersion]
   );
+  const groupNameOverrides = useMemo(
+    () => extractGroupNameOverridesFromNotes(store.id, notes),
+    [store.id, notes, catMetaVersion]
+  );
 
   const brandCatalog = useMemo(
     () =>
@@ -405,9 +414,9 @@ export const InventoryView: React.FC<Props> = ({
     BRAND_COMPANY_GROUPS.forEach((grp) => {
       groupMap.set(grp.id, {
         id: grp.id,
-        title: lang === 'bn' ? grp.bn : grp.en,
+        title: groupNameOverrides[`comp:${grp.id}`] || (lang === 'bn' ? grp.bn : grp.en),
         subtitle: lang === 'bn' ? grp.taglineBn : grp.taglineEn,
-        image: CATEGORY_IMAGES[grp.imageGroup],
+        image: categoryImages[`comp:${grp.id}`] || CATEGORY_IMAGES[grp.imageGroup],
         inStockCount: 0,
         totalVarieties: 0,
         lowCount: 0,
@@ -420,9 +429,9 @@ export const InventoryView: React.FC<Props> = ({
       if (!groupMap.has(grp.id)) {
         groupMap.set(grp.id, {
           id: grp.id,
-          title: lang === 'bn' ? grp.bn : grp.en,
+          title: groupNameOverrides[`comp:${grp.id}`] || (lang === 'bn' ? grp.bn : grp.en),
           subtitle: lang === 'bn' ? grp.taglineBn : grp.taglineEn,
-          image: CATEGORY_IMAGES[grp.imageGroup],
+          image: categoryImages[`comp:${grp.id}`] || CATEGORY_IMAGES[grp.imageGroup],
           inStockCount: 0,
           totalVarieties: 0,
           lowCount: 0,
@@ -442,9 +451,9 @@ export const InventoryView: React.FC<Props> = ({
       if (!groupMap.has(grp.id)) {
         groupMap.set(grp.id, {
           id: grp.id,
-          title: lang === 'bn' ? grp.bn : grp.en,
+          title: groupNameOverrides[`comp:${grp.id}`] || (lang === 'bn' ? grp.bn : grp.en),
           subtitle: lang === 'bn' ? grp.taglineBn : grp.taglineEn,
-          image: CATEGORY_IMAGES[grp.imageGroup],
+          image: categoryImages[`comp:${grp.id}`] || CATEGORY_IMAGES[grp.imageGroup],
           inStockCount: 0,
           totalVarieties: 0,
           lowCount: 0,
@@ -460,8 +469,10 @@ export const InventoryView: React.FC<Props> = ({
       }
     });
 
-    return Array.from(groupMap.values()).filter((c) => c.totalVarieties > 0 || c.inStockCount > 0);
-  }, [brandStoreProducts, brandCatalog, existingIdsSet, existingNamesSet, lang]);
+    return Array.from(groupMap.values()).filter(
+      (c) => !hiddenCategories.includes(`comp:${c.id}`) && (c.totalVarieties > 0 || c.inStockCount > 0)
+    );
+  }, [brandStoreProducts, brandCatalog, existingIdsSet, existingNamesSet, hiddenCategories, categoryImages, groupNameOverrides, lang]);
 
   const savedCustomCategories = useMemo(
     () => extractCustomCategoriesFromNotes(store.id, notes),
@@ -489,7 +500,7 @@ export const InventoryView: React.FC<Props> = ({
       const meta = CATEGORY_MARKET_META[c.id];
       return {
         id: c.id,
-        title: lang === 'bn' ? c.bn : c.en,
+        title: groupNameOverrides[`cat:${c.id}`] || (lang === 'bn' ? c.bn : c.en),
         subtitle: lang === 'bn' ? meta?.subtitleBn || '' : meta?.subtitleEn || '',
         image: categoryImages[c.id] || CATEGORY_IMAGES[getImageGroupForCategory(c.id)],
         inStockCount: inStockItems.length,
@@ -505,7 +516,7 @@ export const InventoryView: React.FC<Props> = ({
         const lowItems = inStockItems.filter((ep) => ep.product.stock > 0 && ep.product.stock <= ep.product.minStock).length;
         return {
           id: cat,
-          title: cat,
+          title: groupNameOverrides[`cat:${cat}`] || cat,
           subtitle: lang === 'bn' ? 'নিজস্ব ব্র্যান্ড ক্যাটাগরি' : 'Custom brand category',
           image: categoryImages[cat] || CATEGORY_IMAGES[getImageGroupForCategory(cat)],
           inStockCount: inStockItems.length,
@@ -515,7 +526,7 @@ export const InventoryView: React.FC<Props> = ({
       });
 
     return [...preset, ...customs];
-  }, [brandStoreProducts, brandCatalog, savedCustomCategories, hiddenCategories, categoryImages, existingIdsSet, existingNamesSet, lang]);
+  }, [brandStoreProducts, brandCatalog, savedCustomCategories, hiddenCategories, categoryImages, groupNameOverrides, existingIdsSet, existingNamesSet, lang]);
 
   // Local / Open-Market Category Cards
   const localCategoryCards = useMemo(() => {
@@ -721,6 +732,15 @@ export const InventoryView: React.FC<Props> = ({
             ? `"${pinAction.title}" ক্যাটাগরিটি বাদ দেওয়া হয়েছে`
             : `Category "${pinAction.title}" removed`
         );
+      } else if (pinAction.kind === 'delete_company') {
+        await syncHiddenCategoryNote(store, `comp:${pinAction.companyId}`);
+        setSelectedCompanyId(null);
+        setCatMetaVersion((v) => v + 1);
+        onToast(
+          lang === 'bn'
+            ? `"${pinAction.title}" কোম্পানিটি বাদ দেওয়া হয়েছে`
+            : `Company "${pinAction.title}" removed`
+        );
       } else if (pinAction.kind === 'hide_catalog') {
         await syncHiddenCatalogItemNote(store, pinAction.item.id);
         setCatMetaVersion((v) => v + 1);
@@ -752,7 +772,19 @@ export const InventoryView: React.FC<Props> = ({
     ? localCategoryCards.find((c) => c.id === selectedLocalGroupId)
     : undefined;
   const activeCategoryMeta = selectedCategory ? CATEGORY_MARKET_META[selectedCategory] : undefined;
-  const activeCategoryTitle = selectedCategory ? getCategoryLabel(selectedCategory, lang) : '';
+  const activeCategoryTitle = selectedCategory
+    ? groupNameOverrides[`cat:${selectedCategory}`] || getCategoryLabel(selectedCategory, lang)
+    : '';
+
+  useEffect(() => {
+    if (selectedCompanyId && activeCompanyCard) {
+      setGroupNameInput(activeCompanyCard.title);
+    } else if (selectedCategory) {
+      setGroupNameInput(activeCategoryTitle);
+    } else {
+      setGroupNameInput('');
+    }
+  }, [selectedCategory, selectedCompanyId, activeCategoryTitle, activeCompanyCard?.title]);
 
   const knownLocalCatSet = useMemo(
     () => new Set(LOCAL_PRODUCT_CATEGORIES.flatMap((g) => g.categories)),
@@ -1863,104 +1895,214 @@ export const InventoryView: React.FC<Props> = ({
             </div>
           )}
 
-          {/* Brand Category Photo Upload & PIN-Protected Category Delete */}
-          {selectedCategory && canManageStock && (
-            <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <img
-                    src={categoryImages[selectedCategory] || CATEGORY_IMAGES[getImageGroupForCategory(selectedCategory)]}
-                    alt={activeCategoryTitle}
-                    referrerPolicy="no-referrer"
-                    className="w-14 h-14 rounded-xl object-cover border border-slate-200 shrink-0"
-                  />
-                  <div className="min-w-0">
-                    <div className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
-                      {lang === 'bn' ? `ক্যাটাগরির ছবি (${activeCategoryTitle})` : `Category Photo (${activeCategoryTitle})`}
+          {/* Brand Category OR Company Photo Upload, Name Edit & PIN-Protected Delete */}
+          {((selectedCategory || (selectedCompanyId && activeCompanyCard)) && canManageStock) && (() => {
+            const isComp = Boolean(selectedCompanyId && activeCompanyCard);
+            const targetImgKey = isComp ? `comp:${selectedCompanyId}` : selectedCategory!;
+            const targetRenameKey = isComp ? `comp:${selectedCompanyId}` : `cat:${selectedCategory}`;
+            const targetTitle = isComp ? activeCompanyCard!.title : activeCategoryTitle;
+            const targetImgSrc = isComp
+              ? activeCompanyCard!.image
+              : categoryImages[selectedCategory!] || CATEGORY_IMAGES[getImageGroupForCategory(selectedCategory!)];
+            return (
+              <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <img
+                      src={targetImgSrc}
+                      alt={targetTitle}
+                      referrerPolicy="no-referrer"
+                      className="w-14 h-14 rounded-xl object-cover border border-slate-200 shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
+                        {isComp
+                          ? lang === 'bn'
+                            ? `কোম্পানির ছবি (${targetTitle})`
+                            : `Company Photo (${targetTitle})`
+                          : lang === 'bn'
+                          ? `ক্যাটাগরির ছবি (${targetTitle})`
+                          : `Category Photo (${targetTitle})`}
+                      </div>
+                      <p className="text-[11px] text-slate-500">
+                        {isComp
+                          ? lang === 'bn'
+                            ? 'এই কোম্পানির উপরে অরিজিনাল ছবি (ক্যামেরা বা গ্যালারি থেকে) সেট করুন'
+                            : 'Set a custom photo for this company card'
+                          : lang === 'bn'
+                          ? 'এই ক্যাটাগরির উপরে অরিজিনাল ছবি (ক্যামেরা বা গ্যালারি থেকে) সেট করুন'
+                          : 'Set a custom photo for this category card'}
+                      </p>
                     </div>
-                    <p className="text-[11px] text-slate-500">
-                      {lang === 'bn'
-                        ? 'এই ক্যাটাগরির উপরে অরিজিনাল ছবি (ক্যামেরা বা গ্যালারি থেকে) সেট করুন'
-                        : 'Set a custom photo for this category card'}
-                    </p>
                   </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    ref={catFileInputRef}
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={async (e) => {
-                      const file = e.target.files?.[0];
-                      if (!file || !selectedCategory) return;
-                      try {
-                        const dataUrl = await compressProductImageFile(file);
-                        saveCategoryImageOverride(store.id, selectedCategory, dataUrl);
-                        setCatMetaVersion((v) => v + 1);
-                        onToast(lang === 'bn' ? 'ক্যাটাগরির ছবি আপডেট হয়েছে' : 'Category photo updated');
-                      } catch {
-                        onToast(lang === 'bn' ? 'ছবি আপলোড করা যায়নি' : 'Failed to upload image', 'error');
-                      } finally {
-                        if (catFileInputRef.current) catFileInputRef.current.value = '';
-                      }
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowCatPhotoCamera(true)}
-                    className="min-h-[36px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
-                  >
-                    <Camera className="w-3.5 h-3.5" />
-                    <span>{lang === 'bn' ? 'ক্যামেরা' : 'Camera'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => catFileInputRef.current?.click()}
-                    className="min-h-[36px] px-3 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5"
-                  >
-                    <ImagePlus className="w-3.5 h-3.5" />
-                    <span>{lang === 'bn' ? 'ফটো গ্যালারি' : 'Gallery'}</span>
-                  </button>
-                  {categoryImages[selectedCategory] && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      ref={catFileInputRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        try {
+                          const dataUrl = await compressProductImageFile(file);
+                          saveCategoryImageOverride(store.id, targetImgKey, dataUrl);
+                          setCatMetaVersion((v) => v + 1);
+                          onToast(
+                            isComp
+                              ? lang === 'bn'
+                                ? 'কোম্পানির ছবি আপডেট হয়েছে'
+                                : 'Company photo updated'
+                              : lang === 'bn'
+                              ? 'ক্যাটাগরির ছবি আপডেট হয়েছে'
+                              : 'Category photo updated'
+                          );
+                        } catch {
+                          onToast(lang === 'bn' ? 'ছবি আপলোড করা যায়নি' : 'Failed to upload image', 'error');
+                        } finally {
+                          if (catFileInputRef.current) catFileInputRef.current.value = '';
+                        }
+                      }}
+                    />
                     <button
                       type="button"
-                      onClick={() => {
-                        saveCategoryImageOverride(store.id, selectedCategory, '');
-                        setCatMetaVersion((v) => v + 1);
-                        onToast(lang === 'bn' ? 'ক্যাটাগরির কাস্টম ছবি সরানো হয়েছে' : 'Category photo removed');
-                      }}
-                      className="min-h-[36px] px-2.5 rounded-lg bg-red-50 border border-red-200 hover:bg-red-100 text-xs font-bold text-red-700"
+                      onClick={() => setShowCatPhotoCamera(true)}
+                      className="min-h-[36px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
                     >
-                      {lang === 'bn' ? 'ছবি সরান' : 'Remove'}
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>{lang === 'bn' ? 'ক্যামেরা' : 'Camera'}</span>
                     </button>
-                  )}
+                    <button
+                      type="button"
+                      onClick={() => catFileInputRef.current?.click()}
+                      className="min-h-[36px] px-3 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5"
+                    >
+                      <ImagePlus className="w-3.5 h-3.5" />
+                      <span>{lang === 'bn' ? 'ফটো গ্যালারি' : 'Gallery'}</span>
+                    </button>
+                    {categoryImages[targetImgKey] && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          saveCategoryImageOverride(store.id, targetImgKey, '');
+                          setCatMetaVersion((v) => v + 1);
+                          onToast(
+                            isComp
+                              ? lang === 'bn'
+                                ? 'কোম্পানির কাস্টম ছবি সরানো হয়েছে'
+                                : 'Company photo removed'
+                              : lang === 'bn'
+                              ? 'ক্যাটাগরির কাস্টম ছবি সরানো হয়েছে'
+                              : 'Category photo removed'
+                          );
+                        }}
+                        className="min-h-[36px] px-2.5 rounded-lg bg-red-50 border border-red-200 hover:bg-red-100 text-xs font-bold text-red-700"
+                      >
+                        {lang === 'bn' ? 'ছবি সরান' : 'Remove'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Name Edit / Rename Row */}
+                <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center gap-2">
+                  <label className="text-xs font-bold text-slate-700 shrink-0">
+                    {isComp
+                      ? lang === 'bn'
+                        ? 'কোম্পানির নাম এডিট করুন:'
+                        : 'Edit Company Name:'
+                      : lang === 'bn'
+                      ? 'ক্যাটাগরির নাম এডিট করুন:'
+                      : 'Edit Category Name:'}
+                  </label>
+                  <div className="flex flex-1 items-center gap-2">
+                    <input
+                      type="text"
+                      value={groupNameInput}
+                      onChange={(e) => setGroupNameInput(e.target.value)}
+                      placeholder={targetTitle}
+                      className="flex-1 min-w-0 min-h-[38px] px-3 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingGroupName || !groupNameInput.trim()}
+                      onClick={async () => {
+                        const clean = groupNameInput.trim();
+                        if (!clean) return;
+                        setSavingGroupName(true);
+                        try {
+                          await syncGroupNameOverrideNote(store, targetRenameKey, clean);
+                          setCatMetaVersion((v) => v + 1);
+                          onToast(
+                            isComp
+                              ? lang === 'bn'
+                                ? `কোম্পানির নাম "${clean}" হিসেবে সংরক্ষিত হয়েছে`
+                                : `Company renamed to "${clean}"`
+                              : lang === 'bn'
+                              ? `ক্যাটাগরির নাম "${clean}" হিসেবে সংরক্ষিত হয়েছে`
+                              : `Category renamed to "${clean}"`
+                          );
+                        } finally {
+                          setSavingGroupName(false);
+                        }
+                      }}
+                      className="min-h-[38px] px-3.5 rounded-lg bg-[#184453] hover:bg-[#14323A] disabled:opacity-50 text-white text-xs font-bold whitespace-nowrap shrink-0"
+                    >
+                      {savingGroupName
+                        ? lang === 'bn'
+                          ? 'সেভ হচ্ছে...'
+                          : 'Saving...'
+                        : lang === 'bn'
+                        ? 'নাম সেভ করুন'
+                        : 'Save Name'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-500">
+                    {isComp
+                      ? lang === 'bn'
+                        ? 'এই কোম্পানিটি রাখতে না চাইলে মালিকের পিন দিয়ে ডিলিট করতে পারবেন।'
+                        : 'Remove this company securely using Owner PIN.'
+                      : lang === 'bn'
+                      ? 'এই ক্যাটাগরিটি রাখতে না চাইলে মালিকের পিন দিয়ে ডিলিট করতে পারবেন।'
+                      : 'Remove this category securely using Owner PIN.'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPinAction(
+                        isComp
+                          ? {
+                              kind: 'delete_company',
+                              companyId: selectedCompanyId!,
+                              title: targetTitle,
+                            }
+                          : {
+                              kind: 'delete_category',
+                              categoryId: selectedCategory!,
+                              title: targetTitle,
+                            }
+                      )
+                    }
+                    className="min-h-[38px] px-3.5 rounded-xl bg-red-50 hover:bg-red-100 border border-red-300 text-red-700 text-xs font-extrabold inline-flex items-center gap-1.5"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>
+                      {isComp
+                        ? lang === 'bn'
+                          ? 'এই কোম্পানি ডিলিট করুন'
+                          : 'Delete This Company'
+                        : lang === 'bn'
+                        ? 'এই ক্যাটাগরি ডিলিট করুন'
+                        : 'Delete This Category'}
+                    </span>
+                  </button>
                 </div>
               </div>
-
-              <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] text-slate-500">
-                  {lang === 'bn'
-                    ? 'এই ক্যাটাগরিটি রাখতে না চাইলে মালিকের পিন দিয়ে ডিলিট করতে পারবেন।'
-                    : 'Remove this category securely using Owner PIN.'}
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setPinAction({
-                      kind: 'delete_category',
-                      categoryId: selectedCategory,
-                      title: activeCategoryTitle,
-                    })
-                  }
-                  className="min-h-[38px] px-3.5 rounded-xl bg-red-50 hover:bg-red-100 border border-red-300 text-red-700 text-xs font-extrabold inline-flex items-center gap-1.5"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>{lang === 'bn' ? 'এই ক্যাটাগরি ডিলিট করুন' : 'Delete This Category'}</span>
-                </button>
-              </div>
-            </div>
-          )}
+            );
+          })()}
         </section>
       )}
 
@@ -2375,22 +2517,43 @@ export const InventoryView: React.FC<Props> = ({
         />
       )}
 
-      {showCatPhotoCamera && selectedCategory && (
-        <CustomerPhotoModal
-          lang={lang}
-          title={lang === 'bn' ? `ক্যাটাগরির ছবি তুলুন (${activeCategoryTitle})` : 'Capture Category Photo'}
-          customerName={activeCategoryTitle}
-          initialPhoto={categoryImages[selectedCategory] || undefined}
-          forceCameraOnOpen={true}
-          onSave={(dataUrl) => {
-            saveCategoryImageOverride(store.id, selectedCategory, dataUrl);
-            setCatMetaVersion((v) => v + 1);
-            setShowCatPhotoCamera(false);
-            onToast(lang === 'bn' ? 'ক্যাটাগরির ছবি আপডেট হয়েছে' : 'Category photo updated');
-          }}
-          onClose={() => setShowCatPhotoCamera(false)}
-        />
-      )}
+      {showCatPhotoCamera && (selectedCategory || (selectedCompanyId && activeCompanyCard)) && (() => {
+        const isComp = Boolean(selectedCompanyId && activeCompanyCard);
+        const targetImgKey = isComp ? `comp:${selectedCompanyId}` : selectedCategory!;
+        const targetTitle = isComp ? activeCompanyCard!.title : activeCategoryTitle;
+        return (
+          <CustomerPhotoModal
+            lang={lang}
+            title={
+              isComp
+                ? lang === 'bn'
+                  ? `কোম্পানির ছবি তুলুন (${targetTitle})`
+                  : 'Capture Company Photo'
+                : lang === 'bn'
+                ? `ক্যাটাগরির ছবি তুলুন (${targetTitle})`
+                : 'Capture Category Photo'
+            }
+            customerName={targetTitle}
+            initialPhoto={categoryImages[targetImgKey] || undefined}
+            forceCameraOnOpen={true}
+            onSave={(dataUrl) => {
+              saveCategoryImageOverride(store.id, targetImgKey, dataUrl);
+              setCatMetaVersion((v) => v + 1);
+              setShowCatPhotoCamera(false);
+              onToast(
+                isComp
+                  ? lang === 'bn'
+                    ? 'কোম্পানির ছবি আপডেট হয়েছে'
+                    : 'Company photo updated'
+                  : lang === 'bn'
+                  ? 'ক্যাটাগরির ছবি আপডেট হয়েছে'
+                  : 'Category photo updated'
+              );
+            }}
+            onClose={() => setShowCatPhotoCamera(false)}
+          />
+        );
+      })()}
 
       <PinConfirmModal
         open={Boolean(pinAction)}
@@ -2399,6 +2562,10 @@ export const InventoryView: React.FC<Props> = ({
             ? lang === 'bn'
               ? 'ক্যাটাগরি ডিলিট সিকিউরিটি'
               : 'Confirm Category Delete'
+            : pinAction?.kind === 'delete_company'
+            ? lang === 'bn'
+              ? 'কোম্পানি ডিলিট সিকিউরিটি'
+              : 'Confirm Company Delete'
             : lang === 'bn'
             ? 'পণ্য বাদ দেওয়ার সিকিউরিটি'
             : 'Confirm Product Remove'
@@ -2412,6 +2579,10 @@ export const InventoryView: React.FC<Props> = ({
             ? lang === 'bn'
               ? `"${pinAction.title}" ক্যাটাগরিটি তালিকা থেকে বাদ দিতে মালিকের প্রাইভেট পিন দিন।`
               : `Enter Owner Security PIN to delete category "${pinAction.title}".`
+            : pinAction?.kind === 'delete_company'
+            ? lang === 'bn'
+              ? `"${pinAction.title}" কোম্পানিটি তালিকা থেকে বাদ দিতে মালিকের প্রাইভেট পিন দিন।`
+              : `Enter Owner Security PIN to delete company "${pinAction.title}".`
             : pinAction?.kind === 'hide_catalog'
             ? lang === 'bn'
               ? `"${pinAction.item.name}" পণ্যটি তালিকা থেকে বাদ দিতে মালিকের প্রাইভেট পিন দিন।`
