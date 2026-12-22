@@ -148,19 +148,30 @@ export async function syncSharedProductMetaNote(
         content: noteContent,
         date: noteDate,
         done: true,
+        authorizedEmails: authEmails,
         updatedAt: ts,
       });
     } catch {
-      await setDoc(noteRef, {
-        ownerUid: store.ownerUid,
-        title: noteTitle,
-        content: noteContent,
-        date: noteDate,
-        done: true,
-        authorizedEmails: authEmails,
-        createdAt: ts,
-        updatedAt: ts,
-      });
+      try {
+        await updateDoc(noteRef, {
+          title: noteTitle,
+          content: noteContent,
+          date: noteDate,
+          done: true,
+          updatedAt: ts,
+        });
+      } catch {
+        await setDoc(noteRef, {
+          ownerUid: store.ownerUid,
+          title: noteTitle,
+          content: noteContent,
+          date: noteDate,
+          done: true,
+          authorizedEmails: authEmails,
+          createdAt: ts,
+          updatedAt: ts,
+        });
+      }
     }
   } catch {
     // non-fatal metadata sync fallback
@@ -189,20 +200,42 @@ export async function syncSharedCustomerMetaNote(
     ).slice(0, 30);
 
     const ts = serverTimestamp();
-    await setDoc(
-      doc(db, 'stores', store.id, 'notes', `__sys_cm_${safeDocSlug(customerId)}`),
-      {
-        ownerUid: store.ownerUid,
-        title: `${SYS_CMETA_PREFIX}${customerId}`.slice(0, 140),
-        content: JSON.stringify({ sn: meta.serialNo.trim().slice(0, 20) }).slice(0, 990),
-        date: new Date().toISOString().slice(0, 10),
+    const noteRef = doc(db, 'stores', store.id, 'notes', `__sys_cm_${safeDocSlug(customerId)}`);
+    const noteTitle = `${SYS_CMETA_PREFIX}${customerId}`.slice(0, 140);
+    const noteContent = JSON.stringify({ sn: meta.serialNo.trim().slice(0, 20) }).slice(0, 990);
+    const noteDate = new Date().toISOString().slice(0, 10);
+
+    try {
+      await updateDoc(noteRef, {
+        title: noteTitle,
+        content: noteContent,
+        date: noteDate,
         done: true,
         authorizedEmails: authEmails,
-        createdAt: ts,
         updatedAt: ts,
-      },
-      { merge: true }
-    );
+      });
+    } catch {
+      try {
+        await updateDoc(noteRef, {
+          title: noteTitle,
+          content: noteContent,
+          date: noteDate,
+          done: true,
+          updatedAt: ts,
+        });
+      } catch {
+        await setDoc(noteRef, {
+          ownerUid: store.ownerUid,
+          title: noteTitle,
+          content: noteContent,
+          date: noteDate,
+          done: true,
+          authorizedEmails: authEmails,
+          createdAt: ts,
+          updatedAt: ts,
+        });
+      }
+    }
   } catch {
     // non-fatal metadata sync fallback
   }
@@ -215,7 +248,11 @@ export function applySharedMetaFromNotes(storeId: string, notes: BusinessNote[])
   const catImagesMap = getCategoryImageOverrides(storeId);
   const imgBuckets = new Map<
     string,
-    { kind: 'prod' | 'cust' | 'cat'; entityId: string; total: number; parts: Map<number, string> }
+    {
+      kind: 'prod' | 'cust' | 'cat';
+      entityId: string;
+      revisions: Map<string, { revNum: number; total: number; parts: Map<number, string> }>;
+    }
   >();
   let anyChanged = false;
 
@@ -295,30 +332,59 @@ export function applySharedMetaFromNotes(storeId: string, notes: BusinessNote[])
       if (firstColon <= 0 || lastColon <= firstColon) return;
       const kind = rest.slice(0, firstColon);
       if (kind !== 'prod' && kind !== 'cust' && kind !== 'cat') return;
-      const entityId = rest.slice(firstColon + 1, lastColon);
       const partMeta = rest.slice(lastColon + 1);
       const slashIdx = partMeta.indexOf('/');
-      if (!entityId || slashIdx <= 0) return;
+      if (slashIdx <= 0) return;
       const idx = Number(partMeta.slice(0, slashIdx));
       const total = Number(partMeta.slice(slashIdx + 1));
       if (!Number.isInteger(idx) || !Number.isInteger(total) || total < 1 || total > 15 || idx < 0 || idx >= total) {
         return;
       }
+      // Support both v19 format `kind:entityId:rev:idx/total` and legacy v18 `kind:entityId:idx/total`
+      const middle = rest.slice(firstColon + 1, lastColon);
+      const revColon = middle.lastIndexOf(':');
+      let entityId = middle;
+      let rev = '0';
+      let revNum = 0;
+      if (revColon > 0) {
+        const maybeRev = middle.slice(revColon + 1);
+        if (/^[0-9a-z]{6,12}$/i.test(maybeRev)) {
+          entityId = middle.slice(0, revColon);
+          rev = maybeRev;
+          const parsed = parseInt(maybeRev, 36);
+          revNum = Number.isFinite(parsed) ? parsed : 0;
+        }
+      }
+      if (!entityId) return;
       const bucketKey = `${kind}:${entityId}`;
       let bucket = imgBuckets.get(bucketKey);
       if (!bucket) {
-        bucket = { kind, entityId, total, parts: new Map<number, string>() };
+        bucket = { kind, entityId, revisions: new Map() };
         imgBuckets.set(bucketKey, bucket);
-      } else if (total !== bucket.total && idx === 0) {
-        bucket.total = total;
-        bucket.parts.clear();
       }
-      bucket.parts.set(idx, n.content);
+      let revEntry = bucket.revisions.get(rev);
+      if (!revEntry) {
+        revEntry = { revNum, total, parts: new Map<number, string>() };
+        bucket.revisions.set(rev, revEntry);
+      } else if (total !== revEntry.total && idx === 0) {
+        revEntry.total = total;
+        revEntry.parts.clear();
+      }
+      revEntry.parts.set(idx, n.content);
     }
   });
 
-  imgBuckets.forEach(({ kind, entityId, total, parts }) => {
-    if (parts.size < total) return;
+  imgBuckets.forEach(({ kind, entityId, revisions }) => {
+    // Pick the newest COMPLETE revision so updating/removing photos never collides with stale chunks
+    let winning: { revNum: number; total: number; parts: Map<number, string> } | null = null;
+    revisions.forEach((entry) => {
+      if (entry.parts.size < entry.total) return;
+      if (!winning || entry.revNum >= winning.revNum) {
+        winning = entry;
+      }
+    });
+    if (!winning) return;
+    const { total, parts } = winning as { revNum: number; total: number; parts: Map<number, string> };
     let assembled = '';
     for (let i = 0; i < total; i += 1) {
       const seg = parts.get(i);
@@ -1114,7 +1180,7 @@ export async function syncSharedImageChunks(
   entityId: string,
   rawDataUrl: string
 ): Promise<void> {
-  const cleanEntity = (entityId || '').trim().slice(0, 80);
+  const cleanEntity = (entityId || '').trim().slice(0, 72);
   if (!store?.id || !cleanEntity) return;
   try {
     const authEmails = Array.from(
@@ -1134,24 +1200,36 @@ export async function syncSharedImageChunks(
 
     const keySlug = safeDocSlug(`${kind}:${cleanEntity}`);
     const noteDate = new Date().toISOString().slice(0, 10);
+    const rev = Date.now().toString(36);
     const ts = serverTimestamp();
 
     const writeChunk = async (idx: number, total: number, content: string) => {
       const noteRef = doc(db, 'stores', store.id, 'notes', `__sys_img_${keySlug}_${idx}`);
-      const title = `${SYS_IMG_CHUNK_PREFIX}${kind}:${cleanEntity}:${idx}/${total}`.slice(0, 140);
+      const title = `${SYS_IMG_CHUNK_PREFIX}${kind}:${cleanEntity}:${rev}:${idx}/${total}`.slice(0, 140);
       try {
-        await updateDoc(noteRef, { title, content, date: noteDate, done: true, updatedAt: ts });
-      } catch {
-        await setDoc(noteRef, {
-          ownerUid: store.ownerUid,
+        await updateDoc(noteRef, {
           title,
           content,
           date: noteDate,
           done: true,
           authorizedEmails: authEmails,
-          createdAt: ts,
           updatedAt: ts,
         });
+      } catch {
+        try {
+          await updateDoc(noteRef, { title, content, date: noteDate, done: true, updatedAt: ts });
+        } catch {
+          await setDoc(noteRef, {
+            ownerUid: store.ownerUid,
+            title,
+            content,
+            date: noteDate,
+            done: true,
+            authorizedEmails: authEmails,
+            createdAt: ts,
+            updatedAt: ts,
+          });
+        }
       }
     };
 
@@ -1173,4 +1251,70 @@ export async function syncSharedImageChunks(
   } catch {
     // non-fatal cloud photo sync fallback
   }
+}
+
+/**
+ * One-time automatic migration: uploads any custom product, customer, or category/company photos
+ * saved locally on the owner's device before v18 into cloud Firestore so all approved users see them live.
+ */
+export async function backfillLocalPhotosToCloud(
+  store: Pick<
+    StoreConfig,
+    'id' | 'ownerUid' | 'ownerEmail' | 'coOwnerEmails' | 'managerEmails' | 'salesmanEmails' | 'authorizedEmails'
+  >,
+  notes: BusinessNote[]
+): Promise<number> {
+  if (!store?.id) return 0;
+  const existingKeys = new Set<string>();
+  notes.forEach((n) => {
+    if (!n.title || !n.title.startsWith(SYS_IMG_CHUNK_PREFIX)) return;
+    const rest = n.title.slice(SYS_IMG_CHUNK_PREFIX.length);
+    const firstColon = rest.indexOf(':');
+    const lastColon = rest.lastIndexOf(':');
+    if (firstColon <= 0 || lastColon <= firstColon) return;
+    const kind = rest.slice(0, firstColon);
+    const middle = rest.slice(firstColon + 1, lastColon);
+    const revColon = middle.lastIndexOf(':');
+    let entityId = middle;
+    if (revColon > 0 && /^[0-9a-z]{6,12}$/i.test(middle.slice(revColon + 1))) {
+      entityId = middle.slice(0, revColon);
+    }
+    if (entityId) existingKeys.add(`${kind}:${entityId}`);
+  });
+
+  const queue: Array<{ kind: 'prod' | 'cust' | 'cat'; entityId: string; dataUrl: string }> = [];
+
+  const prodMap = getStoreProductMetaMap(store.id);
+  const queuedProdIds = new Set<string>();
+  Object.entries(prodMap).forEach(([key, meta]) => {
+    if (key.startsWith('bc_') || !meta?.imageUrl?.startsWith('data:image/')) return;
+    const entityId = meta.productId || key;
+    if (queuedProdIds.has(entityId) || existingKeys.has(`prod:${entityId}`)) return;
+    // Skip lowercase name alias when a real productId exists
+    if (!meta.productId && key === key.toLowerCase() && key.includes(' ')) return;
+    queuedProdIds.add(entityId);
+    queue.push({ kind: 'prod', entityId, dataUrl: meta.imageUrl });
+  });
+
+  const custMap = getStoreCustomerMetaMap(store.id);
+  Object.entries(custMap).forEach(([custId, meta]) => {
+    if (!meta?.photoUrl?.startsWith('data:image/')) return;
+    if (existingKeys.has(`cust:${custId}`)) return;
+    queue.push({ kind: 'cust', entityId: custId, dataUrl: meta.photoUrl });
+  });
+
+  const catMap = getCategoryImageOverrides(store.id);
+  Object.entries(catMap).forEach(([catKey, dataUrl]) => {
+    if (!dataUrl?.startsWith('data:image/')) return;
+    if (existingKeys.has(`cat:${catKey}`)) return;
+    queue.push({ kind: 'cat', entityId: catKey, dataUrl });
+  });
+
+  const batchItems = queue.slice(0, 40);
+  let uploaded = 0;
+  for (const item of batchItems) {
+    await syncSharedImageChunks(store, item.kind, item.entityId, item.dataUrl);
+    uploaded += 1;
+  }
+  return uploaded;
 }

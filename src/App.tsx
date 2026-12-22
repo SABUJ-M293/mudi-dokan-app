@@ -57,6 +57,7 @@ import { bnToEnDigits } from './utils/numberInput';
 import { resolveCustomerIdentity } from './utils/customerMeta';
 import {
   applySharedMetaFromNotes,
+  backfillLocalPhotosToCloud,
   extractCoOwnerEmailsFromNotes,
   extractSharedPurchasesFromNotes,
   syncUserPresencePingNote,
@@ -989,6 +990,19 @@ export default function App() {
 
   // Real-time authenticated user presence & App Version ping (feeds Owner's authentic user & update list)
   const presencePingedRef = useRef<Record<string, number>>({});
+  const photoBackfilledStoreRef = useRef<Record<string, boolean>>({});
+  useEffect(() => {
+    if (!authReady || !user || !isOwnerAny || stores.length === 0) return;
+    stores.forEach((st) => {
+      const canBackfill = st.ownerUid === user.uid || isUserCoOwnerOnStore(st);
+      if (!canBackfill || photoBackfilledStoreRef.current[st.id]) return;
+      const snap = branchDataMap[st.id];
+      if (!snap) return;
+      photoBackfilledStoreRef.current[st.id] = true;
+      void backfillLocalPhotosToCloud(st, snap.notes || []);
+    });
+  }, [authReady, user, isOwnerAny, stores, branchDataMap]);
+
   useEffect(() => {
     if (!authReady || !user || stores.length === 0) return;
     const emailLowerNow = (user.email || '').trim().toLowerCase();
