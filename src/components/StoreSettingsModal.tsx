@@ -1,10 +1,20 @@
 import React, { useMemo, useState } from 'react';
-import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
-import { Bell, Eye, EyeOff, KeyRound, Mail, Phone, ShieldCheck, Users, X } from 'lucide-react';
+import { deleteDoc, doc, serverTimestamp, writeBatch } from 'firebase/firestore';
+import { Bell, CheckCircle2, Eye, EyeOff, KeyRound, Mail, Phone, RefreshCw, ShieldCheck, Trash2, Users, X } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { ApprovalRequest, BranchSnapshot, Language, StoreConfig } from '../types';
 import { bnToEnDigits } from '../utils/numberInput';
-import { extractCoOwnerEmailsFromNotes } from '../utils/customerArchive';
+import {
+  extractCoOwnerEmailsFromNotes,
+  extractUserPresenceFromNotes,
+} from '../utils/customerArchive';
+import {
+  isDummySeedStaffEmail,
+  isDummySeedStaffId,
+  manageBranchCoOwner,
+  syncBranchAccessLists,
+} from '../data/seedStore';
+import { APP_VERSION } from '../version';
 
 interface Props {
   store: StoreConfig;
@@ -25,6 +35,20 @@ interface AccessUserSummary {
   phone: string;
   role: AccessUserRole;
   branches: number[];
+  appVersion?: number;
+  lastActiveAt?: number;
+}
+
+function formatRelativeActive(tsMs: number | undefined, lang: Language): string {
+  if (!tsMs || tsMs <= 0) return '';
+  const diffMin = Math.floor((Date.now() - tsMs) / 60000);
+  if (diffMin < 2) return lang === 'bn' ? 'এইমাত্র সক্রিয়' : 'Active now';
+  if (diffMin < 60) return lang === 'bn' ? `${diffMin} মি. আগে` : `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return lang === 'bn' ? `${diffHr} ঘণ্টা আগে` : `${diffHr}h ago`;
+  const diffDays = Math.floor(diffHr / 24);
+  if (diffDays <= 7) return lang === 'bn' ? `${diffDays} দিন আগে` : `${diffDays}d ago`;
+  return new Date(tsMs).toLocaleDateString(lang === 'bn' ? 'bn-BD' : 'en-US');
 }
 
 export const StoreSettingsModal: React.FC<Props> = ({
@@ -51,10 +75,21 @@ export const StoreSettingsModal: React.FC<Props> = ({
   const [bkash, setBkash] = useState(store.bkashNumber || '');
   const [nagad, setNagad] = useState(store.nagadNumber || '');
   const [saving, setSaving] = useState(false);
+  const [userFilterTab, setUserFilterTab] = useState<'all' | 'updated' | 'pending_update'>('all');
+  const [removingEmail, setRemovingEmail] = useState<string | null>(null);
 
   const ownedBranches = allStores.filter((s) => s.ownerUid === store.ownerUid && s.id !== store.id);
 
-  const { accessUsers, ownerCount, managerCount, salesmanCount, pendingRequests } = useMemo(() => {
+  const {
+    accessUsers,
+    ownerCount,
+    managerCount,
+    salesmanCount,
+    updatedCount,
+    pendingUpdateCount,
+    pendingRequests,
+    validBranchesList,
+  } = useMemo(() => {
     const validBranches =
       branches.length > 0
         ? branches.filter(
@@ -77,10 +112,13 @@ export const StoreSettingsModal: React.FC<Props> = ({
             },
           ];
 
+    const allNotes = validBranches.flatMap((b) => b.notes || []);
+    const presenceMap = extractUserPresenceFromNotes(allNotes);
+
     const reqByEmail = new Map<string, ApprovalRequest>();
     approvalRequests.forEach((r) => {
       const em = (r.email || '').trim().toLowerCase();
-      if (em && (!reqByEmail.has(em) || r.status === 'approved')) {
+      if (em && !isDummySeedStaffEmail(em) && (!reqByEmail.has(em) || r.status === 'approved')) {
         reqByEmail.set(em, r);
       }
     });
@@ -96,9 +134,10 @@ export const StoreSettingsModal: React.FC<Props> = ({
 
     const upsertUser = (rawEmail: string, role: AccessUserRole, branchNum: number, name?: string, phone?: string) => {
       const email = (rawEmail || '').trim().toLowerCase();
-      if (!email) return;
+      if (!email || isDummySeedStaffEmail(email)) return;
       const fallbackReq = reqByEmail.get(email);
-      const cleanName = (name || fallbackReq?.name || '').trim() || email.split('@')[0];
+      const ping = presenceMap[email];
+      const cleanName = (name || fallbackReq?.name || ping?.name || '').trim() || email.split('@')[0];
       const cleanPhone = (phone || fallbackReq?.phone || '').trim();
       const existing = map.get(email);
       if (!existing) {
@@ -108,6 +147,8 @@ export const StoreSettingsModal: React.FC<Props> = ({
           phone: cleanPhone,
           role,
           branches: [branchNum],
+          appVersion: ping?.appVersion,
+          lastActiveAt: ping?.lastActiveAt,
         });
         return;
       }
@@ -119,6 +160,10 @@ export const StoreSettingsModal: React.FC<Props> = ({
       }
       if (name && name.trim()) existing.name = name.trim();
       if (phone && phone.trim()) existing.phone = phone.trim();
+      if (ping) {
+        existing.appVersion = ping.appVersion;
+        existing.lastActiveAt = ping.lastActiveAt;
+      }
     };
 
     validBranches.forEach((b) => {
@@ -139,10 +184,12 @@ export const StoreSettingsModal: React.FC<Props> = ({
           ...(b.store.coOwnerEmails || []).map((e) => e.trim().toLowerCase()),
           ...extractCoOwnerEmailsFromNotes(b.notes || []),
         ])
-      ).filter((e) => e && e !== primaryEmail);
+      ).filter((e) => e && e !== primaryEmail && !isDummySeedStaffEmail(e));
       coOwners.forEach((em) => upsertUser(em, 'co_owner', brNum));
 
-      const activeStaff = (b.staff || []).filter((s) => s.active !== false);
+      const activeStaff = (b.staff || []).filter(
+        (s) => s.active !== false && !isDummySeedStaffId(s.id) && !isDummySeedStaffEmail(s.email)
+      );
       activeStaff.forEach((s) => {
         const em = (s.email || '').trim().toLowerCase();
         if (!em || em === primaryEmail) return;
@@ -151,12 +198,12 @@ export const StoreSettingsModal: React.FC<Props> = ({
 
       (b.store.managerEmails || []).forEach((emRaw) => {
         const em = (emRaw || '').trim().toLowerCase();
-        if (!em || em === primaryEmail || coOwners.includes(em)) return;
+        if (!em || em === primaryEmail || coOwners.includes(em) || isDummySeedStaffEmail(em)) return;
         upsertUser(em, 'manager', brNum);
       });
       (b.store.salesmanEmails || []).forEach((emRaw) => {
         const em = (emRaw || '').trim().toLowerCase();
-        if (!em || em === primaryEmail || coOwners.includes(em)) return;
+        if (!em || em === primaryEmail || coOwners.includes(em) || isDummySeedStaffEmail(em)) return;
         upsertUser(em, 'salesman', brNum);
       });
     });
@@ -165,14 +212,88 @@ export const StoreSettingsModal: React.FC<Props> = ({
       (a, b) => roleRank[b.role] - roleRank[a.role] || a.name.localeCompare(b.name, 'bn')
     );
 
+    const updated = sortedUsers.filter((u) => (u.appVersion || 0) >= APP_VERSION).length;
+
     return {
       accessUsers: sortedUsers,
       ownerCount: sortedUsers.filter((u) => u.role === 'owner' || u.role === 'co_owner').length,
       managerCount: sortedUsers.filter((u) => u.role === 'manager').length,
       salesmanCount: sortedUsers.filter((u) => u.role === 'salesman').length,
-      pendingRequests: approvalRequests.filter((r) => r.status === 'pending'),
+      updatedCount: updated,
+      pendingUpdateCount: sortedUsers.length - updated,
+      pendingRequests: approvalRequests.filter((r) => r.status === 'pending' && !isDummySeedStaffEmail(r.email)),
+      validBranchesList: validBranches,
     };
   }, [branches, store, approvalRequests, lang]);
+
+  const filteredAccessUsers = useMemo(() => {
+    if (userFilterTab === 'updated') {
+      return accessUsers.filter((u) => (u.appVersion || 0) >= APP_VERSION);
+    }
+    if (userFilterTab === 'pending_update') {
+      return accessUsers.filter((u) => (u.appVersion || 0) < APP_VERSION);
+    }
+    return accessUsers;
+  }, [accessUsers, userFilterTab]);
+
+  const handleRemoveUser = async (target: AccessUserSummary) => {
+    if (target.role === 'owner' || removingEmail) return;
+    setRemovingEmail(target.email);
+    try {
+      for (const b of validBranchesList) {
+        const coOwners = Array.from(
+          new Set([
+            ...(b.store.coOwnerEmails || []).map((e) => e.trim().toLowerCase()),
+            ...extractCoOwnerEmailsFromNotes(b.notes || []),
+          ])
+        ).filter((e) => e && e !== (b.store.ownerEmail || '').trim().toLowerCase() && !isDummySeedStaffEmail(e));
+        const realStaff = (b.staff || []).filter(
+          (s) => !isDummySeedStaffId(s.id) && !isDummySeedStaffEmail(s.email)
+        );
+        if (target.role === 'co_owner' && coOwners.includes(target.email)) {
+          await manageBranchCoOwner({
+            store: b.store,
+            staffList: realStaff,
+            currentCoOwners: coOwners,
+            targetEmail: target.email,
+            action: 'remove',
+          });
+        } else {
+          const matchingDocs = (b.staff || []).filter(
+            (s) => (s.email || '').trim().toLowerCase() === target.email
+          );
+          for (const md of matchingDocs) {
+            await deleteDoc(doc(db, 'stores', b.store.id, 'staff', md.id));
+          }
+          const nextStaff = realStaff.filter(
+            (s) => (s.email || '').trim().toLowerCase() !== target.email
+          );
+          const inBranchArrays =
+            (b.store.managerEmails || []).some((e) => e.trim().toLowerCase() === target.email) ||
+            (b.store.salesmanEmails || []).some((e) => e.trim().toLowerCase() === target.email) ||
+            (b.store.authorizedEmails || []).some((e) => e.trim().toLowerCase() === target.email);
+          if (matchingDocs.length > 0 || inBranchArrays) {
+            await syncBranchAccessLists(
+              b.store.id,
+              b.store.ownerUid,
+              b.store.ownerEmail || '',
+              nextStaff,
+              coOwners.filter((e) => e !== target.email)
+            );
+          }
+        }
+      }
+      onToast(
+        lang === 'bn'
+          ? `${target.name} (${target.email}) এক্সেস তালিকা থেকে সরানো হয়েছে`
+          : `Removed ${target.email} from authorized users`
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `stores/${store.id}/staff`);
+    } finally {
+      setRemovingEmail(null);
+    }
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -420,8 +541,57 @@ export const StoreSettingsModal: React.FC<Props> = ({
               </div>
             </div>
 
+            {/* Live App Update List (আপডেট লিস্ট) */}
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-2.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 font-extrabold text-emerald-950">
+                  <RefreshCw className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>
+                    {lang === 'bn'
+                      ? `আপডেট লিস্ট (সর্বশেষ ভার্সন v${APP_VERSION})`
+                      : `Update List (Latest v${APP_VERSION})`}
+                  </span>
+                </span>
+                <span className="inline-flex items-center gap-2 font-bold tabular-nums">
+                  <span className="text-emerald-700">
+                    {lang === 'bn' ? `আপডেট করেছে: ${updatedCount}` : `Updated: ${updatedCount}`}
+                  </span>
+                  <span className="text-slate-300">|</span>
+                  <span className="text-amber-700">
+                    {lang === 'bn' ? `বাকি: ${pendingUpdateCount}` : `Pending: ${pendingUpdateCount}`}
+                  </span>
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'all', bn: `সব অথেনটিক (${accessUsers.length})`, en: `All (${accessUsers.length})` },
+                    { id: 'updated', bn: `আপডেট করেছে v${APP_VERSION} (${updatedCount})`, en: `Updated (${updatedCount})` },
+                    { id: 'pending_update', bn: `আপডেট বাকি (${pendingUpdateCount})`, en: `Not Updated (${pendingUpdateCount})` },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setUserFilterTab(tab.id)}
+                    className={`px-2.5 py-1 rounded-full text-[10.5px] font-bold transition-colors ${
+                      userFilterTab === tab.id
+                        ? 'bg-emerald-700 text-white shadow-xs'
+                        : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {lang === 'bn' ? tab.bn : tab.en}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200 bg-slate-50/40">
-              {accessUsers.map((u) => {
+              {filteredAccessUsers.length === 0 ? (
+                <div className="px-3 py-5 text-center text-xs text-slate-500 bg-white">
+                  {lang === 'bn' ? 'এই তালিকায় কোনো অ্যাকাউন্ট নেই।' : 'No accounts in this filter.'}
+                </div>
+              ) : filteredAccessUsers.map((u) => {
                 const roleLabel =
                   u.role === 'owner'
                     ? lang === 'bn'
@@ -454,6 +624,8 @@ export const StoreSettingsModal: React.FC<Props> = ({
                     : lang === 'bn'
                     ? `শাখা:${u.branches[0] === 2 ? '২' : '১'}`
                     : `Branch ${u.branches[0]}`;
+                const isUpdated = (u.appVersion || 0) >= APP_VERSION;
+                const activeLabel = formatRelativeActive(u.lastActiveAt, lang);
 
                 return (
                   <div key={u.email} className="px-3 py-2.5 flex items-center justify-between gap-2 bg-white">
@@ -466,6 +638,20 @@ export const StoreSettingsModal: React.FC<Props> = ({
                         <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-semibold">
                           {branchText}
                         </span>
+                        {isUpdated ? (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold tabular-nums">
+                            <CheckCircle2 className="w-2.5 h-2.5" />
+                            <span>v{u.appVersion} {lang === 'bn' ? 'আপডেটেড' : 'Updated'}</span>
+                          </span>
+                        ) : u.appVersion ? (
+                          <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-bold tabular-nums">
+                            v{u.appVersion} ({lang === 'bn' ? 'পুরনো' : 'Old'})
+                          </span>
+                        ) : (
+                          <span className="px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-500 text-[10px] font-semibold">
+                            {lang === 'bn' ? 'এখনো ওপেন করেনি' : 'Not opened'}
+                          </span>
+                        )}
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-600">
                         <span className="inline-flex items-center gap-1 truncate">
@@ -478,8 +664,25 @@ export const StoreSettingsModal: React.FC<Props> = ({
                             <span>{u.phone}</span>
                           </span>
                         )}
+                        {activeLabel && (
+                          <span className="text-[10px] text-emerald-700 font-semibold">
+                            · {activeLabel}
+                          </span>
+                        )}
                       </div>
                     </div>
+                    {u.role !== 'owner' && (
+                      <button
+                        type="button"
+                        disabled={removingEmail === u.email}
+                        onClick={() => void handleRemoveUser(u)}
+                        className="shrink-0 min-h-[30px] px-2 py-1 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-[10.5px] font-bold inline-flex items-center gap-1 disabled:opacity-50"
+                        title={lang === 'bn' ? 'এই অ্যাকাউন্টটি সরান' : 'Remove account'}
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>{removingEmail === u.email ? '...' : lang === 'bn' ? 'সরান' : 'Remove'}</span>
+                      </button>
+                    )}
                   </div>
                 );
               })}

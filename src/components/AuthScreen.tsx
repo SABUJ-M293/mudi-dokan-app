@@ -607,6 +607,11 @@ export const AuthScreen: React.FC<Props> = ({
                         ? 'নতুন অ্যাকাউন্ট খোলার সাথে সাথেই আপনার গোপন ৪-সংখ্যার পিন সেভ হবে। পরে দোকান সেটিংস থেকে পরিবর্তন করতে পারবেন।'
                         : 'Saved immediately for confidential profit/loss & delete security. Change anytime in Store Settings.'}
                     </p>
+                    <p className="text-[10.5px] font-bold text-amber-900 bg-amber-100/90 border border-amber-300 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                      {lang === 'bn'
+                        ? 'গুরুত্বপূর্ণ: আপনি যদি বিদ্যমান দোকানের ২য় মালিক বা পার্টনার হন, তবে "প্রধান মালিক" নয় বরং "সহ-মালিক (পার্টনার)" নির্বাচন করুন এবং প্রধান মালিকের Gmail দিন—তা না হলে আপনার আলাদা দোকান তৈরি হয়ে যাবে।'
+                        : 'Important: If joining an existing shop as a 2nd Owner/Partner, choose "Co-Owner" and enter the Main Owner Gmail to share the live store.'}
+                    </p>
                   </div>
                 )}
 

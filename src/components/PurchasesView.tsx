@@ -25,6 +25,7 @@ import {
   formatTimeLabel,
   getTxTimestamp,
   syncCustomCategoryNote,
+  syncSharedImageChunks,
   syncSharedProductMetaNote,
   syncSharedPurchaseFeedNote,
 } from '../utils/customerArchive';
@@ -889,6 +890,9 @@ export const PurchasesView: React.FC<Props> = ({
         saveProductMetaOverride(store.id, existingProd.id, metaPayload);
         saveProductMetaOverride(store.id, item.name.trim().toLowerCase(), metaPayload);
         void syncSharedProductMetaNote(store, existingProd.id, metaPayload);
+        if (imgPatch && imgPatch.startsWith('data:image/')) {
+          void syncSharedImageChunks(store, 'prod', existingProd.id, imgPatch);
+        }
         if (item.barcode?.trim()) {
           const bcKey = `bc_${bnToEnDigits(normalizeScannedBarcodeText(item.barcode)).toLowerCase()}`;
           saveProductMetaOverride(store.id, bcKey, metaPayload);
@@ -932,6 +936,9 @@ export const PurchasesView: React.FC<Props> = ({
         saveProductMetaOverride(store.id, newProdId, metaPayload);
         saveProductMetaOverride(store.id, item.name.trim().toLowerCase(), metaPayload);
         void syncSharedProductMetaNote(store, newProdId, metaPayload);
+        if (newImgPatch.startsWith('data:image/')) {
+          void syncSharedImageChunks(store, 'prod', newProdId, newImgPatch);
+        }
         if (item.barcode?.trim()) {
           const bcKey = `bc_${bnToEnDigits(normalizeScannedBarcodeText(item.barcode)).toLowerCase()}`;
           saveProductMetaOverride(store.id, bcKey, metaPayload);

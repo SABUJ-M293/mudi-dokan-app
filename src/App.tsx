@@ -59,8 +59,14 @@ import {
   applySharedMetaFromNotes,
   extractCoOwnerEmailsFromNotes,
   extractSharedPurchasesFromNotes,
+  syncUserPresencePingNote,
 } from './utils/customerArchive';
-import { syncBranchAccessLists } from './data/seedStore';
+import {
+  isDummySeedStaffEmail,
+  isDummySeedStaffId,
+  purgeDummyStaffFromBranch,
+  syncBranchAccessLists,
+} from './data/seedStore';
 import {
   ApprovalRequest,
   BranchSnapshot,
@@ -307,12 +313,10 @@ export default function App() {
         }
       });
     });
-    const sorted = Array.from(mergedMap.values()).sort((a, b) => {
-      const aShared = a.ownerUid !== uid ? 0 : 1;
-      const bShared = b.ownerUid !== uid ? 0 : 1;
-      if (aShared !== bShared) return aShared - bShared;
-      return (a.branchNumber || 1) - (b.branchNumber || 1);
-    });
+    const allValid = Array.from(mergedMap.values());
+    const sharedOnly = allValid.filter((s) => s.ownerUid !== uid);
+    const chosenStores = sharedOnly.length > 0 ? sharedOnly : allValid;
+    const sorted = chosenStores.sort((a, b) => (a.branchNumber || 1) - (b.branchNumber || 1));
     if (sorted.length > 0) {
       setStores(sorted);
     }
@@ -360,11 +364,13 @@ export default function App() {
       setMyApprovalRequest(req);
       setProfileLoaded(true);
 
-      const shouldSeedAsOwner = prof?.role === 'owner' || (!prof && !req);
+      const existingStores = await hydrateStoresNow(targetUser);
+      const alreadyOnSharedStore = existingStores.some((s) => s.ownerUid !== targetUser.uid);
+      const shouldSeedAsOwner =
+        !alreadyOnSharedStore && (prof?.role === 'owner' || (!prof && !req));
       if (shouldSeedAsOwner) {
         await runSeedForUser(targetUser, customOwnerPin, prof?.role);
       } else {
-        await hydrateStoresNow(targetUser);
         setSeeding(false);
       }
     } catch (err) {
@@ -474,12 +480,10 @@ export default function App() {
           mergedMap.set(s.id, s);
         }
       });
-      const sorted = Array.from(mergedMap.values()).sort((a, b) => {
-        const aShared = a.ownerUid !== uid ? 0 : 1;
-        const bShared = b.ownerUid !== uid ? 0 : 1;
-        if (aShared !== bShared) return aShared - bShared;
-        return (a.branchNumber || 1) - (b.branchNumber || 1);
-      });
+      const allMerged = Array.from(mergedMap.values());
+      const sharedOnly = allMerged.filter((s) => s.ownerUid !== uid);
+      const chosen = sharedOnly.length > 0 ? sharedOnly : allMerged;
+      const sorted = chosen.sort((a, b) => (a.branchNumber || 1) - (b.branchNumber || 1));
       setStores(sorted);
     };
 
@@ -893,9 +897,19 @@ export default function App() {
           ...(st.coOwnerEmails || []).map((e) => e.trim().toLowerCase()),
           ...noteCoOwners,
         ])
-      ).filter(Boolean);
+      ).filter((e) => e && !isDummySeedStaffEmail(e));
 
-      const activeStaffEmails = snap.staff
+      const hasDummyStaff =
+        snap.staff.some((m) => isDummySeedStaffId(m.id) || isDummySeedStaffEmail(m.email)) ||
+        (st.managerEmails || []).some(isDummySeedStaffEmail) ||
+        (st.salesmanEmails || []).some(isDummySeedStaffEmail) ||
+        (st.authorizedEmails || []).some(isDummySeedStaffEmail);
+
+      const realStaff = snap.staff.filter(
+        (m) => !isDummySeedStaffId(m.id) && !isDummySeedStaffEmail(m.email)
+      );
+
+      const activeStaffEmails = realStaff
         .filter((m) => m.active)
         .map((m) => (m.email || '').trim().toLowerCase())
         .filter(Boolean);
@@ -909,6 +923,15 @@ export default function App() {
       ).filter(Boolean);
 
       if (expectedEmails.length === 0) return;
+
+      if (hasDummyStaff) {
+        const dummySig = `${st.id}:purge_dummy:${realStaff.length}:${[...expectedEmails].sort().join(',')}`;
+        if (autoSyncedBranchSigRef.current[dummySig] !== '1') {
+          autoSyncedBranchSigRef.current[dummySig] = '1';
+          void purgeDummyStaffFromBranch(st, snap.staff, coOwners);
+          return;
+        }
+      }
 
       const storeAuthSet = new Set(
         (st.authorizedEmails || []).map((e) => (e || '').trim().toLowerCase()).filter(Boolean)
@@ -933,7 +956,7 @@ export default function App() {
         hasMissingOnCollection(snap.cashbox) ||
         hasMissingOnCollection(snap.notes);
 
-      const activeManagerEmails = snap.staff
+      const activeManagerEmails = realStaff
         .filter((m) => m.active && m.role === 'manager')
         .map((m) => (m.email || '').trim().toLowerCase())
         .filter(Boolean);
@@ -960,9 +983,53 @@ export default function App() {
       if (autoSyncedBranchSigRef.current[st.id] === sig) return;
       autoSyncedBranchSigRef.current[st.id] = sig;
 
-      void syncBranchAccessLists(st.id, st.ownerUid, st.ownerEmail, snap.staff, coOwners);
+      void syncBranchAccessLists(st.id, st.ownerUid, st.ownerEmail, realStaff, coOwners);
     });
   }, [authReady, user, isOwnerAny, stores, branchDataMap]);
+
+  // Real-time authenticated user presence & App Version ping (feeds Owner's authentic user & update list)
+  const presencePingedRef = useRef<Record<string, number>>({});
+  useEffect(() => {
+    if (!authReady || !user || stores.length === 0) return;
+    const emailLowerNow = (user.email || '').trim().toLowerCase();
+    if (!emailLowerNow) return;
+
+    const sendPings = () => {
+      const now = Date.now();
+      stores.forEach((st) => {
+        const key = `${st.id}:${APP_VERSION}`;
+        const last = presencePingedRef.current[key] || 0;
+        if (now - last < 4 * 60 * 1000) return;
+        presencePingedRef.current[key] = now;
+
+        const isPrimary = st.ownerUid === user.uid;
+        const isCo =
+          (st.coOwnerEmails || []).some((e) => e.trim().toLowerCase() === emailLowerNow) ||
+          extractCoOwnerEmailsFromNotes(branchDataMap[st.id]?.notes || []).includes(emailLowerNow);
+        const isMgr = (st.managerEmails || []).some((e) => e.trim().toLowerCase() === emailLowerNow);
+        const role = isPrimary ? 'owner' : isCo ? 'co_owner' : isMgr ? 'manager' : 'salesman';
+        const displayName =
+          userProfile?.name?.trim() ||
+          user.displayName?.trim() ||
+          (isPrimary
+            ? lang === 'bn'
+              ? 'প্রধান মালিক'
+              : 'Primary Owner'
+            : emailLowerNow.split('@')[0]);
+        void syncUserPresencePingNote(st, {
+          email: emailLowerNow,
+          name: displayName,
+          role,
+          appVersion: APP_VERSION,
+          branchNumber: st.branchNumber,
+        });
+      });
+    };
+
+    sendPings();
+    const timer = window.setInterval(sendPings, 5 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [authReady, user, stores, userProfile?.name, lang]);
 
   const handlePasswordLogin = async (
     emailInput: string,
@@ -2284,6 +2351,7 @@ export default function App() {
                     products={activeBranchSnapshot.products}
                     purchases={liveActivePurchases}
                     notes={activeBranchSnapshot.notes}
+                    metaSyncTick={metaSyncTick}
                     userRole={currentRole}
                     currentUserEmail={user.email || ''}
                     externalFilter={customerFilter}

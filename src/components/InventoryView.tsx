@@ -29,6 +29,7 @@ import {
   syncGroupNameOverrideNote,
   syncHiddenCatalogItemNote,
   syncHiddenCategoryNote,
+  syncSharedImageChunks,
   syncSharedProductMetaNote,
 } from '../utils/customerArchive';
 import { BusinessNote, Language, Product, Purchase, StoreConfig, Supplier, UserRole } from '../types';
@@ -370,7 +371,7 @@ export const InventoryView: React.FC<Props> = ({
   );
   const categoryImages = useMemo(
     () => getCategoryImageOverrides(store.id),
-    [store.id, catMetaVersion]
+    [store.id, notes, metaSyncTick, catMetaVersion]
   );
   const groupNameOverrides = useMemo(
     () => extractGroupNameOverridesFromNotes(store.id, notes),
@@ -696,6 +697,11 @@ export const InventoryView: React.FC<Props> = ({
       saveProductMetaOverride(store.id, targetId, metaPayload);
       saveProductMetaOverride(store.id, cleanName.toLowerCase(), metaPayload);
       void syncSharedProductMetaNote(store, targetId, metaPayload);
+      if (imageUrl.trim().startsWith('data:image/')) {
+        void syncSharedImageChunks(store, 'prod', targetId, imageUrl.trim());
+      } else if (editing && !imageUrl.trim()) {
+        void syncSharedImageChunks(store, 'prod', targetId, '');
+      }
       if (compactBc) {
         const bcKey = `bc_${bnToEnDigits(cleanBarcode).toLowerCase()}`;
         saveProductMetaOverride(store.id, bcKey, metaPayload);
@@ -1947,6 +1953,7 @@ export const InventoryView: React.FC<Props> = ({
                         try {
                           const dataUrl = await compressProductImageFile(file);
                           saveCategoryImageOverride(store.id, targetImgKey, dataUrl);
+                          void syncSharedImageChunks(store, 'cat', targetImgKey, dataUrl);
                           setCatMetaVersion((v) => v + 1);
                           onToast(
                             isComp
@@ -1985,6 +1992,7 @@ export const InventoryView: React.FC<Props> = ({
                         type="button"
                         onClick={() => {
                           saveCategoryImageOverride(store.id, targetImgKey, '');
+                          void syncSharedImageChunks(store, 'cat', targetImgKey, '');
                           setCatMetaVersion((v) => v + 1);
                           onToast(
                             isComp
@@ -2538,6 +2546,7 @@ export const InventoryView: React.FC<Props> = ({
             forceCameraOnOpen={true}
             onSave={(dataUrl) => {
               saveCategoryImageOverride(store.id, targetImgKey, dataUrl);
+              void syncSharedImageChunks(store, 'cat', targetImgKey, dataUrl);
               setCatMetaVersion((v) => v + 1);
               setShowCatPhotoCamera(false);
               onToast(

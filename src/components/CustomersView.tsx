@@ -50,6 +50,7 @@ import {
   formatTimeLabel,
   getTxTimestamp,
   syncSharedCustomerMetaNote,
+  syncSharedImageChunks,
 } from '../utils/customerArchive';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { CustomerPhotoModal } from './CustomerPhotoModal';
@@ -67,6 +68,7 @@ interface Props {
   products?: Product[];
   purchases?: Purchase[];
   notes?: BusinessNote[];
+  metaSyncTick?: number;
   userRole?: UserRole;
   currentUserEmail?: string;
   externalFilter?: 'all' | 'temp_credit' | 'monthly_credit' | 'overdue';
@@ -108,6 +110,7 @@ export const CustomersView: React.FC<Props> = ({
   products = [],
   purchases = [],
   notes = [],
+  metaSyncTick = 0,
   userRole = 'owner',
   currentUserEmail = '',
   externalFilter,
@@ -145,6 +148,12 @@ export const CustomersView: React.FC<Props> = ({
   const [deletingCustomer, setDeletingCustomer] = useState(false);
   const [photoModalMode, setPhotoModalMode] = useState<'form' | { customer: Customer; forceCamera?: boolean } | null>(null);
   const [, setMetaVersion] = useState(0);
+
+  useEffect(() => {
+    if (metaSyncTick > 0) {
+      setMetaVersion((v) => v + 1);
+    }
+  }, [metaSyncTick]);
 
   // Add / Edit customer state
   const [cName, setCName] = useState('');
@@ -847,6 +856,11 @@ export const CustomersView: React.FC<Props> = ({
           photoUrl: cPhoto,
         });
         void syncSharedCustomerMetaNote(store, custId, { serialNo: savedSerial });
+        if (cPhoto && cPhoto.startsWith('data:image/')) {
+          void syncSharedImageChunks(store, 'cust', custId, cPhoto);
+        } else if (!cPhoto) {
+          void syncSharedImageChunks(store, 'cust', custId, '');
+        }
         setMetaVersion((v) => v + 1);
         setShowAddModal(false);
         setEditingCustomer(null);
@@ -897,6 +911,9 @@ export const CustomersView: React.FC<Props> = ({
         photoUrl: cPhoto,
       });
       void syncSharedCustomerMetaNote(store, custId, { serialNo: savedSerial });
+      if (cPhoto && cPhoto.startsWith('data:image/')) {
+        void syncSharedImageChunks(store, 'cust', custId, cPhoto);
+      }
       setMetaVersion((v) => v + 1);
       setShowAddModal(false);
       setCName('');
@@ -2170,6 +2187,7 @@ export const CustomersView: React.FC<Props> = ({
               setCPhoto(photo);
             } else {
               saveCustomerMetaOverride(store.id, photoModalMode.customer.id, { photoUrl: photo });
+              void syncSharedImageChunks(store, 'cust', photoModalMode.customer.id, photo || '');
               setMetaVersion((v) => v + 1);
               onToast(
                 lang === 'bn'

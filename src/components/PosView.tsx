@@ -3,7 +3,7 @@ import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { ArrowLeft, Camera, MapPin, Minus, Plus, ScanBarcode, Search, ShoppingBag, Trash2, UserCheck, UserPlus, X } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { getStoreEmailLists, isDummySeedStaffEmail, isDummySeedStaffId } from '../data/seedStore';
-import { syncSharedCustomerMetaNote } from '../utils/customerArchive';
+import { syncSharedCustomerMetaNote, syncSharedImageChunks } from '../utils/customerArchive';
 import { BusinessNote, Customer, Language, Product, Purchase, Sale, SaleItem, StaffMember, StoreConfig, UserRole } from '../types';
 import { UNITS, formatMoney, generateDocId, getCategoryLabel, getTodayISO, maskPhone } from '../i18n';
 import {
@@ -805,6 +805,9 @@ export const PosView: React.FC<Props> = ({
         photoUrl: newCustPhoto || undefined,
       });
       void syncSharedCustomerMetaNote(store, custId, { serialNo: chosenSerial });
+      if (newCustPhoto && newCustPhoto.startsWith('data:image/')) {
+        void syncSharedImageChunks(store, 'cust', custId, newCustPhoto);
+      }
       setSelectedCustomerId(custId);
       if (resolvedType === 'credit') {
         setPaymentMethod('due');

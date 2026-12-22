@@ -4,6 +4,7 @@ import { BusinessNote, Purchase, StoreConfig } from '../types';
 import { bnToEnDigits } from './numberInput';
 import { saveProductMetaOverride, ProductMetaOverride, getStoreProductMetaMap } from './productMeta';
 import { saveCustomerMetaOverride, CustomerMetaOverride, getStoreCustomerMetaMap } from './customerMeta';
+import { compressImageDataUrlForCloudSync } from './imageCompress';
 
 export const ARCHIVE_NOTE_PREFIX = '__CUST_ARCHIVE__:';
 export const CASHBOX_CLOSE_NOTE_PREFIX = '__CASHBOX_CLOSE__:';
@@ -15,6 +16,8 @@ export const SYS_CUSTOM_CAT_PREFIX = '__SYS_CAT__:';
 export const SYS_HIDDEN_CAT_PREFIX = '__SYS_HIDE_CAT__:';
 export const SYS_HIDDEN_CATALOG_PREFIX = '__SYS_HIDE_ITEM__:';
 export const SYS_RENAME_GROUP_PREFIX = '__SYS_RENAME_GRP__:';
+export const SYS_USER_PING_PREFIX = '__SYS_USER_PING__:';
+export const SYS_IMG_CHUNK_PREFIX = '__SYS_IMG__:';
 export const SYS_PUR_FEED_PREFIX = '__SYS_PUR_FEED__:';
 export const SYS_CLEAN_START_PREFIX = '__SYS_CLEAN_START__:';
 
@@ -64,6 +67,8 @@ export function isSystemArchiveNote(note: Pick<BusinessNote, 'title'>): boolean 
         note.title.startsWith(SYS_HIDDEN_CAT_PREFIX) ||
         note.title.startsWith(SYS_HIDDEN_CATALOG_PREFIX) ||
         note.title.startsWith(SYS_RENAME_GROUP_PREFIX) ||
+        note.title.startsWith(SYS_USER_PING_PREFIX) ||
+        note.title.startsWith(SYS_IMG_CHUNK_PREFIX) ||
         note.title.startsWith(SYS_PUR_FEED_PREFIX) ||
         note.title.startsWith(SYS_CLEAN_START_PREFIX))
   );
@@ -133,7 +138,7 @@ export async function syncSharedProductMetaNote(
 
     const ts = serverTimestamp();
     const noteRef = doc(db, 'stores', store.id, 'notes', `__sys_pm_${safeDocSlug(productKey)}`);
-    const noteTitle = `${SYS_PMETA_PREFIX}${productKey}`.slice(0, 155);
+    const noteTitle = `${SYS_PMETA_PREFIX}${productKey}`.slice(0, 140);
     const noteContent = JSON.stringify(payload).slice(0, 990);
     const noteDate = new Date().toISOString().slice(0, 10);
 
@@ -188,7 +193,7 @@ export async function syncSharedCustomerMetaNote(
       doc(db, 'stores', store.id, 'notes', `__sys_cm_${safeDocSlug(customerId)}`),
       {
         ownerUid: store.ownerUid,
-        title: `${SYS_CMETA_PREFIX}${customerId}`.slice(0, 155),
+        title: `${SYS_CMETA_PREFIX}${customerId}`.slice(0, 140),
         content: JSON.stringify({ sn: meta.serialNo.trim().slice(0, 20) }).slice(0, 990),
         date: new Date().toISOString().slice(0, 10),
         done: true,
@@ -207,6 +212,11 @@ export function applySharedMetaFromNotes(storeId: string, notes: BusinessNote[])
   if (!storeId || notes.length === 0) return false;
   const prodMap = getStoreProductMetaMap(storeId);
   const custMap = getStoreCustomerMetaMap(storeId);
+  const catImagesMap = getCategoryImageOverrides(storeId);
+  const imgBuckets = new Map<
+    string,
+    { kind: 'prod' | 'cust' | 'cat'; entityId: string; total: number; parts: Map<number, string> }
+  >();
   let anyChanged = false;
 
   notes.forEach((n) => {
@@ -278,8 +288,68 @@ export function applySharedMetaFromNotes(storeId: string, notes: BusinessNote[])
       } catch {
         // ignore malformed shared customer meta
       }
+    } else if (n.title.startsWith(SYS_IMG_CHUNK_PREFIX)) {
+      const rest = n.title.slice(SYS_IMG_CHUNK_PREFIX.length);
+      const lastColon = rest.lastIndexOf(':');
+      const firstColon = rest.indexOf(':');
+      if (firstColon <= 0 || lastColon <= firstColon) return;
+      const kind = rest.slice(0, firstColon);
+      if (kind !== 'prod' && kind !== 'cust' && kind !== 'cat') return;
+      const entityId = rest.slice(firstColon + 1, lastColon);
+      const partMeta = rest.slice(lastColon + 1);
+      const slashIdx = partMeta.indexOf('/');
+      if (!entityId || slashIdx <= 0) return;
+      const idx = Number(partMeta.slice(0, slashIdx));
+      const total = Number(partMeta.slice(slashIdx + 1));
+      if (!Number.isInteger(idx) || !Number.isInteger(total) || total < 1 || total > 15 || idx < 0 || idx >= total) {
+        return;
+      }
+      const bucketKey = `${kind}:${entityId}`;
+      let bucket = imgBuckets.get(bucketKey);
+      if (!bucket) {
+        bucket = { kind, entityId, total, parts: new Map<number, string>() };
+        imgBuckets.set(bucketKey, bucket);
+      } else if (total !== bucket.total && idx === 0) {
+        bucket.total = total;
+        bucket.parts.clear();
+      }
+      bucket.parts.set(idx, n.content);
     }
   });
+
+  imgBuckets.forEach(({ kind, entityId, total, parts }) => {
+    if (parts.size < total) return;
+    let assembled = '';
+    for (let i = 0; i < total; i += 1) {
+      const seg = parts.get(i);
+      if (seg === undefined) return;
+      assembled += seg;
+    }
+    if (assembled === '__REMOVED__') {
+      if (kind === 'prod' && prodMap[entityId]?.imageUrl) {
+        saveProductMetaOverride(storeId, entityId, { imageUrl: '' });
+        anyChanged = true;
+      } else if (kind === 'cust' && custMap[entityId]?.photoUrl) {
+        saveCustomerMetaOverride(storeId, entityId, { photoUrl: '' });
+        anyChanged = true;
+      } else if (kind === 'cat' && catImagesMap[entityId]) {
+        saveCategoryImageOverride(storeId, entityId, '');
+        anyChanged = true;
+      }
+    } else if (assembled.startsWith('data:image/')) {
+      if (kind === 'prod' && prodMap[entityId]?.imageUrl !== assembled) {
+        saveProductMetaOverride(storeId, entityId, { imageUrl: assembled });
+        anyChanged = true;
+      } else if (kind === 'cust' && custMap[entityId]?.photoUrl !== assembled) {
+        saveCustomerMetaOverride(storeId, entityId, { photoUrl: assembled });
+        anyChanged = true;
+      } else if (kind === 'cat' && catImagesMap[entityId] !== assembled) {
+        saveCategoryImageOverride(storeId, entityId, assembled);
+        anyChanged = true;
+      }
+    }
+  });
+
   return anyChanged;
 }
 
@@ -543,7 +613,7 @@ export async function syncCustomCategoryNote(
 
     const ts = serverTimestamp();
     const noteRef = doc(db, 'stores', store.id, 'notes', `__sys_cat_${safeDocSlug(cleanCat.toLowerCase())}`);
-    const noteTitle = `${SYS_CUSTOM_CAT_PREFIX}${cleanCat}`.slice(0, 155);
+    const noteTitle = `${SYS_CUSTOM_CAT_PREFIX}${cleanCat}`.slice(0, 140);
     const noteContent = JSON.stringify({ name: cleanCat }).slice(0, 990);
     const noteDate = new Date().toISOString().slice(0, 10);
 
@@ -596,7 +666,7 @@ export async function syncSharedPurchaseFeedNote(
 
     const ts = serverTimestamp();
     const noteRef = doc(db, 'stores', store.id, 'notes', `__sys_pur_${safeDocSlug(purchase.id)}`);
-    const noteTitle = `${SYS_PUR_FEED_PREFIX}${purchase.id}`.slice(0, 155);
+    const noteTitle = `${SYS_PUR_FEED_PREFIX}${purchase.id}`.slice(0, 140);
     const noteContent = JSON.stringify({
       id: purchase.id,
       dt: purchase.date,
@@ -717,7 +787,7 @@ export async function syncHiddenCategoryNote(
     ).slice(0, 30);
     const ts = serverTimestamp();
     const noteRef = doc(db, 'stores', store.id, 'notes', `__sys_hcat_${safeDocSlug(cleanId.toLowerCase())}`);
-    const noteTitle = `${SYS_HIDDEN_CAT_PREFIX}${cleanId}`.slice(0, 155);
+    const noteTitle = `${SYS_HIDDEN_CAT_PREFIX}${cleanId}`.slice(0, 140);
     const noteContent = JSON.stringify({ id: cleanId }).slice(0, 990);
     const noteDate = new Date().toISOString().slice(0, 10);
     try {
@@ -782,7 +852,7 @@ export async function syncHiddenCatalogItemNote(
     ).slice(0, 30);
     const ts = serverTimestamp();
     const noteRef = doc(db, 'stores', store.id, 'notes', `__sys_hitem_${safeDocSlug(cleanId.toLowerCase())}`);
-    const noteTitle = `${SYS_HIDDEN_CATALOG_PREFIX}${cleanId}`.slice(0, 155);
+    const noteTitle = `${SYS_HIDDEN_CATALOG_PREFIX}${cleanId}`.slice(0, 140);
     const noteContent = JSON.stringify({ id: cleanId }).slice(0, 990);
     const noteDate = new Date().toISOString().slice(0, 10);
     try {
@@ -912,7 +982,7 @@ export async function syncGroupNameOverrideNote(
     ).slice(0, 30);
     const ts = serverTimestamp();
     const noteRef = doc(db, 'stores', store.id, 'notes', `__sys_rgrp_${safeDocSlug(cleanKey.toLowerCase())}`);
-    const noteTitle = `${SYS_RENAME_GROUP_PREFIX}${cleanKey}`.slice(0, 155);
+    const noteTitle = `${SYS_RENAME_GROUP_PREFIX}${cleanKey}`.slice(0, 140);
     const noteContent = JSON.stringify({ k: cleanKey, t: cleanTitle }).slice(0, 990);
     const noteDate = new Date().toISOString().slice(0, 10);
     try {
@@ -931,5 +1001,176 @@ export async function syncGroupNameOverrideNote(
     }
   } catch {
     // non-fatal group rename sync fallback
+  }
+}
+
+export interface UserPresenceRecord {
+  email: string;
+  name: string;
+  role: string;
+  appVersion: number;
+  lastActiveAt: number;
+  branchNumber?: number;
+}
+
+export async function syncUserPresencePingNote(
+  store: Pick<
+    StoreConfig,
+    'id' | 'ownerUid' | 'ownerEmail' | 'coOwnerEmails' | 'managerEmails' | 'salesmanEmails' | 'authorizedEmails'
+  >,
+  info: { email: string; name: string; role: string; appVersion: number; branchNumber?: number }
+): Promise<void> {
+  const cleanEmail = (info.email || '').trim().toLowerCase();
+  if (!store?.id || !cleanEmail) return;
+  try {
+    const authEmails = Array.from(
+      new Set(
+        [
+          store.ownerEmail,
+          cleanEmail,
+          ...(store.coOwnerEmails || []),
+          ...(store.managerEmails || []),
+          ...(store.salesmanEmails || []),
+          ...(store.authorizedEmails || []),
+        ]
+          .map((e) => (e || '').trim().toLowerCase())
+          .filter(Boolean)
+      )
+    ).slice(0, 30);
+    if (authEmails.length === 0) return;
+
+    const ts = serverTimestamp();
+    const noteRef = doc(db, 'stores', store.id, 'notes', `__sys_ping_${safeDocSlug(cleanEmail)}`);
+    const noteTitle = `${SYS_USER_PING_PREFIX}${cleanEmail}`.slice(0, 140);
+    const noteContent = JSON.stringify({
+      em: cleanEmail,
+      nm: (info.name || cleanEmail.split('@')[0]).trim().slice(0, 80),
+      rl: info.role,
+      v: Number(info.appVersion) || 0,
+      at: Date.now(),
+      br: info.branchNumber || 1,
+    }).slice(0, 990);
+    const noteDate = new Date().toISOString().slice(0, 10);
+
+    try {
+      await updateDoc(noteRef, { title: noteTitle, content: noteContent, date: noteDate, done: true, updatedAt: ts });
+    } catch {
+      await setDoc(noteRef, {
+        ownerUid: store.ownerUid,
+        title: noteTitle,
+        content: noteContent,
+        date: noteDate,
+        done: true,
+        authorizedEmails: authEmails,
+        createdAt: ts,
+        updatedAt: ts,
+      });
+    }
+  } catch {
+    // non-fatal presence ping fallback
+  }
+}
+
+export function extractUserPresenceFromNotes(notes: BusinessNote[]): Record<string, UserPresenceRecord> {
+  const map: Record<string, UserPresenceRecord> = {};
+  notes.forEach((n) => {
+    if (!n.title || !n.title.startsWith(SYS_USER_PING_PREFIX) || !n.content) return;
+    try {
+      const d = JSON.parse(n.content) as {
+        em?: string;
+        nm?: string;
+        rl?: string;
+        v?: number;
+        at?: number;
+        br?: number;
+      };
+      const email = (d.em || n.title.slice(SYS_USER_PING_PREFIX.length)).trim().toLowerCase();
+      if (!email || !email.includes('@')) return;
+      const lastActiveAt = Number(d.at) || 0;
+      const prev = map[email];
+      if (!prev || lastActiveAt >= prev.lastActiveAt) {
+        map[email] = {
+          email,
+          name: (d.nm || prev?.name || email.split('@')[0]).trim(),
+          role: d.rl || prev?.role || 'salesman',
+          appVersion: Number(d.v) || 0,
+          lastActiveAt,
+          branchNumber: d.br,
+        };
+      }
+    } catch {
+      // ignore malformed presence note
+    }
+  });
+  return map;
+}
+
+export async function syncSharedImageChunks(
+  store: Pick<
+    StoreConfig,
+    'id' | 'ownerUid' | 'ownerEmail' | 'coOwnerEmails' | 'managerEmails' | 'salesmanEmails' | 'authorizedEmails'
+  >,
+  kind: 'prod' | 'cust' | 'cat',
+  entityId: string,
+  rawDataUrl: string
+): Promise<void> {
+  const cleanEntity = (entityId || '').trim().slice(0, 80);
+  if (!store?.id || !cleanEntity) return;
+  try {
+    const authEmails = Array.from(
+      new Set(
+        [
+          store.ownerEmail,
+          ...(store.coOwnerEmails || []),
+          ...(store.managerEmails || []),
+          ...(store.salesmanEmails || []),
+          ...(store.authorizedEmails || []),
+        ]
+          .map((e) => (e || '').trim().toLowerCase())
+          .filter(Boolean)
+      )
+    ).slice(0, 30);
+    if (authEmails.length === 0) return;
+
+    const keySlug = safeDocSlug(`${kind}:${cleanEntity}`);
+    const noteDate = new Date().toISOString().slice(0, 10);
+    const ts = serverTimestamp();
+
+    const writeChunk = async (idx: number, total: number, content: string) => {
+      const noteRef = doc(db, 'stores', store.id, 'notes', `__sys_img_${keySlug}_${idx}`);
+      const title = `${SYS_IMG_CHUNK_PREFIX}${kind}:${cleanEntity}:${idx}/${total}`.slice(0, 140);
+      try {
+        await updateDoc(noteRef, { title, content, date: noteDate, done: true, updatedAt: ts });
+      } catch {
+        await setDoc(noteRef, {
+          ownerUid: store.ownerUid,
+          title,
+          content,
+          date: noteDate,
+          done: true,
+          authorizedEmails: authEmails,
+          createdAt: ts,
+          updatedAt: ts,
+        });
+      }
+    };
+
+    if (!rawDataUrl.trim()) {
+      await writeChunk(0, 1, '__REMOVED__');
+      return;
+    }
+
+    const compressed = await compressImageDataUrlForCloudSync(rawDataUrl.trim(), 8400);
+    if (!compressed) return;
+
+    const chunks: string[] = [];
+    const chunkSize = 900;
+    for (let i = 0; i < compressed.length && chunks.length < 10; i += chunkSize) {
+      chunks.push(compressed.slice(i, i + chunkSize));
+    }
+    if (chunks.length === 0) return;
+    await Promise.all(chunks.map((c, idx) => writeChunk(idx, chunks.length, c)));
+  } catch {
+    // non-fatal cloud photo sync fallback
   }
 }

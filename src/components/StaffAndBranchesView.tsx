@@ -18,7 +18,12 @@ import {
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { ApprovalRequest, BranchSnapshot, Language, StaffMember } from '../types';
 import { formatMoney, formatPhoneForWA, generateDocId } from '../i18n';
-import { manageBranchCoOwner, syncBranchAccessLists } from '../data/seedStore';
+import {
+  isDummySeedStaffEmail,
+  isDummySeedStaffId,
+  manageBranchCoOwner,
+  syncBranchAccessLists,
+} from '../data/seedStore';
 import { extractCoOwnerEmailsFromNotes } from '../utils/customerArchive';
 import { PinConfirmModal } from './PinConfirmModal';
 
@@ -82,11 +87,17 @@ export const StaffAndBranchesView: React.FC<Props> = ({
   }, [branchesKey, isSingleBranchMode]);
 
   const activeBranch = allBranches.find((b) => b.store.id === selectedBranchId) || allBranches[0];
+  const getRealStaff = (b: BranchSnapshot) =>
+    (b.staff || []).filter((s) => !isDummySeedStaffId(s.id) && !isDummySeedStaffEmail(s.email));
   const allManagers = allBranches.flatMap((b) =>
-    b.staff.filter((s) => s.role === 'manager').map((s) => ({ ...s, branchName: b.store.name }))
+    getRealStaff(b)
+      .filter((s) => s.role === 'manager')
+      .map((s) => ({ ...s, branchName: b.store.name }))
   );
   const allSalesmen = allBranches.flatMap((b) =>
-    b.staff.filter((s) => s.role === 'salesman').map((s) => ({ ...s, branchName: b.store.name }))
+    getRealStaff(b)
+      .filter((s) => s.role === 'salesman')
+      .map((s) => ({ ...s, branchName: b.store.name }))
   );
 
   const getBranchCoOwners = (b: BranchSnapshot) => {
@@ -846,12 +857,12 @@ export const StaffAndBranchesView: React.FC<Props> = ({
           </div>
 
           <div className="divide-y divide-slate-100">
-            {activeBranch.staff.length === 0 ? (
+            {getRealStaff(activeBranch).length === 0 ? (
               <div className="p-8 text-center text-xs text-slate-500">
                 {lang === 'bn' ? 'এই শাখায় এখনো কোনো স্টাফ যোগ করা হয়নি' : 'No staff assigned to this branch yet'}
               </div>
             ) : (
-              [...activeBranch.staff]
+              getRealStaff(activeBranch)
                 .sort((a, b) => (a.role === b.role ? a.name.localeCompare(b.name) : a.role === 'manager' ? -1 : 1))
                 .map((st) => (
                   <div key={st.id} className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-slate-50">

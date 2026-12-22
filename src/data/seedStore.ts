@@ -792,3 +792,29 @@ export async function manageBranchCoOwner(params: {
 
   return { usedLegacyFallback: res.usedLegacyFallback, nextCoOwners };
 }
+
+export async function purgeDummyStaffFromBranch(
+  store: StoreConfig,
+  staffList: StaffMember[],
+  coOwners: string[]
+): Promise<void> {
+  const dummyRefs = staffList
+    .filter((s) => isDummySeedStaffId(s.id) || isDummySeedStaffEmail(s.email))
+    .map((s) => doc(db, 'stores', store.id, 'staff', s.id));
+  if (dummyRefs.length > 0) {
+    await deleteRefsSafely(dummyRefs).catch(() => {});
+  }
+  const realStaff = staffList.filter(
+    (s) => !isDummySeedStaffId(s.id) && !isDummySeedStaffEmail(s.email)
+  );
+  const cleanCoOwners = Array.from(
+    new Set(coOwners.map((e) => e.trim().toLowerCase()).filter((e) => e && !isDummySeedStaffEmail(e)))
+  );
+  await syncBranchAccessLists(
+    store.id,
+    store.ownerUid,
+    store.ownerEmail || '',
+    realStaff,
+    cleanCoOwners
+  ).catch(() => {});
+}
