@@ -280,6 +280,7 @@ export default function App() {
 
   const [slowSyncNotice, setSlowSyncNotice] = useState(false);
   const [metaSyncTick, setMetaSyncTick] = useState(0);
+  const [pendingAppUpdateVersion, setPendingAppUpdateVersion] = useState<number | null>(null);
   const [isOnline, setIsOnline] = useState(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -1981,16 +1982,28 @@ export default function App() {
         </nav>
 
         <div className="p-3.5 border-t border-slate-200 space-y-2">
-          <PWAInstallButton lang={lang} />
-          {currentRole === 'owner' && (
-            <button
-              onClick={() => setShowSettings(true)}
-              className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 flex items-center justify-between"
-            >
-              <span>{lang === 'bn' ? 'দোকান সেটিংস ও পিন' : 'Store Settings & PIN'}</span>
+          <button
+            onClick={() => setShowSettings(true)}
+            className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 flex items-center justify-between gap-2"
+          >
+            <span className="truncate">
+              {currentRole === 'owner'
+                ? lang === 'bn'
+                  ? 'দোকান সেটিংস ও পিন'
+                  : 'Store Settings & PIN'
+                : lang === 'bn'
+                ? 'অ্যাপ সেটিংস ও আপডেট'
+                : 'Settings & Update'}
+            </span>
+            <span className="flex items-center gap-1.5 shrink-0">
+              {pendingAppUpdateVersion !== null && (
+                <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[9.5px] font-extrabold">
+                  {lang === 'bn' ? 'আপডেট' : 'Update'}
+                </span>
+              )}
               <Settings className="w-4 h-4 text-slate-500" />
-            </button>
-          )}
+            </span>
+          </button>
           <button
             onClick={handleSignOut}
             className="w-full min-h-[36px] px-3 rounded-xl border border-red-200 hover:bg-red-50 text-xs font-semibold text-red-600 flex items-center justify-between"
@@ -2022,7 +2035,7 @@ export default function App() {
               <button
                 onClick={() => {
                   setMobileSidebarOpen(false);
-                  if (currentRole === 'owner') setShowSettings(true);
+                  setShowSettings(true);
                 }}
                 className="flex items-center gap-2.5 text-left min-w-0"
               >
@@ -2105,19 +2118,31 @@ export default function App() {
             </nav>
 
             <div className="p-3.5 border-t border-slate-200 space-y-2">
-              <PWAInstallButton lang={lang} />
-              {currentRole === 'owner' && (
-                <button
-                  onClick={() => {
-                    setMobileSidebarOpen(false);
-                    setShowSettings(true);
-                  }}
-                  className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 flex items-center justify-between"
-                >
-                  <span>{lang === 'bn' ? 'দোকান সেটিংস ও পিন' : 'Store Settings & PIN'}</span>
+              <button
+                onClick={() => {
+                  setMobileSidebarOpen(false);
+                  setShowSettings(true);
+                }}
+                className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 flex items-center justify-between gap-2"
+              >
+                <span className="truncate">
+                  {currentRole === 'owner'
+                    ? lang === 'bn'
+                      ? 'দোকান সেটিংস ও পিন'
+                      : 'Store Settings & PIN'
+                    : lang === 'bn'
+                    ? 'অ্যাপ সেটিংস ও আপডেট'
+                    : 'Settings & Update'}
+                </span>
+                <span className="flex items-center gap-1.5 shrink-0">
+                  {pendingAppUpdateVersion !== null && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[9.5px] font-extrabold">
+                      {lang === 'bn' ? 'আপডেট' : 'Update'}
+                    </span>
+                  )}
                   <Settings className="w-4 h-4 text-slate-500" />
-                </button>
-              )}
+                </span>
+              </button>
               <button
                 onClick={handleSignOut}
                 className="w-full min-h-[36px] px-3 rounded-xl border border-red-200 hover:bg-red-50 text-xs font-semibold text-red-600 flex items-center justify-between"
@@ -2153,7 +2178,7 @@ export default function App() {
                 <Menu className="w-4 h-4" />
               </button>
               <button
-                onClick={() => (currentRole === 'owner' ? setShowSettings(true) : undefined)}
+                onClick={() => setShowSettings(true)}
                 className="lg:hidden w-8 h-8 rounded-lg bg-white p-0.5 border border-white/50 flex items-center justify-center shrink-0 shadow-xs"
                 aria-label="Store Logo"
               >
@@ -2531,18 +2556,24 @@ export default function App() {
         );
       })()}
 
-      {showSettings && currentRole === 'owner' && (
+      {showSettings && (
         <Suspense fallback={null}>
           <StoreSettingsModal
             store={store}
             allStores={stores}
             branches={branches}
             approvalRequests={ownerApprovalRequests}
+            userRole={currentRole}
+            pendingUpdateVersion={pendingAppUpdateVersion}
             lang={lang}
-            onOpenStaffManage={() => {
-              setShowSettings(false);
-              handleNavClick('staff');
-            }}
+            onOpenStaffManage={
+              currentRole === 'owner'
+                ? () => {
+                    setShowSettings(false);
+                    handleNavClick('staff');
+                  }
+                : undefined
+            }
             onClose={() => setShowSettings(false)}
             onToast={addToast}
           />
@@ -2707,7 +2738,7 @@ export default function App() {
         </div>
       )}
 
-      <AppUpdateManager lang={lang} />
+      <AppUpdateManager lang={lang} onUpdateAvailableChange={setPendingAppUpdateVersion} />
       <OfflineIndicator lang={lang} />
 
       {/* Toasts (positioned below multi-row sticky header so never overlapping) */}

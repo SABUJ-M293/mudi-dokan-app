@@ -1,8 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { deleteDoc, doc, serverTimestamp, writeBatch } from 'firebase/firestore';
-import { Bell, CheckCircle2, Eye, EyeOff, KeyRound, Mail, Phone, RefreshCw, ShieldCheck, Trash2, Users, X } from 'lucide-react';
+import { Bell, CheckCircle2, Eye, EyeOff, KeyRound, Mail, Phone, RefreshCw, ShieldCheck, Sparkles, Trash2, Users, X } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-import { ApprovalRequest, BranchSnapshot, Language, StoreConfig } from '../types';
+import { ApprovalRequest, BranchSnapshot, Language, StoreConfig, UserRole } from '../types';
 import { bnToEnDigits } from '../utils/numberInput';
 import {
   extractCoOwnerEmailsFromNotes,
@@ -15,12 +15,16 @@ import {
   syncBranchAccessLists,
 } from '../data/seedStore';
 import { APP_VERSION } from '../version';
+import { STORE_BRAND } from '../constants/storeBranding';
+import { applyAppUpdateNow, checkRemoteAppVersion } from '../utils/appUpdater';
 
 interface Props {
   store: StoreConfig;
   allStores?: StoreConfig[];
   branches?: BranchSnapshot[];
   approvalRequests?: ApprovalRequest[];
+  userRole?: UserRole;
+  pendingUpdateVersion?: number | null;
   lang: Language;
   onOpenStaffManage?: () => void;
   onClose: () => void;
@@ -56,11 +60,14 @@ export const StoreSettingsModal: React.FC<Props> = ({
   allStores = [],
   branches = [],
   approvalRequests = [],
+  userRole = 'owner',
+  pendingUpdateVersion = null,
   lang,
   onOpenStaffManage,
   onClose,
   onToast,
 }) => {
+  const isOwner = userRole === 'owner';
   const isDefaultSeedPin =
     (store.ownerPin || '') === '1234' &&
     localStorage.getItem(`mudi_pin_configured_${store.ownerUid}`) !== '1';
@@ -77,6 +84,83 @@ export const StoreSettingsModal: React.FC<Props> = ({
   const [saving, setSaving] = useState(false);
   const [userFilterTab, setUserFilterTab] = useState<'all' | 'updated' | 'pending_update'>('all');
   const [removingEmail, setRemovingEmail] = useState<string | null>(null);
+
+  // Manual App Update state inside Settings (for users who skipped/missed an update notification)
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [applyingUpdate, setApplyingUpdate] = useState(false);
+  const [detectedRemoteVersion, setDetectedRemoteVersion] = useState<number>(
+    pendingUpdateVersion && pendingUpdateVersion > APP_VERSION ? pendingUpdateVersion : APP_VERSION
+  );
+  const [swUpdateWaiting, setSwUpdateWaiting] = useState<boolean>(Boolean(pendingUpdateVersion));
+  const [lastCheckedMsg, setLastCheckedMsg] = useState<string>('');
+
+  const handleCheckAppUpdate = async (silent = false) => {
+    if (checkingUpdate || applyingUpdate) return;
+    setCheckingUpdate(true);
+    try {
+      const result = await checkRemoteAppVersion();
+      if (result.latestVersion > APP_VERSION) {
+        setDetectedRemoteVersion(result.latestVersion);
+      }
+      setSwUpdateWaiting(result.swWaiting);
+      if (result.hasUpdate) {
+        const targetV = result.latestVersion > APP_VERSION ? result.latestVersion : APP_VERSION + 1;
+        setLastCheckedMsg(
+          lang === 'bn'
+            ? `নতুন আপডেট (ভার্সন ${targetV}) পাওয়া গেছে! নিচের বাটনে ক্লিক করে আপডেট করুন।`
+            : `New update (v${targetV}) available! Click below to update now.`
+        );
+        if (!silent) {
+          onToast(
+            lang === 'bn'
+              ? `নতুন আপডেট (v${targetV}) পাওয়া গেছে!`
+              : `New update (v${targetV}) found!`,
+            'success'
+          );
+        }
+      } else if (result.error) {
+        setLastCheckedMsg(
+          lang === 'bn'
+            ? 'ইন্টারনেট সংযোগ পরীক্ষা করুন অথবা নিচের বাটন দিয়ে রিফ্রেশ করুন।'
+            : 'Check internet connection or tap reload below.'
+        );
+      } else {
+        setLastCheckedMsg(
+          lang === 'bn'
+            ? `আপনার অ্যাপটি সর্বশেষ ভার্সনে (v${APP_VERSION}) আছে।`
+            : `Your app is up to date (v${APP_VERSION}).`
+        );
+        if (!silent) {
+          onToast(
+            lang === 'bn'
+              ? `আপনার অ্যাপটি সর্বশেষ ভার্সনে (v${APP_VERSION}) আছে`
+              : `App is already on the latest version (v${APP_VERSION})`
+          );
+        }
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  useEffect(() => {
+    void handleCheckAppUpdate(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const hasAvailableUpdate =
+    detectedRemoteVersion > APP_VERSION || swUpdateWaiting || Boolean(pendingUpdateVersion);
+  const displayTargetVersion = Math.max(
+    detectedRemoteVersion,
+    pendingUpdateVersion || 0,
+    swUpdateWaiting ? APP_VERSION + 1 : APP_VERSION
+  );
+
+  const handleManualUpdateNow = async () => {
+    if (applyingUpdate) return;
+    setApplyingUpdate(true);
+    await applyAppUpdateNow(hasAvailableUpdate ? displayTargetVersion : undefined);
+  };
 
   const ownedBranches = allStores.filter((s) => s.ownerUid === store.ownerUid && s.id !== store.id);
 
@@ -360,13 +444,137 @@ export const StoreSettingsModal: React.FC<Props> = ({
       >
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
           <h3 className="text-base font-bold text-slate-900">
-            {lang === 'bn' ? 'দোকান সেটিংস ও মালিকের পিন' : 'Store Settings & Owner PIN'}
+            {isOwner
+              ? lang === 'bn'
+                ? 'দোকান সেটিংস, পিন ও অ্যাপ আপডেট'
+                : 'Store Settings, PIN & App Update'
+              : lang === 'bn'
+              ? 'অ্যাপ সেটিংস ও আপডেট'
+              : 'App Settings & Update'}
           </h3>
           <button onClick={onClose} className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center">
             <X className="w-4 h-4" />
           </button>
         </div>
-        <form onSubmit={handleSave} className="p-5 space-y-3.5 overflow-y-auto">
+        <div className="p-5 space-y-4 overflow-y-auto">
+          {/* App Update Card (Always accessible for every user who missed/skipped an update notification) */}
+          <div
+            className={`rounded-2xl border-2 p-4 space-y-3 ${
+              hasAvailableUpdate
+                ? 'bg-gradient-to-br from-emerald-50 via-teal-50/70 to-amber-50/70 border-emerald-400'
+                : 'bg-slate-50/80 border-slate-200'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <img
+                  src={STORE_BRAND.logoUrl}
+                  alt={STORE_BRAND.nameBn}
+                  className="w-11 h-11 rounded-xl bg-white p-0.5 object-contain border border-emerald-200 shadow-xs shrink-0"
+                />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <h4 className="text-sm font-extrabold text-slate-900">
+                      {lang === 'bn' ? 'অ্যাপ আপডেট' : 'App Update'}
+                    </h4>
+                    <span className="px-2 py-0.5 rounded-full bg-[#184453] text-white text-[10px] font-bold tabular-nums">
+                      {lang === 'bn' ? `বর্তমান: v${APP_VERSION}` : `Current: v${APP_VERSION}`}
+                    </span>
+                    {hasAvailableUpdate && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-extrabold animate-pulse">
+                        <Sparkles className="w-2.5 h-2.5" />
+                        <span>
+                          {lang === 'bn' ? `নতুন v${displayTargetVersion} প্রস্তুত` : `v${displayTargetVersion} Ready`}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                    {lastCheckedMsg ||
+                      (lang === 'bn'
+                        ? 'আপডেট নোটিফিকেশন যাওয়ার পরে আপডেট না করে থাকলে এখান থেকে যেকোনো সময় নতুন ভার্সন আপডেট করে নিতে পারবেন।'
+                        : 'If you skipped an update notification earlier, check and install the latest version anytime here.')}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={applyingUpdate}
+                onClick={() => void handleManualUpdateNow()}
+                className={`flex-1 min-w-[160px] min-h-[40px] px-3.5 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-xs transition-colors ${
+                  hasAvailableUpdate
+                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                    : 'bg-[#184453] hover:bg-[#14323A] text-white'
+                } disabled:opacity-60`}
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${applyingUpdate ? 'animate-spin' : ''}`} />
+                <span>
+                  {applyingUpdate
+                    ? lang === 'bn'
+                      ? 'আপডেট হচ্ছে...'
+                      : 'Updating...'
+                    : hasAvailableUpdate
+                    ? lang === 'bn'
+                      ? `এখনই আপডেট করুন (v${displayTargetVersion})`
+                      : `Update Now (v${displayTargetVersion})`
+                    : lang === 'bn'
+                    ? 'নতুন ভার্সনে আপডেট / রিলোড করুন'
+                    : 'Update / Reload Latest Version'}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={checkingUpdate || applyingUpdate}
+                onClick={() => void handleCheckAppUpdate(false)}
+                className="min-h-[40px] px-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                <span>
+                  {checkingUpdate
+                    ? lang === 'bn'
+                      ? 'চেক হচ্ছে...'
+                      : 'Checking...'
+                    : lang === 'bn'
+                    ? 'আপডেট চেক করুন'
+                    : 'Check Update'}
+                </span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5 text-[11px] text-emerald-800 font-medium">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <span>
+                {lang === 'bn'
+                  ? 'আপডেট করলে আপনার কোনো হিসাব, বাকি খাতা, স্টক বা লগইন ডাটা নষ্ট হবে না।'
+                  : 'All store accounts, due khata, inventory, and login stay 100% safe.'}
+              </span>
+            </div>
+          </div>
+
+          {!isOwner ? (
+            <div className="space-y-3">
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 text-xs space-y-1">
+                <div className="font-bold text-slate-900">
+                  {lang === 'bn' ? store.name : store.nameEn || store.name}
+                </div>
+                {store.address && <div className="text-slate-600">{store.address}</div>}
+                {store.phone && <div className="text-slate-600 tabular-nums">{store.phone}</div>}
+              </div>
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="min-h-[40px] px-5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold"
+                >
+                  {lang === 'bn' ? 'বন্ধ করুন' : 'Close'}
+                </button>
+              </div>
+            </div>
+          ) : (
+        <form onSubmit={handleSave} className="space-y-3.5">
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">
               {lang === 'bn' ? 'দোকানের নাম (বাংলা) *' : 'Store Name (Bangla) *'}
@@ -774,6 +982,8 @@ export const StoreSettingsModal: React.FC<Props> = ({
             </button>
           </div>
         </form>
+          )}
+        </div>
       </div>
     </div>
   );
