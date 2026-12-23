@@ -664,7 +664,10 @@ export const InventoryView: React.FC<Props> = ({
         ? prefillCatalogId
         : generateDocId('prod');
       if (editing) {
-        await updateDoc(doc(db, 'stores', store.id, 'products', targetId), payload);
+        await updateDoc(doc(db, 'stores', store.id, 'products', targetId), {
+          ...payload,
+          ...(userRole === 'owner' ? { authorizedEmails: getStoreEmailLists(store).authorizedEmails } : {}),
+        });
       } else {
         await setDoc(doc(db, 'stores', store.id, 'products', targetId), {
           ownerUid: store.ownerUid,
@@ -1027,6 +1030,7 @@ export const InventoryView: React.FC<Props> = ({
               suppliers={suppliers}
               purchases={purchases}
               notes={notes}
+              metaSyncTick={metaSyncTick}
               userRole={userRole}
               openNewModalNonce={openNewPurchaseNonce}
               lang={lang}

@@ -1,22 +1,35 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
-import { RefreshCw, ShieldCheck, Sparkles, X } from 'lucide-react';
+import { RefreshCw, ShieldCheck } from 'lucide-react';
 import { Language } from '../types';
 import { APP_VERSION } from '../version';
+import { STORE_BRAND } from '../constants/storeBranding';
 
 interface Props {
   lang: Language;
 }
 
+const AUTO_UPDATE_GUARD_KEY = 'mudi_auto_updated_ver';
+
+function isUserTypingInForm(): boolean {
+  const active = document.activeElement as HTMLElement | null;
+  if (!active) return false;
+  const tag = active.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (active.isContentEditable) return true;
+  return false;
+}
+
 export const AppUpdateManager: React.FC<Props> = ({ lang }) => {
   const [remoteVersion, setRemoteVersion] = useState<number | null>(null);
-  const [dismissed, setDismissed] = useState(false);
   const [updating, setUpdating] = useState(false);
+  const [waitingForIdle, setWaitingForIdle] = useState(false);
   const [swRegistration, setSwRegistration] = useState<ServiceWorkerRegistration | null>(null);
   const lastCheckAtRef = useRef<number>(0);
+  const applyingRef = useRef<boolean>(false);
 
   const {
-    needRefresh: [needRefresh, setNeedRefresh],
+    needRefresh: [needRefresh],
     updateServiceWorker,
   } = useRegisterSW({
     onRegisteredSW(_swUrl, r) {
@@ -29,10 +42,39 @@ export const AppUpdateManager: React.FC<Props> = ({ lang }) => {
     },
   });
 
+  const applyUpdateSafely = useCallback(
+    async (targetVersion: number) => {
+      if (applyingRef.current) return;
+      applyingRef.current = true;
+      setUpdating(true);
+      try {
+        try {
+          sessionStorage.setItem(AUTO_UPDATE_GUARD_KEY, `${targetVersion}`);
+        } catch {
+          // Ignore sessionStorage restrictions
+        }
+        // Clear ONLY static HTTP/Workbox asset caches; Firestore IndexedDB, localStorage & Auth sessions remain 100% untouched.
+        if ('caches' in window) {
+          const keys = await window.caches.keys();
+          await Promise.all(keys.map((key) => window.caches.delete(key)));
+        }
+        if (needRefresh) {
+          await updateServiceWorker(true);
+        } else if (swRegistration?.waiting) {
+          swRegistration.waiting.postMessage({ type: 'SKIP_WAITING' });
+        }
+      } catch {
+        // Proceed to reload cleanly
+      }
+      window.location.reload();
+    },
+    [needRefresh, swRegistration, updateServiceWorker]
+  );
+
   const checkForUpdates = useCallback(
     async (force = false) => {
       const now = Date.now();
-      if (!force && now - lastCheckAtRef.current < 2 * 60 * 1000) {
+      if (!force && now - lastCheckAtRef.current < 45 * 1000) {
         return;
       }
       lastCheckAtRef.current = now;
@@ -46,7 +88,6 @@ export const AppUpdateManager: React.FC<Props> = ({ lang }) => {
           const data = (await res.json()) as { version?: number };
           if (typeof data.version === 'number' && data.version > APP_VERSION) {
             setRemoteVersion(data.version);
-            setDismissed(false);
           }
         }
       } catch {
@@ -67,131 +108,157 @@ export const AppUpdateManager: React.FC<Props> = ({ lang }) => {
   useEffect(() => {
     const timer = setTimeout(() => {
       checkForUpdates(true);
-    }, 1500);
+    }, 900);
 
-    const interval = setInterval(() => checkForUpdates(false), 3 * 60 * 1000);
+    const interval = setInterval(() => checkForUpdates(false), 60 * 1000);
     const onFocusOrVisible = () => {
       if (document.visibilityState === 'visible') {
         checkForUpdates(false);
       }
     };
+    const onOnline = () => {
+      checkForUpdates(true);
+    };
 
     window.addEventListener('focus', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
+    window.addEventListener('online', onOnline);
 
     return () => {
       clearTimeout(timer);
       clearInterval(interval);
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
+      window.removeEventListener('online', onOnline);
     };
   }, [checkForUpdates]);
 
-  const hasUpdate = (needRefresh || (remoteVersion !== null && remoteVersion > APP_VERSION)) && !dismissed;
-  if (!hasUpdate) return null;
+  // Listen for new Service Worker taking control (autoUpdate) so users get the latest build smoothly
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return;
+    let hadController = Boolean(navigator.serviceWorker.controller);
+    const onControllerChange = () => {
+      if (!hadController) {
+        hadController = true;
+        return;
+      }
+      if (applyingRef.current) return;
+      const guardKey = `sw_${APP_VERSION}`;
+      try {
+        if (sessionStorage.getItem(AUTO_UPDATE_GUARD_KEY) === guardKey) return;
+        sessionStorage.setItem(AUTO_UPDATE_GUARD_KEY, guardKey);
+      } catch {
+        // Ignore
+      }
+      if (!isUserTypingInForm()) {
+        applyingRef.current = true;
+        setUpdating(true);
+        window.setTimeout(() => {
+          window.location.reload();
+        }, 900);
+      } else {
+        setRemoteVersion((prev) => prev ?? APP_VERSION + 1);
+      }
+    };
+    navigator.serviceWorker.addEventListener('controllerchange', onControllerChange);
+    return () => {
+      navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
+    };
+  }, []);
 
-  const targetVersionLabel =
-    remoteVersion && remoteVersion > APP_VERSION ? remoteVersion : APP_VERSION;
+  const hasUpdate = needRefresh || (remoteVersion !== null && remoteVersion > APP_VERSION);
+  const targetVersion =
+    remoteVersion && remoteVersion > APP_VERSION ? remoteVersion : APP_VERSION + 1;
 
-  const handleApplyUpdate = async () => {
-    if (updating) return;
-    setUpdating(true);
+  // Automatically apply update without disturbing active typing
+  useEffect(() => {
+    if (!hasUpdate || applyingRef.current) return;
+
+    let alreadyAttempted = false;
     try {
-      // Clear ONLY static HTTP/Workbox asset caches; Firestore IndexedDB & Auth sessions remain 100% untouched.
-      if ('caches' in window) {
-        const keys = await window.caches.keys();
-        await Promise.all(keys.map((key) => window.caches.delete(key)));
-      }
-      if (needRefresh) {
-        await updateServiceWorker(true);
-      } else if (swRegistration?.waiting) {
-        swRegistration.waiting.postMessage({ type: 'SKIP_WAITING' });
-      }
+      alreadyAttempted = sessionStorage.getItem(AUTO_UPDATE_GUARD_KEY) === `${targetVersion}`;
     } catch {
-      // Proceed to reload cleanly
+      alreadyAttempted = false;
     }
-    window.location.reload();
-  };
+    if (alreadyAttempted) {
+      setWaitingForIdle(true);
+      return;
+    }
+
+    let autoTimer: number | null = null;
+    const scheduleAutoApply = () => {
+      if (applyingRef.current) return;
+      if (isUserTypingInForm()) {
+        setWaitingForIdle(true);
+        return;
+      }
+      setWaitingForIdle(false);
+      if (autoTimer !== null) window.clearTimeout(autoTimer);
+      autoTimer = window.setTimeout(() => {
+        if (isUserTypingInForm()) {
+          setWaitingForIdle(true);
+          return;
+        }
+        void applyUpdateSafely(targetVersion);
+      }, 1200);
+    };
+
+    scheduleAutoApply();
+
+    const onFocusOut = () => {
+      window.setTimeout(scheduleAutoApply, 400);
+    };
+    document.addEventListener('focusout', onFocusOut);
+
+    return () => {
+      if (autoTimer !== null) window.clearTimeout(autoTimer);
+      document.removeEventListener('focusout', onFocusOut);
+    };
+  }, [hasUpdate, targetVersion, applyUpdateSafely]);
+
+  if (!hasUpdate && !updating) return null;
 
   return (
-    <div className="fixed inset-0 z-[100] bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-white border border-emerald-200 rounded-2xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200">
-        <div className="px-5 py-4 bg-gradient-to-r from-emerald-600 to-teal-600 text-white flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
-              <Sparkles className="w-5 h-5" />
+    <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[100] w-[calc(100%-1.5rem)] max-w-md pointer-events-auto">
+      <div className="rounded-2xl bg-[#184453] text-white border border-emerald-400/40 shadow-2xl px-3.5 py-2.5 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <img
+            src={STORE_BRAND.logoUrl}
+            alt={STORE_BRAND.nameBn}
+            className="w-9 h-9 rounded-xl bg-white p-0.5 object-contain shrink-0"
+          />
+          <div className="min-w-0">
+            <div className="text-xs font-bold leading-tight flex items-center gap-1.5">
+              <RefreshCw className={`w-3.5 h-3.5 text-emerald-300 shrink-0 ${updating || !waitingForIdle ? 'animate-spin' : ''}`} />
+              <span className="truncate">
+                {updating || !waitingForIdle
+                  ? lang === 'bn'
+                    ? 'নতুন ভার্সন অটো আপডেট হচ্ছে...'
+                    : 'Auto-updating to latest version...'
+                  : lang === 'bn'
+                  ? 'নতুন আপডেট প্রস্তুত!'
+                  : 'New update ready!'}
+              </span>
             </div>
-            <div>
-              <h3 className="text-sm sm:text-base font-bold leading-tight">
-                {lang === 'bn' ? 'অ্যাপের নতুন আপডেট এসেছে!' : 'New App Update Available!'}
-              </h3>
-              <p className="text-[11px] text-emerald-100 font-medium tabular-nums">
+            <div className="text-[11px] text-emerald-100/90 flex items-center gap-1 mt-0.5 truncate">
+              <ShieldCheck className="w-3 h-3 text-emerald-300 shrink-0" />
+              <span className="truncate">
                 {lang === 'bn'
-                  ? `ভার্সন ${targetVersionLabel} এখন লাইভ রয়েছে`
-                  : `Version ${targetVersionLabel} is ready`}
-              </p>
+                  ? 'সব হিসাব ও লগইন ১০০% নিরাপদ থাকবে'
+                  : 'All data & login stay 100% safe'}
+              </span>
             </div>
           </div>
+        </div>
+        {waitingForIdle && !updating && (
           <button
             type="button"
-            onClick={() => {
-              setDismissed(true);
-              setNeedRefresh(false);
-            }}
-            className="w-8 h-8 rounded-lg hover:bg-white/15 flex items-center justify-center text-white"
-            aria-label="Close update dialog"
+            onClick={() => void applyUpdateSafely(targetVersion)}
+            className="min-h-[34px] px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-extrabold whitespace-nowrap shrink-0 transition-colors"
           >
-            <X className="w-4 h-4" />
+            {lang === 'bn' ? 'আপডেট করুন' : 'Update'}
           </button>
-        </div>
-
-        <div className="p-5 space-y-4">
-          <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
-            {lang === 'bn'
-              ? 'মা-বাবার দোয়া জেনারেল স্টোর অ্যাপে নতুন আপডেট ও সংশোধন যুক্ত হয়েছে। আপডেট নিলে পুরাতন ভার্সন পরিবর্তন হয়ে নতুন ভার্সন চালু হবে।'
-              : 'A new update with latest improvements is ready for Ma-Babar Doya General Store.'}
-          </p>
-
-          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 flex items-start gap-2.5 text-xs text-emerald-900">
-            <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-            <span className="leading-relaxed">
-              {lang === 'bn'
-                ? 'নিশ্চিন্ত থাকুন: আপনার পূর্বের কোনো দোকান হিসাব, বাকি খাতা, স্টক, ভাউচার বা লগইন ডাটা নষ্ট হবে না বা সরে যাবে না—সব ডাটা সম্পূর্ণ অক্ষত থাকবে।'
-                : 'Your existing store accounts, due khata, inventory, vouchers, and login data stay 100% safe and untouched.'}
-            </span>
-          </div>
-
-          <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
-            <button
-              type="button"
-              onClick={handleApplyUpdate}
-              disabled={updating}
-              className="flex-1 min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors shadow-xs"
-            >
-              <RefreshCw className={`w-4 h-4 ${updating ? 'animate-spin' : ''}`} />
-              <span>
-                {updating
-                  ? lang === 'bn'
-                    ? 'আপডেট হচ্ছে...'
-                    : 'Updating...'
-                  : lang === 'bn'
-                  ? 'এখনই আপডেট করুন'
-                  : 'Update Now'}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setDismissed(true);
-                setNeedRefresh(false);
-              }}
-              disabled={updating}
-              className="min-h-[44px] px-4 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold"
-            >
-              {lang === 'bn' ? 'পরে আপডেট করবো' : 'Later'}
-            </button>
-          </div>
-        </div>
+        )}
       </div>
     </div>
   );

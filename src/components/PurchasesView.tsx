@@ -19,6 +19,7 @@ import {
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { getStoreEmailLists } from '../data/seedStore';
 import {
+  deleteSharedPurchaseFeedNote,
   extractCustomCategoriesFromNotes,
   extractSharedPurchasesFromNotes,
   formatShortDateLabel,
@@ -56,6 +57,7 @@ interface Props {
   suppliers: Supplier[];
   purchases: Purchase[];
   notes?: BusinessNote[];
+  metaSyncTick?: number;
   userRole?: UserRole;
   openNewModalNonce?: number;
   lang: Language;
@@ -158,6 +160,7 @@ export const PurchasesView: React.FC<Props> = ({
   suppliers,
   purchases,
   notes = [],
+  metaSyncTick = 0,
   userRole = 'owner',
   openNewModalNonce = 0,
   lang,
@@ -482,7 +485,71 @@ export const PurchasesView: React.FC<Props> = ({
     });
 
     return Array.from(map.values());
-  }, [products, store.id]);
+  }, [products, store.id, notes, metaSyncTick]);
+
+  const productVisualByName = useMemo(() => {
+    const map = new Map<string, { imageUrl: string; category: string; isCustomImage?: boolean }>();
+    unifiedCatalog.forEach((item) => {
+      const k = item.name.trim().toLowerCase();
+      if (!k) return;
+      map.set(k, {
+        imageUrl: item.imageUrl,
+        category: item.category,
+        isCustomImage: item.isCustomImage,
+      });
+    });
+    return map;
+  }, [unifiedCatalog]);
+
+  const resolvePurchaseItemVisual = (itemName: string) => {
+    const norm = itemName.trim().toLowerCase();
+    if (!norm) return { imageUrl: '', category: 'others', isCustomImage: false };
+    const exact = productVisualByName.get(norm);
+    if (exact) return exact;
+    for (const [k, v] of productVisualByName.entries()) {
+      if (k.includes(norm) || norm.includes(k)) {
+        return v;
+      }
+    }
+    return { imageUrl: '', category: 'others', isCustomImage: false };
+  };
+
+  const renderPurchaseItemsWithPhotos = (p: Purchase) => {
+    const parsed = parsePurchaseItemsSummary(p.items, p.totalAmount);
+    if (parsed.length === 0) {
+      return <div className="text-slate-600 mt-0.5 break-words">{p.items}</div>;
+    }
+    return (
+      <div className="mt-1.5 flex flex-wrap gap-1.5">
+        {parsed.map((it, idx) => {
+          const visual = resolvePurchaseItemVisual(it.name);
+          return (
+            <div
+              key={`${p.id}-it-${idx}`}
+              className="inline-flex items-center gap-1.5 pr-2 pl-1 py-1 rounded-xl bg-slate-50 border border-slate-200 max-w-full"
+            >
+              <ProductThumb
+                imageUrl={visual.imageUrl}
+                name={it.name}
+                category={visual.category}
+                isCustomImage={visual.isCustomImage}
+                size="sm"
+              />
+              <div className="min-w-0 leading-tight">
+                <div className="text-[11px] font-bold text-slate-900 truncate max-w-[165px]">
+                  {it.name}
+                </div>
+                <div className="text-[10px] text-slate-600 tabular-nums">
+                  {it.qty > 0 ? `${it.qty} ${it.unit}` : ''}
+                  {it.unitPrice > 0 ? `${it.qty > 0 ? ' × ' : ''}${formatMoney(it.unitPrice)}` : ''}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
 
   const filteredPickerItems = useMemo(() => {
     const q = productQuery.trim().toLowerCase();
@@ -848,6 +915,7 @@ export const PurchasesView: React.FC<Props> = ({
     });
 
     // Automatically add / update every purchased product in Stock Products (stores/{storeId}/products) + productMeta
+    const postCommitCloudTasks: Array<() => Promise<void>> = [];
     effectiveCart.forEach((item) => {
       const existingProd =
         (item.productId ? products.find((p) => p.id === item.productId) : undefined) ||
@@ -865,6 +933,7 @@ export const PurchasesView: React.FC<Props> = ({
           unit: (item.unit || existingProd.unit).trim().slice(0, 30),
           purchasePrice: item.purchasePrice > 0 ? item.purchasePrice : existingProd.purchasePrice,
           sellingPrice: item.sellingPrice > 0 ? item.sellingPrice : existingProd.sellingPrice,
+          ...(userRole === 'owner' ? { authorizedEmails: authEmails } : {}),
           updatedAt: ts,
         });
         const imgPatch = item.imageRemoved
@@ -889,14 +958,16 @@ export const PurchasesView: React.FC<Props> = ({
         };
         saveProductMetaOverride(store.id, existingProd.id, metaPayload);
         saveProductMetaOverride(store.id, item.name.trim().toLowerCase(), metaPayload);
-        void syncSharedProductMetaNote(store, existingProd.id, metaPayload);
-        if (imgPatch && imgPatch.startsWith('data:image/')) {
-          void syncSharedImageChunks(store, 'prod', existingProd.id, imgPatch);
+        postCommitCloudTasks.push(() => syncSharedProductMetaNote(store, existingProd.id, metaPayload));
+        if (item.imageRemoved) {
+          postCommitCloudTasks.push(() => syncSharedImageChunks(store, 'prod', existingProd.id, ''));
+        } else if (imgPatch && imgPatch.startsWith('data:image/')) {
+          postCommitCloudTasks.push(() => syncSharedImageChunks(store, 'prod', existingProd.id, imgPatch));
         }
         if (item.barcode?.trim()) {
           const bcKey = `bc_${bnToEnDigits(normalizeScannedBarcodeText(item.barcode)).toLowerCase()}`;
           saveProductMetaOverride(store.id, bcKey, metaPayload);
-          void syncSharedProductMetaNote(store, bcKey, metaPayload);
+          postCommitCloudTasks.push(() => syncSharedProductMetaNote(store, bcKey, metaPayload));
         }
       } else {
         const newProdId = item.catalogId || generateDocId('prod');
@@ -917,7 +988,7 @@ export const PurchasesView: React.FC<Props> = ({
           updatedAt: ts,
         });
         if (resolvedCat && !CATEGORIES.some((c) => c.id === resolvedCat)) {
-          void syncCustomCategoryNote(store, resolvedCat);
+          postCommitCloudTasks.push(() => syncCustomCategoryNote(store, resolvedCat));
         }
         const newImgPatch = item.isCustomImage ? item.imageUrl : '';
         const metaPayload = {
@@ -935,29 +1006,34 @@ export const PurchasesView: React.FC<Props> = ({
         };
         saveProductMetaOverride(store.id, newProdId, metaPayload);
         saveProductMetaOverride(store.id, item.name.trim().toLowerCase(), metaPayload);
-        void syncSharedProductMetaNote(store, newProdId, metaPayload);
+        postCommitCloudTasks.push(() => syncSharedProductMetaNote(store, newProdId, metaPayload));
         if (newImgPatch.startsWith('data:image/')) {
-          void syncSharedImageChunks(store, 'prod', newProdId, newImgPatch);
+          postCommitCloudTasks.push(() => syncSharedImageChunks(store, 'prod', newProdId, newImgPatch));
         }
         if (item.barcode?.trim()) {
           const bcKey = `bc_${bnToEnDigits(normalizeScannedBarcodeText(item.barcode)).toLowerCase()}`;
           saveProductMetaOverride(store.id, bcKey, metaPayload);
-          void syncSharedProductMetaNote(store, bcKey, metaPayload);
+          postCommitCloudTasks.push(() => syncSharedProductMetaNote(store, bcKey, metaPayload));
         }
       }
     });
 
     try {
       await batch.commit();
-      void syncSharedPurchaseFeedNote(store, {
-        id: purId,
-        date: getTodayISO(0),
-        supplierName: resolvedSupplierName,
-        items: itemsSummary,
-        totalAmount: tot,
-        paidAmount: paid,
-        dueAmount: 0,
-      });
+      void Promise.allSettled([
+        ...postCommitCloudTasks.map((fn) => fn()),
+        syncSharedPurchaseFeedNote(store, {
+          id: purId,
+          date: getTodayISO(0),
+          supplierName: resolvedSupplierName,
+          company: resolvedCompany,
+          phone: resolvedPhone,
+          items: itemsSummary,
+          totalAmount: tot,
+          paidAmount: paid,
+          dueAmount: 0,
+        }),
+      ]);
       setShowModal(false);
       setPurchaseSource('supplier');
       setSName('');
@@ -992,6 +1068,7 @@ export const PurchasesView: React.FC<Props> = ({
 
     try {
       await batch.commit();
+      void deleteSharedPurchaseFeedNote(store.id, pur.id);
       setPinDeletePurTarget(null);
       onToast(lang === 'bn' ? 'ক্রয় এন্ট্রি মুছে ফেলা হয়েছে' : 'Purchase entry deleted');
     } catch (err) {
@@ -1121,12 +1198,12 @@ export const PurchasesView: React.FC<Props> = ({
               ) : (
                 <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
                   {todayPurchases.map((p) => (
-                    <div key={p.id} className="p-3 flex items-center justify-between gap-2 text-xs bg-white">
-                      <div className="min-w-0">
+                    <div key={p.id} className="p-3 flex items-start justify-between gap-2.5 text-xs bg-white">
+                      <div className="min-w-0 flex-1">
                         <div className="font-bold text-slate-900">
-                          {p.supplierName} <span className="text-indigo-700">· {p.company}</span>
+                          {p.supplierName} {p.company ? <span className="text-indigo-700">· {p.company}</span> : null}
                         </div>
-                        <div className="text-slate-600 truncate mt-0.5">{p.items}</div>
+                        {renderPurchaseItemsWithPhotos(p)}
                       </div>
                       <div className="text-right shrink-0 tabular-nums">
                         <div className="font-extrabold text-slate-900">{formatMoney(p.totalAmount)}</div>
@@ -1226,12 +1303,12 @@ export const PurchasesView: React.FC<Props> = ({
                         {isOpen && (
                           <div className="border-t border-slate-100 bg-slate-50/70 divide-y divide-slate-100 px-3.5 py-1.5">
                             {day.entries.map((p) => (
-                              <div key={p.id} className="py-2 flex items-center justify-between gap-2 text-xs">
-                                <div className="min-w-0">
+                              <div key={p.id} className="py-2.5 flex items-start justify-between gap-2.5 text-xs">
+                                <div className="min-w-0 flex-1">
                                   <div className="font-bold text-slate-900">
-                                    {p.supplierName} <span className="text-indigo-700">· {p.company}</span>
+                                    {p.supplierName} {p.company ? <span className="text-indigo-700">· {p.company}</span> : null}
                                   </div>
-                                  <div className="text-[11px] text-slate-600 break-words">{p.items}</div>
+                                  {renderPurchaseItemsWithPhotos(p)}
                                 </div>
                                 <div className="text-right shrink-0 tabular-nums">
                                   <div className="font-bold text-slate-900">{formatMoney(p.totalAmount)}</div>
@@ -1374,26 +1451,40 @@ export const PurchasesView: React.FC<Props> = ({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {autoSummaryData.itemRows.map((row, idx) => (
-                          <tr key={`${row.name}-${idx}`} className="hover:bg-slate-50">
-                            <td className="py-2.5 px-3 font-mono font-bold text-slate-500">{idx + 1}.</td>
-                            <td className="py-2.5 px-3 font-bold text-slate-900">
-                              {row.name}
-                              <span className="ml-1.5 text-[10px] font-normal text-slate-500">
-                                ({row.purchaseCount} {lang === 'bn' ? 'বার' : 'x'})
-                              </span>
-                            </td>
-                            <td className="py-2.5 px-3 text-right font-semibold text-slate-700 tabular-nums whitespace-nowrap">
-                              {row.qtyLabel}
-                            </td>
-                            <td className="py-2.5 px-3 text-right text-slate-600 tabular-nums whitespace-nowrap">
-                              {row.avgPrice > 0 ? formatMoney(row.avgPrice) : '—'}
-                            </td>
-                            <td className="py-2.5 px-3 text-right font-extrabold text-emerald-700 tabular-nums whitespace-nowrap">
-                              {formatMoney(row.totalAmount)}
-                            </td>
-                          </tr>
-                        ))}
+                        {autoSummaryData.itemRows.map((row, idx) => {
+                          const visual = resolvePurchaseItemVisual(row.name);
+                          return (
+                            <tr key={`${row.name}-${idx}`} className="hover:bg-slate-50">
+                              <td className="py-2.5 px-3 font-mono font-bold text-slate-500">{idx + 1}.</td>
+                              <td className="py-2.5 px-3 font-bold text-slate-900">
+                                <div className="flex items-center gap-2">
+                                  <ProductThumb
+                                    imageUrl={visual.imageUrl}
+                                    name={row.name}
+                                    category={visual.category}
+                                    isCustomImage={visual.isCustomImage}
+                                    size="sm"
+                                  />
+                                  <div className="min-w-0">
+                                    <span>{row.name}</span>
+                                    <span className="ml-1.5 text-[10px] font-normal text-slate-500">
+                                      ({row.purchaseCount} {lang === 'bn' ? 'বার' : 'x'})
+                                    </span>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-semibold text-slate-700 tabular-nums whitespace-nowrap">
+                                {row.qtyLabel}
+                              </td>
+                              <td className="py-2.5 px-3 text-right text-slate-600 tabular-nums whitespace-nowrap">
+                                {row.avgPrice > 0 ? formatMoney(row.avgPrice) : '—'}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-extrabold text-emerald-700 tabular-nums whitespace-nowrap">
+                                {formatMoney(row.totalAmount)}
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -1462,13 +1553,13 @@ export const PurchasesView: React.FC<Props> = ({
               .map((p) => {
                 const pTime = formatTimeLabel(getTxTimestamp(p), lang);
                 return (
-                  <div key={p.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-slate-50">
+                  <div key={p.id} className="p-4 flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 hover:bg-slate-50">
                     <div className="min-w-0 flex-1">
                       <div className="text-sm font-bold text-slate-900">
-                        {p.supplierName} <span className="font-semibold text-indigo-700">· {p.company}</span>
+                        {p.supplierName} {p.company ? <span className="font-semibold text-indigo-700">· {p.company}</span> : null}
                       </div>
-                      <div className="text-xs text-slate-600 mt-0.5 break-words">{p.items}</div>
-                      <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                      {renderPurchaseItemsWithPhotos(p)}
+                      <div className="text-[11px] text-slate-500 tabular-nums mt-1">
                         {formatShortDateLabel(p.date)}{pTime ? ` · ${pTime}` : ''} · {p.phone}
                       </div>
                     </div>

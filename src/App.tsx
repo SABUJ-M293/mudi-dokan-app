@@ -58,6 +58,7 @@ import { resolveCustomerIdentity } from './utils/customerMeta';
 import {
   applySharedMetaFromNotes,
   backfillLocalPhotosToCloud,
+  backfillPurchasesFeedToCloud,
   extractCoOwnerEmailsFromNotes,
   extractSharedPurchasesFromNotes,
   syncUserPresencePingNote,
@@ -991,15 +992,25 @@ export default function App() {
   // Real-time authenticated user presence & App Version ping (feeds Owner's authentic user & update list)
   const presencePingedRef = useRef<Record<string, number>>({});
   const photoBackfilledStoreRef = useRef<Record<string, boolean>>({});
+  const purchaseFeedBackfilledStoreRef = useRef<Record<string, string>>({});
   useEffect(() => {
     if (!authReady || !user || !isOwnerAny || stores.length === 0) return;
     stores.forEach((st) => {
       const canBackfill = st.ownerUid === user.uid || isUserCoOwnerOnStore(st);
-      if (!canBackfill || photoBackfilledStoreRef.current[st.id]) return;
+      if (!canBackfill) return;
       const snap = branchDataMap[st.id];
       if (!snap) return;
-      photoBackfilledStoreRef.current[st.id] = true;
-      void backfillLocalPhotosToCloud(st, snap.notes || []);
+      if (!photoBackfilledStoreRef.current[st.id]) {
+        photoBackfilledStoreRef.current[st.id] = true;
+        void backfillLocalPhotosToCloud(st, snap.notes || []);
+      }
+      if (snap.purchases.length > 0) {
+        const purSig = `${snap.purchases.length}`;
+        if (purchaseFeedBackfilledStoreRef.current[st.id] !== purSig) {
+          purchaseFeedBackfilledStoreRef.current[st.id] = purSig;
+          void backfillPurchasesFeedToCloud(st, snap.purchases, snap.notes || []);
+        }
+      }
     });
   }, [authReady, user, isOwnerAny, stores, branchDataMap]);
 

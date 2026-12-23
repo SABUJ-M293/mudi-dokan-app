@@ -5,6 +5,7 @@ import { db, handleFirestoreError, OperationType } from '../firebase';
 import { Language, PublicCustomer, PublicProfile, PublicVoucher } from '../types';
 import { formatMoney } from '../i18n';
 import { VoucherModal, PrintableVoucher } from './VoucherModal';
+import { STORE_BRAND } from '../constants/storeBranding';
 
 interface Props {
   shopId: string;
@@ -109,7 +110,7 @@ export const CustomerPortalView: React.FC<Props> = ({ shopId, lang, onSetLang, o
             <span>{lang === 'bn' ? 'ফিরে যান' : 'Back'}</span>
           </button>
           <img
-            src="/store-logo.png"
+            src={STORE_BRAND.logoUrl}
             alt="মা-বাবার দোয়া জেনারেল স্টোর"
             className="w-9 h-9 rounded-xl bg-white p-0.5 object-contain border border-slate-200 shrink-0"
           />

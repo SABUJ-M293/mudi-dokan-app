@@ -1,5 +1,5 @@
 export const STORE_BRAND = {
-  logoUrl: '/store-logo.png',
+  logoUrl: '/store-logo.png?v=20',
   bismillahBn: 'বিসমিল্লাহির রাহমানির রাহিম',
   bismillahEn: 'Bismillahir Rahmanir Rahim',
   nameBn: 'মা-বাবার দোয়া জেনারেল স্টোর',

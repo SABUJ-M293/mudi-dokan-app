@@ -52,7 +52,7 @@ export function compressProductImageFile(file: File, maxDim = 320, quality = 0.8
  * Progressively compresses a data URL image so it stays compact enough for live cloud sync
  * via chunked Firestore note documents (compatible with deployed firestore.rules).
  */
-export function compressImageDataUrlForCloudSync(rawDataUrl: string, maxChars = 8400): Promise<string> {
+export function compressImageDataUrlForCloudSync(rawDataUrl: string, maxChars = 12400): Promise<string> {
   return new Promise((resolve) => {
     if (!rawDataUrl || !rawDataUrl.startsWith('data:image/')) {
       resolve('');
@@ -72,10 +72,13 @@ export function compressImageDataUrlForCloudSync(rawDataUrl: string, maxChars = 
         return;
       }
       const attempts: Array<[number, number]> = [
-        [128, 0.58],
-        [112, 0.5],
-        [96, 0.44],
-        [80, 0.38],
+        [168, 0.64],
+        [144, 0.56],
+        [128, 0.5],
+        [108, 0.44],
+        [92, 0.38],
+        [76, 0.32],
+        [64, 0.28],
       ];
       let smallest = rawDataUrl;
       for (const [maxDim, quality] of attempts) {
@@ -103,7 +106,7 @@ export function compressImageDataUrlForCloudSync(rawDataUrl: string, maxChars = 
           // try next smaller preset
         }
       }
-      resolve(smallest.length <= 9000 ? smallest : '');
+      resolve(smallest.length <= 12800 ? smallest : '');
     };
     img.src = rawDataUrl;
   });

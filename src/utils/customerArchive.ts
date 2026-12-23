@@ -1,4 +1,4 @@
-import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { BusinessNote, Purchase, StoreConfig } from '../types';
 import { bnToEnDigits } from './numberInput';
@@ -392,9 +392,16 @@ export function applySharedMetaFromNotes(storeId: string, notes: BusinessNote[])
       assembled += seg;
     }
     if (assembled === '__REMOVED__') {
-      if (kind === 'prod' && prodMap[entityId]?.imageUrl) {
-        saveProductMetaOverride(storeId, entityId, { imageUrl: '' });
-        anyChanged = true;
+      if (kind === 'prod') {
+        const prodNameKey = (prodMap[entityId]?.name || '').trim().toLowerCase();
+        if (prodMap[entityId]?.imageUrl) {
+          saveProductMetaOverride(storeId, entityId, { imageUrl: '' });
+          anyChanged = true;
+        }
+        if (prodNameKey && prodMap[prodNameKey]?.imageUrl) {
+          saveProductMetaOverride(storeId, prodNameKey, { imageUrl: '' });
+          anyChanged = true;
+        }
       } else if (kind === 'cust' && custMap[entityId]?.photoUrl) {
         saveCustomerMetaOverride(storeId, entityId, { photoUrl: '' });
         anyChanged = true;
@@ -403,9 +410,16 @@ export function applySharedMetaFromNotes(storeId: string, notes: BusinessNote[])
         anyChanged = true;
       }
     } else if (assembled.startsWith('data:image/')) {
-      if (kind === 'prod' && prodMap[entityId]?.imageUrl !== assembled) {
-        saveProductMetaOverride(storeId, entityId, { imageUrl: assembled });
-        anyChanged = true;
+      if (kind === 'prod') {
+        const prodNameKey = (prodMap[entityId]?.name || '').trim().toLowerCase();
+        if (prodMap[entityId]?.imageUrl !== assembled) {
+          saveProductMetaOverride(storeId, entityId, { imageUrl: assembled });
+          anyChanged = true;
+        }
+        if (prodNameKey && prodMap[prodNameKey]?.imageUrl !== assembled) {
+          saveProductMetaOverride(storeId, prodNameKey, { imageUrl: assembled });
+          anyChanged = true;
+        }
       } else if (kind === 'cust' && custMap[entityId]?.photoUrl !== assembled) {
         saveCustomerMetaOverride(storeId, entityId, { photoUrl: assembled });
         anyChanged = true;
@@ -708,6 +722,8 @@ export async function syncSharedPurchaseFeedNote(
     id: string;
     date: string;
     supplierName: string;
+    company?: string;
+    phone?: string;
     items: string;
     totalAmount: number;
     paidAmount: number;
@@ -736,30 +752,84 @@ export async function syncSharedPurchaseFeedNote(
     const noteContent = JSON.stringify({
       id: purchase.id,
       dt: purchase.date,
-      sn: purchase.supplierName.slice(0, 90),
-      it: purchase.items.slice(0, 550),
+      sn: purchase.supplierName.slice(0, 80),
+      cp: (purchase.company || '').slice(0, 80),
+      ph: (purchase.phone || '').slice(0, 30),
+      it: purchase.items.slice(0, 500),
       ta: Number(purchase.totalAmount) || 0,
       pa: Number(purchase.paidAmount) || 0,
       da: Number(purchase.dueAmount) || 0,
     }).slice(0, 990);
 
     try {
-      await updateDoc(noteRef, { title: noteTitle, content: noteContent, date: purchase.date, done: true, updatedAt: ts });
-    } catch {
-      await setDoc(noteRef, {
-        ownerUid: store.ownerUid,
+      await updateDoc(noteRef, {
         title: noteTitle,
         content: noteContent,
         date: purchase.date,
         done: true,
         authorizedEmails: authEmails,
-        createdAt: ts,
         updatedAt: ts,
       });
+    } catch {
+      try {
+        await updateDoc(noteRef, { title: noteTitle, content: noteContent, date: purchase.date, done: true, updatedAt: ts });
+      } catch {
+        await setDoc(noteRef, {
+          ownerUid: store.ownerUid,
+          title: noteTitle,
+          content: noteContent,
+          date: purchase.date,
+          done: true,
+          authorizedEmails: authEmails,
+          createdAt: ts,
+          updatedAt: ts,
+        });
+      }
     }
   } catch {
     // non-fatal purchase feed sync fallback
   }
+}
+
+export async function deleteSharedPurchaseFeedNote(storeId: string, purchaseId: string): Promise<void> {
+  if (!storeId || !purchaseId) return;
+  try {
+    await deleteDoc(doc(db, 'stores', storeId, 'notes', `__sys_pur_${safeDocSlug(purchaseId)}`));
+  } catch {
+    // ignore if note did not exist or permission denied
+  }
+}
+
+export async function backfillPurchasesFeedToCloud(
+  store: Pick<StoreConfig, 'id' | 'ownerUid' | 'ownerEmail' | 'coOwnerEmails' | 'managerEmails' | 'salesmanEmails' | 'authorizedEmails'>,
+  purchases: Purchase[],
+  notes: BusinessNote[]
+): Promise<number> {
+  if (!store?.id || purchases.length === 0) return 0;
+  const existingIds = new Set<string>();
+  notes.forEach((n) => {
+    if (!n.title || !n.title.startsWith(SYS_PUR_FEED_PREFIX)) return;
+    const pid = n.title.slice(SYS_PUR_FEED_PREFIX.length).trim();
+    if (pid) existingIds.add(pid);
+  });
+
+  const missing = purchases.filter((p) => p.id && !existingIds.has(p.id)).slice(0, 40);
+  let synced = 0;
+  for (const p of missing) {
+    await syncSharedPurchaseFeedNote(store, {
+      id: p.id,
+      date: p.date,
+      supplierName: p.supplierName,
+      company: p.company,
+      phone: p.phone,
+      items: p.items,
+      totalAmount: p.totalAmount,
+      paidAmount: p.paidAmount,
+      dueAmount: p.dueAmount,
+    });
+    synced += 1;
+  }
+  return synced;
 }
 
 export function extractSharedPurchasesFromNotes(storeOwnerUid: string, notes: BusinessNote[]): Purchase[] {
@@ -771,6 +841,8 @@ export function extractSharedPurchasesFromNotes(storeOwnerUid: string, notes: Bu
         id?: string;
         dt?: string;
         sn?: string;
+        cp?: string;
+        ph?: string;
         it?: string;
         ta?: number;
         pa?: number;
@@ -783,8 +855,8 @@ export function extractSharedPurchasesFromNotes(storeOwnerUid: string, notes: Bu
         date: d.dt || n.date || '',
         supplierId: '',
         supplierName: d.sn || 'নগদ / মার্কেট ক্রয়',
-        company: '',
-        phone: '',
+        company: d.cp || 'নগদ / মার্কেট ক্রয়',
+        phone: d.ph || 'N/A',
         items: d.it || '',
         totalAmount: Number(d.ta) || 0,
         paidAmount: Number(d.pa) || 0,
@@ -1238,12 +1310,12 @@ export async function syncSharedImageChunks(
       return;
     }
 
-    const compressed = await compressImageDataUrlForCloudSync(rawDataUrl.trim(), 8400);
+    const compressed = await compressImageDataUrlForCloudSync(rawDataUrl.trim(), 12400);
     if (!compressed) return;
 
     const chunks: string[] = [];
-    const chunkSize = 900;
-    for (let i = 0; i < compressed.length && chunks.length < 10; i += chunkSize) {
+    const chunkSize = 920;
+    for (let i = 0; i < compressed.length && chunks.length < 14; i += chunkSize) {
       chunks.push(compressed.slice(i, i + chunkSize));
     }
     if (chunks.length === 0) return;

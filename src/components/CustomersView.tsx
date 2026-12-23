@@ -838,6 +838,7 @@ export const CustomersView: React.FC<Props> = ({
         customerType: resolvedType,
         isTemporary: isTemp,
         dueDate: resolvedType === 'credit' ? cDueDate : '',
+        ...(userRole === 'owner' ? { authorizedEmails: authEmails } : {}),
         updatedAt: ts,
       });
       batch.update(doc(db, 'stores', store.id, 'publicCustomers', custId), {
@@ -845,6 +846,7 @@ export const CustomersView: React.FC<Props> = ({
         maskedPhone: maskPhone(cleanPhone),
         customerType: resolvedType,
         dueDate: resolvedType === 'credit' ? cDueDate : '',
+        ...(userRole === 'owner' ? { authorizedEmails: authEmails } : {}),
         updatedAt: ts,
       });
       try {
