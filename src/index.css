@@ -43,8 +43,9 @@
     top: 0 !important;
     margin: 0 auto !important;
     background: #ffffff !important;
-    border: none !important;
-    border-radius: 0 !important;
+    border: 1.25px solid #94a3b8 !important;
+    border-radius: 12px !important;
+    overflow: hidden !important;
     box-shadow: none !important;
   }
 }

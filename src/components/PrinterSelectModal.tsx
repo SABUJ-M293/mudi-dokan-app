@@ -45,9 +45,9 @@ export const PrinterSelectModal: React.FC<Props> = ({
   onToast,
 }) => {
   const [paperSize, setPaperSize] = useState<PaperSize>(() =>
-    defaultPaperSize || getSavedPaperSize('80mm')
+    defaultPaperSize === 'a4' ? 'a4' : getSavedPaperSize(defaultPaperSize || 'voucher')
   );
-  const [printHtml, setPrintHtml] = useState<string>('');
+  const [iframePrintHtml, setIframePrintHtml] = useState<string>('');
   const [blobUrl, setBlobUrl] = useState<string>('');
   const [preparing, setPreparing] = useState(false);
   const [systemPrinting, setSystemPrinting] = useState(false);
@@ -60,8 +60,8 @@ export const PrinterSelectModal: React.FC<Props> = ({
   const btSupported = isWebBluetoothSupported();
 
   useEffect(() => {
-    if (open && defaultPaperSize) {
-      setPaperSize(defaultPaperSize);
+    if (open) {
+      setPaperSize(defaultPaperSize === 'a4' ? 'a4' : getSavedPaperSize(defaultPaperSize || 'voucher'));
     }
   }, [open, defaultPaperSize]);
 
@@ -79,16 +79,25 @@ export const PrinterSelectModal: React.FC<Props> = ({
       try {
         const el = getSourceElement();
         if (!el) return;
-        const html = await buildStandalonePrintHtml({
-          sourceEl: el,
-          title,
-          paperSize,
-          lang,
-          autoTriggerPrint: true,
-        });
+        const [tabHtml, directHtml] = await Promise.all([
+          buildStandalonePrintHtml({
+            sourceEl: el,
+            title,
+            paperSize,
+            lang,
+            autoTriggerPrint: true,
+          }),
+          buildStandalonePrintHtml({
+            sourceEl: el,
+            title,
+            paperSize,
+            lang,
+            autoTriggerPrint: false,
+          }),
+        ]);
         if (cancelled) return;
-        setPrintHtml(html);
-        const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+        setIframePrintHtml(directHtml);
+        const blob = new Blob([tabHtml], { type: 'text/html;charset=utf-8' });
         createdUrl = URL.createObjectURL(blob);
         setBlobUrl(createdUrl);
       } finally {
@@ -111,14 +120,16 @@ export const PrinterSelectModal: React.FC<Props> = ({
 
   const handleChangePaper = (next: PaperSize) => {
     setPaperSize(next);
-    savePaperSize(next);
+    if (defaultPaperSize !== 'a4') {
+      savePaperSize(next);
+    }
   };
 
   const handleDirectSystemPrint = async () => {
     if (systemPrinting) return;
     setSystemPrinting(true);
     try {
-      let html = printHtml;
+      let html = iframePrintHtml;
       if (!html) {
         const el = getSourceElement();
         if (!el) {
@@ -130,7 +141,7 @@ export const PrinterSelectModal: React.FC<Props> = ({
           title,
           paperSize,
           lang,
-          autoTriggerPrint: true,
+          autoTriggerPrint: false,
         });
       }
       const res = await printViaHiddenIframe(html);
@@ -138,8 +149,8 @@ export const PrinterSelectModal: React.FC<Props> = ({
         setIframeFallbackVisible(true);
         onToast(
           lang === 'bn'
-            ? 'এই উইন্ডো থেকে সরাসরি প্রিন্ট ব্লক করা আছে — নিচের "নতুন ট্যাবে প্রিন্টার সিলেক্ট খুলুন" বাটনে ক্লিক করুন'
-            : 'Direct print blocked here — click "Open Printer Selection Tab" below',
+            ? 'এই উইন্ডো থেকে সরাসরি প্রিন্ট ব্লক করা আছে — নিচের "প্রিন্ট পেজ খুলুন" বাটনে ক্লিক করুন'
+            : 'Direct print blocked here — click "Open Print Tab" below',
           'warning'
         );
       }
@@ -255,11 +266,53 @@ export const PrinterSelectModal: React.FC<Props> = ({
     }
   };
 
-  const paperOptions: { id: PaperSize; bn: string; en: string; descBn: string; descEn: string }[] = [
-    { id: '80mm', bn: '80mm POS', en: '80mm POS', descBn: 'স্ট্যান্ডার্ড থার্মাল', descEn: 'Standard Thermal' },
-    { id: '58mm', bn: '58mm মিনি', en: '58mm Mini', descBn: 'পকেট ব্লুটুথ', descEn: 'Pocket Thermal' },
-    { id: 'a4', bn: 'A4 পেজ', en: 'A4 Page', descBn: 'বড় প্রিন্টার / PDF', descEn: 'Regular / PDF' },
+  const paperOptions: {
+    id: PaperSize;
+    bn: string;
+    en: string;
+    descBn: string;
+    descEn: string;
+    hintBn: string;
+    hintEn: string;
+  }[] = [
+    {
+      id: 'voucher',
+      bn: 'ভাউচার মাপ',
+      en: 'Voucher Size',
+      descBn: 'HP / A4 / কাটা পেপার',
+      descEn: 'HP / A4 / Cut Paper',
+      hintBn: 'বর্তমান ভাউচারের মাপেই (৯০ মি.মি.) প্রিন্ট হবে — A4 বা কাটা ভাউচার পেপারে পুরো পেজ নষ্ট না হয়ে সঠিক সাইজে আসবে।',
+      hintEn: 'Prints at exact compact voucher width (90mm) on A4 or cut voucher paper without stretching.',
+    },
+    {
+      id: '80mm',
+      bn: '80mm POS রোল',
+      en: '80mm POS Roll',
+      descBn: 'স্ট্যান্ডার্ড থার্মাল রোল',
+      descEn: 'Standard Thermal Roll',
+      hintBn: '80mm POS থার্মাল রোল স্টিকার/পেপারের মাপে অটো সাইজ হয়ে প্রিন্ট হবে।',
+      hintEn: 'Automatically formats to fit 80mm thermal POS receipt roll.',
+    },
+    {
+      id: '58mm',
+      bn: '58mm মিনি রোল',
+      en: '58mm Mini Roll',
+      descBn: 'পকেট / ছোট ব্লুটুথ POS',
+      descEn: 'Mini / Pocket POS',
+      hintBn: '58mm ছোট থার্মাল রোল প্রিন্টারের মাপে অটো সাইজ হয়ে প্রিন্ট হবে।',
+      hintEn: 'Automatically formats to fit 58mm compact thermal roll.',
+    },
+    {
+      id: 'a4',
+      bn: 'A4 ফুল পেজ',
+      en: 'A4 Full Page',
+      descBn: 'বড় রিপোর্ট / PDF',
+      descEn: 'Full Report / PDF',
+      hintBn: 'বড় হিসাব, কাস্টমার লেজার বা সম্পূর্ণ A4 পেজে প্রিন্ট/PDF করার জন্য।',
+      hintEn: 'Full-width A4 layout for reports, ledgers, or PDF.',
+    },
   ];
+  const activePaperOption = paperOptions.find((o) => o.id === paperSize) || paperOptions[0];
 
   return (
     <div
@@ -298,9 +351,9 @@ export const PrinterSelectModal: React.FC<Props> = ({
           <div>
             <div className="text-xs font-bold text-slate-700 mb-2 flex items-center gap-1.5">
               <FileText className="w-3.5 h-3.5 text-slate-500" />
-              <span>{lang === 'bn' ? '১. কাগজের মাপ (Paper Size) নির্বাচন করুন:' : '1. Select Paper Size:'}</span>
+              <span>{lang === 'bn' ? '১. প্রিন্টার ও কাগজের মাপ (Paper Size) নির্বাচন করুন:' : '1. Select Printer & Paper Size:'}</span>
             </div>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2">
               {paperOptions.map((opt) => {
                 const active = paperSize === opt.id;
                 return (
@@ -308,7 +361,7 @@ export const PrinterSelectModal: React.FC<Props> = ({
                     key={opt.id}
                     type="button"
                     onClick={() => handleChangePaper(opt.id)}
-                    className={`p-2 rounded-xl border text-left transition-all ${
+                    className={`p-2.5 rounded-xl border text-left transition-all ${
                       active
                         ? 'bg-emerald-50 border-emerald-600 ring-1 ring-emerald-600'
                         : 'bg-white border-slate-200 hover:bg-slate-50'
@@ -320,13 +373,16 @@ export const PrinterSelectModal: React.FC<Props> = ({
                       </span>
                       {active && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />}
                     </div>
-                    <div className="text-[10px] text-slate-500 mt-0.5 truncate">
+                    <div className="text-[10.5px] text-slate-500 mt-0.5 truncate">
                       {lang === 'bn' ? opt.descBn : opt.descEn}
                     </div>
                   </button>
                 );
               })}
             </div>
+            <p className="mt-2 text-[11px] text-emerald-800 bg-emerald-50/70 border border-emerald-200/80 rounded-lg px-2.5 py-1.5 leading-snug">
+              {lang === 'bn' ? activePaperOption.hintBn : activePaperOption.hintEn}
+            </p>
           </div>
 
           {/* Printer Selection Options */}

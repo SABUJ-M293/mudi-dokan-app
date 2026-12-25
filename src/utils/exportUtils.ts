@@ -299,19 +299,34 @@ export async function renderVoucherCanvasBlob(
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
-  // Clean thermal paper white background & subtle border
+  // Clean paper white background & matching rounded light border on all 4 sides
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, width, totalHeight);
 
-  // Top accent bar matching VoucherModal
+  const frameInset = 4;
+  const frameX = frameInset;
+  const frameY = frameInset;
+  const frameW = width - frameInset * 2;
+  const frameH = totalHeight - frameInset * 2;
+  const frameRadius = 14;
+
+  // Clip top accent bar cleanly inside the rounded card border
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(frameX, frameY, frameW, frameH, frameRadius);
+  ctx.clip();
   ctx.fillStyle = isCredit ? '#DC2626' : '#059669';
-  ctx.fillRect(0, 0, width, 10);
+  ctx.fillRect(frameX, frameY, frameW, 10);
+  ctx.restore();
 
-  ctx.strokeStyle = '#E2E8F0';
+  // Light subtle rounded border all around (clearly visible on both color, B&W laser & thermal POS)
+  ctx.strokeStyle = '#94A3B8';
   ctx.lineWidth = 2;
-  ctx.strokeRect(1, 10, width - 2, totalHeight - 11);
+  ctx.beginPath();
+  ctx.roundRect(frameX, frameY, frameW, frameH, frameRadius);
+  ctx.stroke();
 
-  let y = 34;
+  let y = 38;
 
   // 1. Bismillah
   ctx.fillStyle = '#475569';

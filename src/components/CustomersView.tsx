@@ -3289,7 +3289,7 @@ export const CustomersView: React.FC<Props> = ({
           onClose={() => setShowInlinePrinterModal(false)}
           getSourceElement={() => inlinePrintRef.current}
           title={`${(activePrintVoucher || inlineVoucher).invoiceNo} — ${(activePrintVoucher || inlineVoucher).customerName}`}
-          defaultPaperSize="80mm"
+          defaultPaperSize="voucher"
           lang={lang}
           onRenderPngBlob={() => renderVoucherCanvasBlob(activePrintVoucher || inlineVoucher, store, lang)}
           onToast={(msg, type) => onToast(msg, type)}

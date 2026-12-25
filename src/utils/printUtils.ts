@@ -1,14 +1,14 @@
 import { Language } from '../types';
 
-export type PaperSize = '80mm' | '58mm' | 'a4';
+export type PaperSize = 'voucher' | '80mm' | '58mm' | 'a4';
 
 const PAPER_STORAGE_KEY = 'pos_preferred_paper_size';
 const BT_PRINTER_STORAGE_KEY = 'pos_bt_printer_name';
 
-export function getSavedPaperSize(fallback: PaperSize = '80mm'): PaperSize {
+export function getSavedPaperSize(fallback: PaperSize = 'voucher'): PaperSize {
   try {
     const val = localStorage.getItem(PAPER_STORAGE_KEY);
-    if (val === '80mm' || val === '58mm' || val === 'a4') return val;
+    if (val === 'voucher' || val === '80mm' || val === '58mm' || val === 'a4') return val;
   } catch {
     // ignore
   }
@@ -152,6 +152,14 @@ function collectDocumentStylesHtml(): string {
         const rules = sheet.cssRules;
         if (rules && rules.length > 0) {
           const cssText = Array.from(rules)
+            .filter((r) => {
+              // Exclude parent app's @media print rules (which hide body * except #voucher-print-area)
+              if (typeof CSSMediaRule !== 'undefined' && r instanceof CSSMediaRule) {
+                const cond = (r.conditionText || r.media?.mediaText || '').toLowerCase();
+                if (cond.includes('print')) return false;
+              }
+              return true;
+            })
             .map((r) => r.cssText)
             .join('\n');
           inlineCssParts.push(sanitizeInlineCss(cssText));
@@ -165,7 +173,7 @@ function collectDocumentStylesHtml(): string {
       }
     });
   } catch {
-    // Fallback to raw style tags
+    // Fallback to raw style tags (skip any @media print hiding block via override below)
     document.querySelectorAll('style').forEach((s) => inlineCssParts.push(sanitizeInlineCss(s.innerHTML)));
     document.querySelectorAll('link[rel="stylesheet"]').forEach((l) => {
       const href = (l as HTMLLinkElement).href;
@@ -176,6 +184,20 @@ function collectDocumentStylesHtml(): string {
   }
 
   return `${externalLinks.join('\n')}\n<style>\n${inlineCssParts.join('\n')}\n</style>`;
+}
+
+function getPageCssForSize(paperSize: PaperSize): string {
+  if (paperSize === '58mm') {
+    return '@page { size: 58mm auto; margin: 1.5mm; }';
+  }
+  if (paperSize === '80mm') {
+    return '@page { size: 80mm auto; margin: 2mm; }';
+  }
+  if (paperSize === 'a4') {
+    return '@page { size: A4 portrait; margin: 10mm; }';
+  }
+  // 'voucher': keep printer's own loaded paper size (A4 or custom cut voucher sheet) with neat 5mm margin
+  return '@page { margin: 5mm; }';
 }
 
 export async function buildStandalonePrintHtml(options: {
@@ -213,28 +235,52 @@ export async function buildStandalonePrintHtml(options: {
     el.classList.remove('overflow-x-auto');
   });
 
-  const pageCss =
-    paperSize === '58mm'
-      ? `@page { size: 58mm auto; margin: 1.5mm; }`
-      : paperSize === '80mm'
-      ? `@page { size: 80mm auto; margin: 2mm; }`
-      : `@page { size: A4 portrait; margin: 10mm; }`;
-
-  const containerWidthCss =
-    paperSize === '58mm'
-      ? `width: 54mm; max-width: 54mm; font-size: 9.5px;`
-      : paperSize === '80mm'
-      ? `width: 76mm; max-width: 76mm; font-size: 10.5px;`
-      : `width: 100%; max-width: 190mm; font-size: 12px;`;
-
+  const pageCss = getPageCssForSize(paperSize);
   const stylesHtml = collectDocumentStylesHtml();
 
   const btnPrintLabel = lang === 'bn' ? 'প্রিন্টার সিলেক্ট ও প্রিন্ট করুন' : 'Select Printer & Print';
   const btnCloseLabel = lang === 'bn' ? 'বন্ধ করুন' : 'Close';
   const hintLabel =
     lang === 'bn'
-      ? 'প্রিন্টার ডায়ালগ না খুললে উপরের বাটনে ক্লিক করে আপনার প্রিন্টার বা PDF সিলেক্ট করুন।'
-      : 'If the printer dialog does not open automatically, click the button above to choose a printer or Save as PDF.';
+      ? 'উপর থেকে প্রিন্টারের মাপ (ভাউচার মাপ / 80mm / 58mm / A4) বেছে নিয়ে প্রিন্ট বাটনে চাপ দিন।'
+      : 'Choose your printer size above (Voucher / 80mm / 58mm / A4) and click Print.';
+
+  const sizeButtonsHtml = (
+    [
+      { id: 'voucher', label: lang === 'bn' ? 'ভাউচার মাপ (HP/A4)' : 'Voucher (90mm)' },
+      { id: '80mm', label: '80mm POS' },
+      { id: '58mm', label: '58mm POS' },
+      { id: 'a4', label: lang === 'bn' ? 'A4 ফুল' : 'A4 Full' },
+    ] as const
+  )
+    .map(
+      (b) =>
+        `<button type="button" data-size-btn="${b.id}" class="size-switch-btn${
+          b.id === paperSize ? ' active' : ''
+        }" onclick="window.__setPrintPaperSize('${b.id}')">${escapeHtmlAttr(b.label)}</button>`
+    )
+    .join('');
+
+  const sizeSwitchScript = `<script>
+    window.__setPrintPaperSize = function(sz) {
+      var pageRules = {
+        voucher: '@page { margin: 5mm; }',
+        '80mm': '@page { size: 80mm auto; margin: 2mm; }',
+        '58mm': '@page { size: 58mm auto; margin: 1.5mm; }',
+        a4: '@page { size: A4 portrait; margin: 10mm; }'
+      };
+      var dyn = document.getElementById('dynamic-page-style');
+      if (dyn && pageRules[sz]) dyn.textContent = pageRules[sz];
+      var sheet = document.getElementById('print-sheet-root');
+      if (sheet) sheet.setAttribute('data-paper-size', sz);
+      var btns = document.querySelectorAll('[data-size-btn]');
+      for (var i = 0; i < btns.length; i++) {
+        if (btns[i].getAttribute('data-size-btn') === sz) btns[i].classList.add('active');
+        else btns[i].classList.remove('active');
+      }
+      try { localStorage.setItem('pos_preferred_paper_size', sz); } catch (e) {}
+    };
+  </script>`;
 
   const autoScript = autoTriggerPrint
     ? `<script>
@@ -248,17 +294,33 @@ export async function buildStandalonePrintHtml(options: {
               window.print();
             } catch (e) {}
           }
-          window.addEventListener('load', function() {
-            if (document.fonts && document.fonts.ready) {
-              document.fonts.ready.then(function() {
-                setTimeout(triggerPrint, 250);
-              }).catch(function() {
-                setTimeout(triggerPrint, 350);
+          function waitImagesAndPrint() {
+            var imgs = Array.prototype.slice.call(document.images || []);
+            var pending = imgs.map(function(im) {
+              if (im.complete) return Promise.resolve();
+              return new Promise(function(res) {
+                im.addEventListener('load', res, { once: true });
+                im.addEventListener('error', res, { once: true });
+                setTimeout(res, 1200);
               });
-            } else {
-              setTimeout(triggerPrint, 350);
-            }
-          });
+            });
+            Promise.all(pending).then(function() {
+              if (document.fonts && document.fonts.ready) {
+                document.fonts.ready.then(function() {
+                  setTimeout(triggerPrint, 220);
+                }).catch(function() {
+                  setTimeout(triggerPrint, 300);
+                });
+              } else {
+                setTimeout(triggerPrint, 300);
+              }
+            });
+          }
+          if (document.readyState === 'complete') {
+            waitImagesAndPrint();
+          } else {
+            window.addEventListener('load', waitImagesAndPrint);
+          }
         })();
       </script>`
     : '';
@@ -270,8 +332,8 @@ export async function buildStandalonePrintHtml(options: {
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>${escapeHtmlAttr(title)}</title>
   ${stylesHtml}
+  <style id="dynamic-page-style">${pageCss}</style>
   <style>
-    ${pageCss}
     * {
       -webkit-print-color-adjust: exact !important;
       print-color-adjust: exact !important;
@@ -290,13 +352,34 @@ export async function buildStandalonePrintHtml(options: {
       z-index: 9999;
       background: #0f172a;
       color: #ffffff;
-      padding: 12px 16px;
+      padding: 10px 16px;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
       box-shadow: 0 4px 12px rgba(15, 23, 42, 0.25);
+    }
+    .print-toolbar-sizes {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .size-switch-btn {
+      background: rgba(255, 255, 255, 0.1);
+      color: #e2e8f0;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .size-switch-btn.active {
+      background: #10b981;
+      color: #ffffff;
+      border-color: #34d399;
     }
     .print-toolbar-actions {
       display: flex;
@@ -308,7 +391,7 @@ export async function buildStandalonePrintHtml(options: {
       color: #ffffff;
       border: none;
       border-radius: 10px;
-      padding: 10px 16px;
+      padding: 9px 15px;
       font-size: 13px;
       font-weight: 700;
       cursor: pointer;
@@ -321,7 +404,7 @@ export async function buildStandalonePrintHtml(options: {
       color: #ffffff;
       border: 1px solid rgba(255, 255, 255, 0.24);
       border-radius: 10px;
-      padding: 10px 14px;
+      padding: 9px 14px;
       font-size: 13px;
       font-weight: 600;
       cursor: pointer;
@@ -337,23 +420,92 @@ export async function buildStandalonePrintHtml(options: {
       justify-content: center;
     }
     .print-sheet {
-      ${containerWidthCss}
-      background: #ffffff;
+      background: transparent;
       margin: 0 auto;
     }
     .print-sheet > div {
       max-width: 100% !important;
       width: 100% !important;
       margin: 0 auto !important;
+      background: #ffffff !important;
+      border: 1.25px solid #94a3b8 !important;
+      border-radius: 12px !important;
+      overflow: hidden !important;
+      box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
+      box-decoration-break: clone;
+      -webkit-box-decoration-break: clone;
+    }
+    /* Size 1: Exact Voucher Size (~90mm / 340px) — ideal for HP 402 / A4 or custom cut voucher paper */
+    .print-sheet[data-paper-size="voucher"] {
+      width: 90mm;
+      max-width: 100%;
+      font-size: 11px;
+    }
+    /* Size 2: 80mm Thermal POS Roll (73mm printable width so all 4 borders print cleanly) */
+    .print-sheet[data-paper-size="80mm"] {
+      width: 73mm;
+      max-width: 73mm;
+      font-size: 9.5px;
+    }
+    .print-sheet[data-paper-size="80mm"] > div {
+      border: 1px solid #94a3b8 !important;
+      border-radius: 10px !important;
+    }
+    .print-sheet[data-paper-size="80mm"] > div > div:last-child {
+      padding: 8px !important;
+    }
+    .print-sheet[data-paper-size="80mm"] table th,
+    .print-sheet[data-paper-size="80mm"] table td {
+      padding: 3px 2px !important;
+      font-size: 9px !important;
+    }
+    /* Size 3: 58mm Mini Thermal POS Roll (52mm printable width so all 4 borders print cleanly) */
+    .print-sheet[data-paper-size="58mm"] {
+      width: 52mm;
+      max-width: 52mm;
+      font-size: 8px;
+    }
+    .print-sheet[data-paper-size="58mm"] > div {
+      border: 1px solid #94a3b8 !important;
+      border-radius: 8px !important;
+    }
+    .print-sheet[data-paper-size="58mm"] > div > div:last-child {
+      padding: 5px !important;
+    }
+    .print-sheet[data-paper-size="58mm"] img {
+      max-width: 28px !important;
+      max-height: 28px !important;
+    }
+    .print-sheet[data-paper-size="58mm"] table th,
+    .print-sheet[data-paper-size="58mm"] table td {
+      padding: 2px 1.5px !important;
+      font-size: 7.5px !important;
+    }
+    /* Size 4: Full A4 Portrait Width (188mm printable area with full light rounded border) */
+    .print-sheet[data-paper-size="a4"] {
+      width: 100%;
+      max-width: 188mm;
+      font-size: 12px;
     }
     @media print {
       html, body {
         background: #ffffff !important;
         margin: 0 !important;
         padding: 0 !important;
+        width: auto !important;
+        height: auto !important;
       }
-      .no-print {
+      body,
+      body *,
+      .print-sheet-wrapper,
+      .print-sheet,
+      .print-sheet * {
+        visibility: visible !important;
+      }
+      .no-print,
+      .no-print * {
         display: none !important;
+        visibility: hidden !important;
       }
       .print-sheet-wrapper {
         padding: 0 !important;
@@ -361,15 +513,26 @@ export async function buildStandalonePrintHtml(options: {
         display: block !important;
       }
       .print-sheet {
-        ${containerWidthCss}
         margin: 0 auto !important;
+        background: transparent !important;
         box-shadow: none !important;
-        border: none !important;
       }
       .print-sheet > div {
-        border: none !important;
-        border-radius: 0 !important;
+        background: #ffffff !important;
+        border: 1.25px solid #94a3b8 !important;
+        border-radius: 12px !important;
+        overflow: hidden !important;
         box-shadow: none !important;
+        box-decoration-break: clone;
+        -webkit-box-decoration-break: clone;
+      }
+      .print-sheet[data-paper-size="80mm"] > div {
+        border: 1px solid #94a3b8 !important;
+        border-radius: 10px !important;
+      }
+      .print-sheet[data-paper-size="58mm"] > div {
+        border: 1px solid #94a3b8 !important;
+        border-radius: 8px !important;
       }
     }
   </style>
@@ -377,19 +540,21 @@ export async function buildStandalonePrintHtml(options: {
 <body>
   <div class="print-toolbar no-print">
     <div>
-      <div style="font-size: 14px; font-weight: 700;">${escapeHtmlAttr(title)} (${paperSize.toUpperCase()})</div>
+      <div style="font-size: 13.5px; font-weight: 700;">${escapeHtmlAttr(title)}</div>
       <div class="print-hint">${escapeHtmlAttr(hintLabel)}</div>
     </div>
+    <div class="print-toolbar-sizes">${sizeButtonsHtml}</div>
     <div class="print-toolbar-actions">
       <button type="button" class="print-btn-primary" onclick="window.focus(); window.print();">${escapeHtmlAttr(btnPrintLabel)}</button>
       <button type="button" class="print-btn-close" onclick="window.close();">${escapeHtmlAttr(btnCloseLabel)}</button>
     </div>
   </div>
   <div class="print-sheet-wrapper">
-    <div class="print-sheet">
+    <div id="print-sheet-root" class="print-sheet" data-paper-size="${paperSize}">
       ${clone.outerHTML}
     </div>
   </div>
+  ${sizeSwitchScript}
   ${autoScript}
 </body>
 </html>`;
@@ -404,13 +569,12 @@ export async function printViaHiddenIframe(html: string): Promise<'opened' | 'bl
     iframe.id = 'pos-hidden-print-frame';
     iframe.setAttribute('aria-hidden', 'true');
     iframe.style.position = 'fixed';
-    iframe.style.right = '0';
-    iframe.style.bottom = '0';
-    iframe.style.width = '1px';
-    iframe.style.height = '1px';
-    iframe.style.opacity = '0';
-    iframe.style.pointerEvents = 'none';
+    iframe.style.left = '-10000px';
+    iframe.style.top = '0';
+    iframe.style.width = '900px';
+    iframe.style.height = '1200px';
     iframe.style.border = '0';
+    iframe.style.pointerEvents = 'none';
 
     let settled = false;
     let beforePrintFired = false;
@@ -459,7 +623,7 @@ export async function printViaHiddenIframe(html: string): Promise<'opened' | 'bl
         }
 
         // If browser silently suppresses window.print() (e.g. sandboxed iframe or restricted WebView),
-        // beforeprint will NOT fire within ~500ms.
+        // beforeprint will NOT fire within ~650ms.
         setTimeout(() => {
           if (!settled) {
             settled = true;
@@ -468,15 +632,28 @@ export async function printViaHiddenIframe(html: string): Promise<'opened' | 'bl
           if (beforePrintFired) {
             cleanupLater();
           }
-        }, 550);
+        }, 650);
       };
 
       const doc = win.document;
-      if (doc.fonts && doc.fonts.ready) {
-        doc.fonts.ready.then(() => setTimeout(trigger, 120)).catch(() => setTimeout(trigger, 180));
-      } else {
-        setTimeout(trigger, 180);
-      }
+      const imgs = Array.from(doc.images || []);
+      const imgPromises = imgs.map((im) =>
+        im.complete
+          ? Promise.resolve()
+          : new Promise<void>((res) => {
+              im.addEventListener('load', () => res(), { once: true });
+              im.addEventListener('error', () => res(), { once: true });
+              setTimeout(res, 1200);
+            })
+      );
+
+      Promise.all(imgPromises).then(() => {
+        if (doc.fonts && doc.fonts.ready) {
+          doc.fonts.ready.then(() => setTimeout(trigger, 150)).catch(() => setTimeout(trigger, 200));
+        } else {
+          setTimeout(trigger, 200);
+        }
+      });
     };
 
     document.body.appendChild(iframe);

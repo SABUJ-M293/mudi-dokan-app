@@ -1422,7 +1422,7 @@ export const PurchasesView: React.FC<Props> = ({
             </div>
           </div>
 
-          <div id="voucher-print-area" ref={summaryPrintRef} className="space-y-4">
+          <div id="voucher-print-area" ref={summaryPrintRef} className="bg-white border border-slate-300 rounded-xl p-3 sm:p-4 space-y-4">
             {/* Item-Wise Auto Summary Table */}
             {(summaryFocus === 'both' || summaryFocus === 'items') && (
               <div className="bg-white border-2 border-emerald-200 rounded-2xl overflow-hidden shadow-xs">

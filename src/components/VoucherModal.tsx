@@ -415,7 +415,7 @@ export const VoucherModal: React.FC<Props> = ({ voucher, store, lang, onClose, o
         onClose={() => setShowPrinterModal(false)}
         getSourceElement={() => printAreaRef.current}
         title={`${voucher.invoiceNo} — ${voucher.customerName}`}
-        defaultPaperSize="80mm"
+        defaultPaperSize="voucher"
         lang={lang}
         onRenderPngBlob={() => renderVoucherCanvasBlob(voucher, store, lang)}
         onToast={(msg) => onToast(msg)}
